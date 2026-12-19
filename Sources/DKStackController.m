@@ -317,5 +317,116 @@
     [menu popUpMenuPositioningItem:nil atLocation:pt inView:nil];
 }
 
+#pragma mark - Fan Mode (Exact R=3000pt Circular Arc from 0x100072230)
+
+- (void)showFanPanelForPath:(NSString *)path
+                   contents:(NSArray<NSURL *> *)contents
+                 anchorRect:(NSRect)anchorRect
+                     screen:(NSScreen *)screen {
+    NSRect vf = screen.visibleFrame;
+    double availH = MAX(180.0, NSMaxY(vf) - NSMaxY(anchorRect) - 36.0);
+    double iconSize = 56.0;
+    double spacing = 12.0;
+
+    // Curve left if tile is on right half of screen, else curve right
+    BOOL curveRight = (NSMidX(anchorRect) < NSMidX(vf));
+    BOOL labelOnLeft = !curveRight;
+
+    DKFanItemLayout layouts[12];
+    size_t maxItems = MIN((size_t)10, contents.count);
+    size_t showCount = DKStackFanComputeLayout(maxItems + 1, availH, iconSize, spacing, curveRight, layouts, 12);
+    if (showCount == 0) {
+        [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];
+        return;
+    }
+
+    size_t fileSlots = (showCount > 1) ? MIN(contents.count, showCount - 1) : 0;
+    size_t totalRows = fileSlots + 1; // + "Open in Finder" at top of arc
+
+    CGFloat rowW = iconSize + 10.0 + 190.0;
+    CGFloat maxArcDX = 0.0;
+    for (size_t i = 0; i < totalRows; ++i) {
+        maxArcDX = MAX(maxArcDX, fabs(layouts[i].centerX));
+    }
+    CGFloat panelW = ceil(rowW + maxArcDX + 48.0);
+    CGFloat panelH = ceil(layouts[totalRows - 1].centerY + iconSize + 24.0);
+
+    CGFloat anchorIconOffsetX = labelOnLeft ? (panelW - iconSize * 0.5 - 24.0) : (iconSize * 0.5 + 24.0);
+    CGFloat panelX = round(NSMidX(anchorRect) - anchorIconOffsetX);
+    if (panelX < vf.origin.x + 8.0) panelX = vf.origin.x + 8.0;
+    if (panelX + panelW > NSMaxX(vf) - 8.0) panelX = NSMaxX(vf) - 8.0 - panelW;
+    CGFloat panelY = round(NSMaxY(anchorRect) + 8.0);
+
+    NSPanel *p = [[NSPanel alloc] initWithContentRect:NSMakeRect(panelX, panelY, panelW, panelH)
+                                            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+    p.opaque = NO;
+    p.backgroundColor = NSColor.clearColor;
+    p.hasShadow = NO;
+    p.level = kCGDockWindowLevel + 3;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorTransient;
+
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, panelW, panelH)];
+    root.wantsLayer = YES;
+    p.contentView = root;
+
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    __weak typeof(self) weakSelf = self;
+
+    for (size_t i = 0; i < totalRows; ++i) {
+        BOOL isFinderRow = (i == totalRows - 1);
+        NSURL *u = isFinderRow ? [NSURL fileURLWithPath:path] : contents[i];
+        NSString *title = isFinderRow
+            ? (contents.count > fileSlots
+               ? [NSString stringWithFormat:NSLocalizedString(@"%lu more in Finder…", nil), (unsigned long)(contents.count - fileSlots)]
+               : NSLocalizedString(@"Open in Finder", nil))
+            : u.lastPathComponent;
+        NSImage *icon = isFinderRow
+            ? ([NSImage imageWithSystemSymbolName:@"folder.fill" accessibilityDescription:@"Finder"] ?: [NSWorkspace.sharedWorkspace iconForFile:path])
+            : [NSWorkspace.sharedWorkspace iconForFile:u.path];
+
+        DKFanRowView *row = [[DKFanRowView alloc] initWithURL:u title:title icon:icon iconSize:iconSize labelOnLeft:labelOnLeft isOpenInFinder:isFinderRow];
+        row.onClick = ^(NSURL *clickedURL, BOOL openInFinder) {
+            (void)openInFinder;
+            [weakSelf dismiss];
+            [NSWorkspace.sharedWorkspace openURL:clickedURL];
+        };
+
+        CGFloat baseX = labelOnLeft ? (panelW - row.frame.size.width - 20.0) : 20.0;
+        CGFloat x = baseX + layouts[i].centerX;
+        CGFloat y = layouts[i].centerY - iconSize * 0.5 + 8.0;
+        row.frame = NSMakeRect(round(x), round(y), row.frame.size.width, row.frame.size.height);
+
+        // Apply exact Apple R=3000 arc Z-rotation to the icon layer (0x1000722b4)
+        row.iconView.wantsLayer = YES;
+        row.iconView.layer.anchorPoint = CGPointMake(0.5, 0.5);
+        row.iconView.layer.position = CGPointMake(NSMidX(row.iconView.frame), NSMidY(row.iconView.frame));
+        row.iconView.layer.transform = CATransform3DMakeRotation(layouts[i].angleRad, 0, 0, 1);
+
+        [root addSubview:row];
+
+        if (!reduceMotion) {
+            CABasicAnimation *posAnim = [CABasicAnimation animationWithKeyPath:@"position.y"];
+            posAnim.fromValue = @(0.0);
+            posAnim.toValue = @(row.layer.position.y);
+            posAnim.duration = 0.22;
+            posAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            [row.layer addAnimation:posAnim forKey:@"dkFanOut"];
+
+            CABasicAnimation *opAnim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            opAnim.fromValue = @0.0;
+            opAnim.toValue = @1.0;
+            opAnim.duration = 0.18;
+            [row.layer addAnimation:opAnim forKey:@"dkFanFade"];
+        }
+    }
+
+    self.panel = p;
+    self.expanded = YES;
+    [p orderFrontRegardless];
+    [self installDismissMonitors];
+}
+
 
 @end
