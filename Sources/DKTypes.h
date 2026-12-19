@@ -60,8 +60,119 @@ typedef enum DKStackSortBy {
     DKStackSortByKind         = 5, // 3006
 } DKStackSortBy;
 
+// Exact DockMenus.plist command IDs (verified from ev_89cc609d9b883c0e...)
+typedef enum DKMenuCommand {
+    DKMenuCommandOpen               = 1000,
+    DKMenuCommandEmptyTrash         = 1001,
+    DKMenuCommandKeepInDock         = 1002,
+    DKMenuCommandQuit               = 1003,
+    DKMenuCommandRemoveFromDock     = 1004,
+    DKMenuCommandShowInFinder       = 1005,
+    DKMenuCommandHide               = 1006,
+    DKMenuCommandHideOthers         = 1007,
+    DKMenuCommandTurnHidingOn       = 1009,
+    DKMenuCommandTurnHidingOff      = 1010,
+    DKMenuCommandTurnMagOn          = 1011,
+    DKMenuCommandTurnMagOff         = 1012,
+    DKMenuCommandPositionOnScreen   = 1013,
+    DKMenuCommandDockSettings       = 1015,
+    DKMenuCommandPositionBottom     = 1017,
+    DKMenuCommandPositionLeft       = 1018,
+    DKMenuCommandPositionRight      = 1019,
+    DKMenuCommandForceQuitOrRelaunch = 1024,
+    DKMenuCommandRestoreMinWindow   = 1025,
+    DKMenuCommandMinimizeUsing      = 1029,
+    DKMenuCommandGenieEffect        = 1030,
+    DKMenuCommandScaleEffect        = 1031,
+    DKMenuCommandEject              = 1033,
+    DKMenuCommandOpenAtLogin        = 1034,
+    DKMenuCommandShow               = 1036,
+    DKMenuCommandShowAllWindows     = 1043,
+    DKMenuCommandSeparator          = 2000,
+    DKMenuCommandAppNotResponding   = 2002,
+    DKMenuCommandSortHeader         = 3000,
+    DKMenuCommandSortName           = 3001,
+    DKMenuCommandSortDateAdded      = 3002,
+    DKMenuCommandSortDateCreated    = 3003,
+    DKMenuCommandSortDateModified   = 3004,
+    DKMenuCommandSortKind           = 3006,
+    DKMenuCommandShowAsHeader       = 6000,
+    DKMenuCommandShowAsAutomatic    = 6001,
+    DKMenuCommandShowAsFan          = 6002,
+    DKMenuCommandShowAsGrid         = 6003,
+    DKMenuCommandShowAsList         = 6004,
+    DKMenuCommandDisplayAsHeader    = 7000,
+    DKMenuCommandDisplayAsFolder    = 7001,
+    DKMenuCommandDisplayAsStack     = 7002,
+    DKMenuCommandOptions            = 10000,
+    // DockClone-specific non-conflicting commands (>= 20000)
+    DKMenuCommandImportFromDock     = 20001,
+    DKMenuCommandToggleRecents      = 20002,
+    DKMenuCommandToggleIndicators   = 20003,
+    DKMenuCommandToggleLaunchAnim   = 20004,
+    DKMenuCommandAddSpacer          = 20005,
+    DKMenuCommandToggleMiniPlayer   = 20006,
+    DKMenuCommandSuckEffect         = 20007,
+    DKMenuCommandMinimizeWindow     = 20008,
+    DKMenuCommandOpenAccessibility  = 20009,
+    DKMenuCommandOpenScreenCapture  = 20010,
+    DKMenuCommandQuitDockClone      = 20099,
+} DKMenuCommand;
+
+// Exact FloatRect struct observed in DockBar (myRect) and DockFloatRectAnimatedProperty
+typedef struct DKFloatRect {
+    float x0; // left
+    float y0; // bottom (AppKit) or top (screen coords, consistent per layout context)
+    float x1; // right
+    float y1; // top
+} DKFloatRect;
+
+static inline float DKFloatRectWidth(DKFloatRect r) {
+    return r.x1 - r.x0;
+}
+
+static inline float DKFloatRectHeight(DKFloatRect r) {
+    return r.y1 - r.y0;
+}
+
+// Indicator size tier from -[DOCKIndicatorLayer updateIndicatorForSize:] @ 0x10000ab48
+typedef enum DKIndicatorTier {
+    DKIndicatorTierNormal  = 2, // tileSize >= 33.0f
+    DKIndicatorTierCompact = 3, // tileSize <  33.0f
+} DKIndicatorTier;
+
+// Bounce mode mirroring Tile _bouncing / _notifyBounce flags (+0x68)
+typedef enum DKBounceMode {
+    DKBounceModeNone          = 0,
+    DKBounceModeLaunch        = 1, // 350ms half-period, 700ms period, max 120000ms
+    DKBounceModeInformational = 2, // 1 cycle of 500/326/212ms damped attention bounce
+    DKBounceModeCritical      = 3, // repeating 500/326/212ms attention bounce until acknowledged
+} DKBounceMode;
+
+// Exact constants from Dock.app arm64e binary
+#define DK_MOVE_SPEED_MS             270.0f  // -[DockBar moveSpeed] @ 0x1001b566c
+#define DK_FISH_SPEED_MS             42.0f   // -[DockBar fishSpeed] @ 0x1001b5684
+#define DK_FISHEYE_RADIUS_TILES      3.0f    // -[DockBar fSize] @ 0x1001b5690
+#define DK_SEPARATOR_SCALE           0.45f   // -[DOCKSeparatorTile initWithDock:] @ 0x1000989fc
+#define DK_MINI_PLAYER_SCALE_H       3.85f   // Full-bleed horizontal Mini Player card width in tile units
+#define DK_MINI_PLAYER_SCALE_V       2.25f   // Compact vertical Mini Player card height in tile units
+#define DK_PRESS_SCALE_TARGET        1.20f   // -[Tile beginPressScale] @ 0x10002e56c
+#define DK_PRESS_SCALE_DURATION_MS   250.0   // -[Tile beginPressScale] @ 0x10002e5d0
+#define DK_LAUNCH_BOUNCE_HALF_MS     350.0f  // -[DockBar handleDockEventAppLaunch:...] @ 0x10008e140
+#define DK_LAUNCH_BOUNCE_MAX_MS      120000.0 // -[DockBar handleDockEventAppLaunch:...] @ 0x10008e15c
+#define DK_INDICATOR_SIZE_THRESHOLD  33.0f   // -[DOCKIndicatorLayer updateIndicatorForSize:] @ 0x10000ab48
+#define DK_FLOOR_EDGE_GAP            5.0f    // -[_TtC8DockCore16ModernFloorLayer ...] @ 0x1000ea28c
+#define DK_FAN_ARC_RADIUS            3000.0  // -[DOCKStackFanLayer layout] @ 0x100072230
+#define DK_GRID_DEFAULT_ICON_SIZE    128.0   // -[DOCKStackGridLayer _sizeForStage:] @ 0x10001b580
+#define DK_GRID_MIN_ICON_SIZE        80.0    // -[DOCKStackGridLayer _sizeForStage:] @ 0x10001b570
+#define DK_GRID_MAX_ICON_SIZE        512.0   // -[DOCKStackGridLayer _sizeForStage:] @ 0x10001b594
+#define DK_GRID_CELL_PADDING         28.0    // -[DOCKStackGridLayer _sizeForStage:] @ 0x10001b5ac
+#define DK_TILE_SIZE_MIN             16.0f
+#define DK_TILE_SIZE_MAX             128.0f
+#define DK_LARGE_SIZE_MAX            128.0f
 
 #ifdef __cplusplus
 }
 #endif
+
 #endif // DK_TYPES_H
