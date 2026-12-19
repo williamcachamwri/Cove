@@ -17,6 +17,7 @@ static const NSUInteger kMaxRecentApps = 3;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *recentAppTiles;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *otherTiles;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *minimizedWindowTiles;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *minimizedHiddenPIDs;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *composedTiles;
 @property (nonatomic, strong, nullable) NSTimer *calendarTimer;
 @end
@@ -37,6 +38,7 @@ static const NSUInteger kMaxRecentApps = 3;
         _recentAppTiles = [NSMutableArray array];
         _otherTiles = [NSMutableArray array];
         _minimizedWindowTiles = [NSMutableArray array];
+        _minimizedHiddenPIDs = [NSMutableSet set];
         _composedTiles = [NSMutableArray array];
 
         // Finder tile (always index 0, non-removable, matching DOCKDesktopTile)
@@ -217,6 +219,31 @@ static const NSUInteger kMaxRecentApps = 3;
     return YES;
 }
 
+- (BOOL)shouldDimTileForHiddenApp:(NSRunningApplication *)app {
+    if (!app || !app.isHidden) return NO;
+    // Matches Dock.app: hidden icons only dim when com.apple.dock showhidden=YES,
+    // and never when DockClone hides an app strictly to animate window minimize.
+    if (!self.preferences.showHidden) return NO;
+    return ![self.minimizedHiddenPIDs containsObject:@(app.processIdentifier)];
+}
+
+- (void)setPID:(pid_t)pid hiddenByMinimize:(BOOL)hiddenByMinimize {
+    if (pid <= 0) return;
+    if (hiddenByMinimize) {
+        [self.minimizedHiddenPIDs addObject:@(pid)];
+    } else {
+        [self.minimizedHiddenPIDs removeObject:@(pid)];
+    }
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    DKTile *tile = [self tileForPID:pid];
+    if (!tile && app.bundleIdentifier.length > 0) {
+        tile = [self tileForBundleIdentifier:app.bundleIdentifier];
+    }
+    if (tile) {
+        tile.hiddenApp = (app && app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(pid)]);
+        tile.layer.dimmedForHiddenApp = [self shouldDimTileForHiddenApp:app];
+    }
+}
 
 - (void)syncRunningApplications {
     NSArray<NSRunningApplication *> *running = NSWorkspace.sharedWorkspace.runningApplications;
@@ -244,8 +271,8 @@ static const NSUInteger kMaxRecentApps = 3;
         if ([bid isEqualToString:@"com.apple.finder"]) {
             self.finderTile.processPID = app.processIdentifier;
             self.finderTile.running = YES;
-            self.finderTile.hiddenApp = app.isHidden;
-            self.finderTile.layer.dimmedForHiddenApp = app.isHidden;
+            self.finderTile.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(app.processIdentifier)];
+            self.finderTile.layer.dimmedForHiddenApp = [self shouldDimTileForHiddenApp:app];
             continue;
         }
 
@@ -261,8 +288,8 @@ static const NSUInteger kMaxRecentApps = 3;
         if (matched) {
             matched.running = YES;
             matched.processPID = app.processIdentifier;
-            matched.hiddenApp = app.isHidden;
-            matched.layer.dimmedForHiddenApp = app.isHidden;
+            matched.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(app.processIdentifier)];
+            matched.layer.dimmedForHiddenApp = [self shouldDimTileForHiddenApp:app];
             continue;
         }
 
@@ -282,8 +309,8 @@ static const NSUInteger kMaxRecentApps = 3;
         }
         unpinned.running = YES;
         unpinned.processPID = app.processIdentifier;
-        unpinned.hiddenApp = app.isHidden;
-        unpinned.layer.dimmedForHiddenApp = app.isHidden;
+        unpinned.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(app.processIdentifier)];
+        unpinned.layer.dimmedForHiddenApp = [self shouldDimTileForHiddenApp:app];
         [nextUnpinned addObject:unpinned];
     }
 
@@ -421,10 +448,13 @@ static const NSUInteger kMaxRecentApps = 3;
 - (void)workspaceDidHideOrUnhide:(NSNotification *)note {
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
     if (!app) return;
+    if (!app.isHidden) {
+        [self.minimizedHiddenPIDs removeObject:@(app.processIdentifier)];
+    }
     DKTile *tile = [self tileForPID:app.processIdentifier] ?: [self tileForBundleIdentifier:app.bundleIdentifier];
     if (tile) {
-        tile.hiddenApp = app.isHidden;
-        tile.layer.dimmedForHiddenApp = app.isHidden;
+        tile.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(app.processIdentifier)];
+        tile.layer.dimmedForHiddenApp = [self shouldDimTileForHiddenApp:app];
     }
 }
 

@@ -63,6 +63,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setMinimizedWindowTileHidden:(BOOL)hidden forWindowID:(uint32_t)windowID;
 - (BOOL)removeMinimizedWindowTileWithWindowID:(uint32_t)windowID animated:(BOOL)animated;
 - (nullable DKTile *)minimizedWindowTileForWindowID:(uint32_t)windowID;
+- (void)setPID:(pid_t)pid hiddenByMinimize:(BOOL)hiddenByMinimize;
 
 // Lookup helpers
 - (nullable DKTile *)tileWithIdentifier:(NSString *)identifier;
