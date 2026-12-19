@@ -395,6 +395,7 @@
         _kind = kind;
         _label = @"";
         _progress = -2.0f;
+        _minimizeRevealOpacity = 1.0f;
         _showAs = DKStackShowAsAutomatic;
         _displayAs = DKStackDisplayAsStack;
         _sortBy = DKStackSortByDateAdded;
@@ -578,7 +579,15 @@
 
 - (void)setHiddenForMinimizeAnimation:(BOOL)hiddenForMinimizeAnimation {
     _hiddenForMinimizeAnimation = hiddenForMinimizeAnimation;
-    self.layer.imageLayer.opacity = hiddenForMinimizeAnimation ? 0.0f : 1.0f;
+    _minimizeRevealOpacity = hiddenForMinimizeAnimation ? 0.0f : 1.0f;
+    self.layer.imageLayer.opacity = _minimizeRevealOpacity;
+}
+
+- (void)setMinimizeRevealOpacity:(float)minimizeRevealOpacity {
+    float clamped = fminf(1.0f, fmaxf(0.0f, minimizeRevealOpacity));
+    _minimizeRevealOpacity = clamped;
+    _hiddenForMinimizeAnimation = (clamped < 0.02f);
+    self.layer.imageLayer.opacity = clamped;
 }
 
 - (BOOL)tickAnimationsAtMs:(double)nowMs {
@@ -710,5 +719,141 @@
     }];
 }
 
++ (CGRect)minimizedThumbnailNormalizedRectForSourceSize:(CGSize)srcSize {
+    const CGFloat dim = 256.0;
+    CGFloat maxW = dim - 28.0;
+    CGFloat maxH = dim - 34.0;
+    CGSize thumbSz = (srcSize.width > 1.0 && srcSize.height > 1.0)
+        ? srcSize
+        : CGSizeMake(16.0, 10.0);
+    CGFloat aspect = thumbSz.width / MAX(1.0, thumbSz.height);
+    CGFloat drawW = maxW;
+    CGFloat drawH = drawW / aspect;
+    if (drawH > maxH) {
+        drawH = maxH;
+        drawW = drawH * aspect;
+    }
+    if (drawW < 96.0) drawW = 96.0;
+    if (drawH < 72.0) drawH = 72.0;
+
+    CGFloat x = round((dim - drawW) * 0.5);
+    CGFloat y = round((dim - drawH) * 0.5 + 4.0);
+    return CGRectMake(x / dim, y / dim, round(drawW) / dim, round(drawH) / dim);
+}
+
+- (NSImage *)renderMinimizedWindowIconForDarkAppearance:(BOOL)dark {
+    const CGFloat dim = 256.0;
+    NSImage *canvas = [[NSImage alloc] initWithSize:NSMakeSize(dim, dim)];
+    [canvas lockFocus];
+    NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+
+    // Aspect-fit crisp Retina window thumbnail inside Dock tile bounds (matching DOCKWindowTile)
+    NSImage *thumb = self.windowThumbnail;
+    CGSize thumbSz = (thumb && thumb.size.width > 1.0 && thumb.size.height > 1.0)
+        ? CGSizeMake(thumb.size.width, thumb.size.height)
+        : CGSizeMake(16.0, 10.0);
+    CGRect norm = [DKTile minimizedThumbnailNormalizedRectForSourceSize:thumbSz];
+    NSRect winRect = NSMakeRect(round(norm.origin.x * dim),
+                                round(norm.origin.y * dim),
+                                round(norm.size.width * dim),
+                                round(norm.size.height * dim));
+    CGFloat cornerR = 14.0;
+
+    // Subtle elevation drop shadow behind window preview
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *sh = [[NSShadow alloc] init];
+    sh.shadowColor = [NSColor colorWithWhite:0.0 alpha:dark ? 0.55 : 0.35];
+    sh.shadowOffset = NSMakeSize(0.0, -6.0);
+    sh.shadowBlurRadius = 14.0;
+    [sh set];
+    NSBezierPath *winPath = [NSBezierPath bezierPathWithRoundedRect:winRect xRadius:cornerR yRadius:cornerR];
+    [(dark ? [NSColor colorWithWhite:0.16 alpha:0.95] : [NSColor colorWithWhite:0.95 alpha:0.96]) setFill];
+    [winPath fill];
+    [NSGraphicsContext restoreGraphicsState];
+
+    // Clipped high-res window snapshot
+    [NSGraphicsContext saveGraphicsState];
+    [winPath addClip];
+    if (thumb) {
+        [thumb drawInRect:winRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+    } else {
+        // Clean macOS window placeholder if snapshot unavailable
+        NSGradient *bg = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithWhite:dark ? 0.22 : 0.94 alpha:1.0]
+                                                       endingColor:[NSColor colorWithWhite:dark ? 0.14 : 0.85 alpha:1.0]];
+        [bg drawInRect:winRect angle:270.0];
+        NSRect tb = NSMakeRect(winRect.origin.x, NSMaxY(winRect) - 24.0, winRect.size.width, 24.0);
+        [[NSColor colorWithWhite:dark ? 0.28 : 0.90 alpha:1.0] setFill];
+        NSRectFill(tb);
+    }
+    [NSGraphicsContext restoreGraphicsState];
+
+    // Soft glass hairline stroke around window frame
+    winPath.lineWidth = 2.0;
+    [[NSColor colorWithWhite:1.0 alpha:dark ? 0.26 : 0.65] setStroke];
+    [winPath stroke];
+
+    // Bottom-right application badge icon (exact macOS DOCKWindowTile miniature badge!)
+    NSImage *badge = self.appBadgeIcon;
+    if (!badge && self.bundleIdentifier.length > 0) {
+        NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:self.bundleIdentifier];
+        if (u) badge = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+    }
+    if (badge) {
+        CGFloat badgeSz = 108.0;
+        NSRect badgeRect = NSMakeRect(dim - badgeSz - 4.0, 4.0, badgeSz, badgeSz);
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *bsh = [[NSShadow alloc] init];
+        bsh.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.42];
+        bsh.shadowOffset = NSMakeSize(0.0, -3.0);
+        bsh.shadowBlurRadius = 8.0;
+        [bsh set];
+        [badge drawInRect:badgeRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+
+    [canvas unlockFocus];
+    return canvas;
+}
+
+- (void)refreshIconForDarkAppearance:(BOOL)dark trashFull:(BOOL)trashFull {
+    NSImage *img = nil;
+    if (self.kind == DKTileKindSeparator || self.kind == DKTileKindRecentSeparator || self.kind == DKTileKindSpacer) {
+        return;
+    } else if (self.kind == DKTileKindTrash) {
+        img = [DKTrashMonitor trashIconForFull:trashFull darkAppearance:dark];
+    } else if (self.kind == DKTileKindApplication || self.kind == DKTileKindRecentApp) {
+        if ([self.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
+            img = [DKTrashMonitor calendarIconForDate:NSDate.date size:256.0];
+        } else if (self.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:self.path]) {
+            img = [NSWorkspace.sharedWorkspace iconForFile:self.path];
+        } else if (self.bundleIdentifier.length > 0) {
+            NSURL *appURL = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:self.bundleIdentifier];
+            if (appURL) {
+                img = [NSWorkspace.sharedWorkspace iconForFile:appURL.path];
+            }
+        }
+    } else if (self.kind == DKTileKindFolder) {
+        if (self.path.length > 0) {
+            img = (self.displayAs == DKStackDisplayAsStack)
+                ? [self renderStackPreviewForFolder:self.path]
+                : [NSWorkspace.sharedWorkspace iconForFile:self.path];
+        }
+    } else if (self.kind == DKTileKindFile) {
+        if (self.path.length > 0) {
+            img = [NSWorkspace.sharedWorkspace iconForFile:self.path];
+        }
+    } else if (self.kind == DKTileKindURL) {
+        img = [NSImage imageWithSystemSymbolName:@"globe" accessibilityDescription:@"URL"]
+            ?: [NSImage imageNamed:NSImageNameNetwork];
+    } else if (self.kind == DKTileKindMinimizedWindow) {
+        img = [self renderMinimizedWindowIconForDarkAppearance:dark];
+    }
+
+    if (!img) {
+        img = [NSImage imageNamed:NSImageNameApplicationIcon];
+    }
+    self.icon = img;
+    [self.layer setIconImage:img];
+}
 
 @end

@@ -81,6 +81,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, nullable) NSImage *windowThumbnail;
 @property (nonatomic, strong, nullable) NSImage *appBadgeIcon;
 @property (nonatomic, assign) BOOL hiddenForMinimizeAnimation;
+@property (nonatomic, assign) float minimizeRevealOpacity;
 
 // Status badge & progress
 @property (nonatomic, copy, nullable) NSString *statusLabel;
@@ -140,6 +141,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)acceptsFileDrop;
 - (BOOL)suppressesLaunchBounce;
 - (void)refreshIconForDarkAppearance:(BOOL)dark trashFull:(BOOL)trashFull;
++ (CGRect)minimizedThumbnailNormalizedRectForSourceSize:(CGSize)srcSize;
 
 @end
 
