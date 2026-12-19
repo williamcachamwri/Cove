@@ -440,5 +440,56 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }];
 }
 
+- (BOOL)handleFileDrop:(NSArray<NSURL *> *)fileURLs ontoTile:(DKTile *)tile confirmTrash:(BOOL)confirmTrash {
+    if (fileURLs.count == 0 || !tile) return NO;
+
+    if (tile.kind == DKTileKindTrash) {
+        if (confirmTrash) {
+            NSAlert *alert = [[NSAlert alloc] init];
+            alert.alertStyle = NSAlertStyleWarning;
+            alert.messageText = NSLocalizedString(@"Move to Trash?", nil);
+            alert.informativeText = [NSString stringWithFormat:NSLocalizedString(@"Move %lu item(s) to the Trash?", nil), (unsigned long)fileURLs.count];
+            [alert addButtonWithTitle:NSLocalizedString(@"Move to Trash", nil)];
+            [alert addButtonWithTitle:NSLocalizedString(@"Cancel", nil)];
+            if ([alert runModal] != NSAlertFirstButtonReturn) {
+                return NO;
+            }
+        }
+        [NSWorkspace.sharedWorkspace recycleURLs:fileURLs completionHandler:^(NSDictionary<NSURL *, NSURL *> *newURLs, NSError * _Nullable error) {
+            (void)newURLs;
+            (void)error;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self.model.trashMonitor refreshNow];
+            });
+        }];
+        return YES;
+    }
+
+    if (tile.kind == DKTileKindApplication || tile.kind == DKTileKindRecentApp) {
+        NSURL *appURL = (tile.path.length > 0)
+            ? [NSURL fileURLWithPath:tile.path]
+            : (tile.bundleIdentifier.length > 0 ? [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:tile.bundleIdentifier] : nil);
+        if (!appURL) return NO;
+        NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+        cfg.activates = YES;
+        [NSWorkspace.sharedWorkspace openURLs:fileURLs withApplicationAtURL:appURL configuration:cfg completionHandler:nil];
+        return YES;
+    }
+
+    if (tile.kind == DKTileKindFolder && tile.path.length > 0) {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        BOOL anyMoved = NO;
+        for (NSURL *src in fileURLs) {
+            NSURL *dst = [[NSURL fileURLWithPath:tile.path] URLByAppendingPathComponent:src.lastPathComponent];
+            if ([fm moveItemAtURL:src toURL:dst error:nil]) {
+                anyMoved = YES;
+            }
+        }
+        return anyMoved;
+    }
+
+    return NO;
+}
+
 
 @end
