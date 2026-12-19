@@ -449,3 +449,131 @@ float DKBounceLiftPoints(float bounceHeight, float tileSize, bool notifyBounce, 
         return bounceHeight * (autoHideOffset + amp * (1.0f - autoHideNow));
     }
 }
+
+DKIndicatorTier DKIndicatorTierForSize(float tileSize) {
+    // Exact disassembly of -[DOCKIndicatorLayer updateIndicatorForSize:] @ 0x10000ab48
+    return (tileSize >= DK_INDICATOR_SIZE_THRESHOLD) ? DKIndicatorTierNormal : DKIndicatorTierCompact;
+}
+
+float DKProgressFillWidth(float progress, float trackWidth, float trackHeight, bool *outVisible) {
+    // Exact disassembly of -[DOCKProgressLayer layoutSublayers] @ 0x100048c7c..0x100048dbc
+    if (progress == -2.0f) {
+        progress = 0.0f;
+    }
+    if (progress > 1.0f) {
+        progress = 1.0f;
+    }
+    if (progress < 0.0f) {
+        progress = 0.0f;
+    }
+    double w = ceil((double)trackWidth * (double)progress);
+    if (w < 1.0) {
+        if (outVisible) *outVisible = false;
+        return 0.0f;
+    }
+    if (outVisible) *outVisible = true;
+    double minCapsule = (double)trackHeight - 1.0;
+    if (w < minCapsule) {
+        w = minCapsule;
+    }
+    if (w > (double)trackWidth) {
+        w = (double)trackWidth;
+    }
+    return (float)w;
+}
+
+size_t DKStackFanComputeLayout(
+    size_t itemCount,
+    double availableHeight,
+    double iconSize,
+    double itemSpacing,
+    bool curveRight,
+    DKFanItemLayout *outItems,
+    size_t maxOutItems
+) {
+    // Exact disassembly of -[DOCKStackFanLayer layout] @ 0x100072230..0x10007232c
+    // Circular arc radius R = 3000.0 pt (R^2 = 9,000,000)
+    // dx(y) = 3000 - floor(sqrt(9,000,000 - y^2))
+    // angle(y) = -atan(y / (3000 - dx))
+    if (itemCount == 0 || iconSize <= 0.0 || availableHeight <= iconSize) {
+        return 0;
+    }
+    double step = iconSize + itemSpacing;
+    size_t maxByHeight = (size_t)floor((availableHeight - 20.0) / step);
+    if (maxByHeight < 1) maxByHeight = 1;
+    if (maxByHeight > 10) maxByHeight = 10; // Apple Fan caps around ~10 items + "Open in Finder"
+
+    size_t count = itemCount;
+    if (count > maxByHeight) count = maxByHeight;
+    if (count > maxOutItems) count = maxOutItems;
+
+    const double R = DK_FAN_ARC_RADIUS;
+    const double R2 = R * R;
+
+    for (size_t i = 0; i < count; ++i) {
+        double y = (double)i * step + 0.5 * iconSize;
+        double under = R2 - y * y;
+        if (under < 0.0) under = 0.0;
+        double dx = R - floor(sqrt(under));
+        double angle = -atan(y / (R - dx));
+
+        outItems[i].centerX = curveRight ? dx : -dx;
+        outItems[i].centerY = y;
+        outItems[i].angleRad = curveRight ? angle : -angle;
+        outItems[i].iconSize = iconSize;
+    }
+    return count;
+}
+
+DKGridLayoutMetrics DKStackGridComputeLayout(
+    size_t itemCount,
+    double stageWidth,
+    double stageHeight,
+    int preferredSizeStep
+) {
+    // Exact disassembly of -[DOCKStackGridLayer _sizeForStage:] @ 0x10001b4d4..0x10001b6f4
+    DKGridLayoutMetrics m;
+    memset(&m, 0, sizeof(m));
+    if (itemCount == 0 || stageWidth <= 0.0 || stageHeight <= 0.0) {
+        return m;
+    }
+
+    double pref = (preferredSizeStep == -1)
+        ? DK_GRID_DEFAULT_ICON_SIZE
+        : (DK_GRID_MIN_ICON_SIZE + (double)(preferredSizeStep * 16));
+    if (pref < DK_GRID_MIN_ICON_SIZE) pref = DK_GRID_MIN_ICON_SIZE;
+    if (pref > DK_GRID_MAX_ICON_SIZE) pref = DK_GRID_MAX_ICON_SIZE;
+
+    double cell = pref + DK_GRID_CELL_PADDING;
+    int maxCells = (int)floor((stageWidth / cell) * (stageHeight / cell));
+    if (maxCells < 1) maxCells = 1;
+
+    int visible = ((int)itemCount > maxCells) ? maxCells : (int)itemCount;
+    int cols = (int)ceil(sqrt((double)visible));
+    if (cols < 1) cols = 1;
+    int rows = (int)ceil((double)visible / (double)cols);
+    int rem = visible % cols;
+    if (rem != 0 && rem < rows) {
+        cols += 1;
+        rows = (int)ceil((double)visible / (double)cols);
+    }
+
+    int fitCell = (int)floor(stageWidth / (double)cols);
+    if ((double)(rows * fitCell) > stageHeight) {
+        fitCell = (int)floor(stageHeight / (double)rows);
+    }
+    double maxAllowedCell = cell;
+    double chosenCell = (double)fitCell;
+    if (chosenCell > maxAllowedCell) chosenCell = maxAllowedCell;
+    if (chosenCell < 72.0) chosenCell = 72.0;
+
+    m.columns = cols;
+    m.rows = rows;
+    m.cellSize = floor(chosenCell);
+    m.iconSize = m.cellSize - DK_GRID_CELL_PADDING;
+    if (m.iconSize < 32.0) m.iconSize = 32.0;
+    m.gridWidth = m.columns * m.cellSize;
+    m.gridHeight = m.rows * m.cellSize;
+    m.scrollable = ((int)itemCount > cols * rows);
+    return m;
+}
