@@ -1,0 +1,26 @@
+#import <AppKit/AppKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+// Mirrors DOCKTrashTile + SystemDownloadFileMonitor + live Calendar icon rendering.
+// Monitors ~/.Trash via O_EVTONLY vnode dispatch source (when permitted) plus
+// com.apple.dock's aggregate trash-full boolean with a low-cost fallback timer.
+@interface DKTrashMonitor : NSObject
+
+@property (nonatomic, readonly, getter=isTrashFull) BOOL trashFull;
+@property (nonatomic, copy, nullable) void (^onChange)(BOOL isFull);
+
+- (instancetype)initWithTrashPath:(nullable NSString *)trashPath readSystemDockFlag:(BOOL)readDockFlag;
+- (void)start;
+- (void)stop;
+- (BOOL)refreshNow;
+
+// Loads the native macOS Trash icon (adaptive light/dark) or AppKit fallback.
++ (NSImage *)trashIconForFull:(BOOL)full darkAppearance:(BOOL)dark;
+
+// Renders a crisp dynamic macOS Calendar icon for any given NSDate in the user's locale.
++ (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size;
+
+@end
+
+NS_ASSUME_NONNULL_END
