@@ -173,5 +173,160 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     return menu;
 }
 
+- (NSMenu *)contextMenuForTile:(DKTile *)tile {
+    self.activeMenuTile = tile;
+
+    if (tile.kind == DKTileKindSeparator || tile.kind == DKTileKindRecentSeparator) {
+        return [self dockSettingsMenu];
+    }
+
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:tile.label ?: @""];
+    menu.autoenablesItems = NO;
+
+    if (tile.kind == DKTileKindSpacer) {
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Remove from Dock", nil) tag:DKMenuCommandRemoveFromDock keyEquivalent:@"" alternate:NO]];
+        return menu;
+    }
+
+    if (tile.kind == DKTileKindTrash) {
+        // Exact DockMenus.plist "trash": 1000 OPEN, 2000 sep, 1001 EMPTY_TRASH
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Open", nil) tag:DKMenuCommandOpen keyEquivalent:@"" alternate:NO]];
+        [menu addItem:NSMenuItem.separatorItem];
+        NSMenuItem *emptyIt = [self itemWithTitle:NSLocalizedString(@"Empty Trash", nil) tag:DKMenuCommandEmptyTrash keyEquivalent:@"" alternate:NO];
+        emptyIt.enabled = self.model.trashMonitor.isTrashFull;
+        [menu addItem:emptyIt];
+        return menu;
+    }
+
+    if (tile.kind == DKTileKindFolder) {
+        // Exact DockMenus.plist "directory" template:
+        // 3000 SORT_BY (3001..3006), 7000 DISPLAY_AS (7001..7002), 6000 SHOW_AS (6002..6001), 10000 OPTIONS, 1000 OPEN
+        NSMenuItem *sortHdr = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Sort by", nil) action:nil keyEquivalent:@""];
+        sortHdr.enabled = NO;
+        sortHdr.tag = DKMenuCommandSortHeader;
+        [menu addItem:sortHdr];
+
+        struct { NSString *title; DKMenuCommand cmd; DKStackSortBy sort; } sortRows[] = {
+            { NSLocalizedString(@"Name", nil),          DKMenuCommandSortName,         DKStackSortByName },
+            { NSLocalizedString(@"Date Added", nil),    DKMenuCommandSortDateAdded,    DKStackSortByDateAdded },
+            { NSLocalizedString(@"Date Modified", nil), DKMenuCommandSortDateModified, DKStackSortByDateModified },
+            { NSLocalizedString(@"Date Created", nil),  DKMenuCommandSortDateCreated,  DKStackSortByDateCreated },
+            { NSLocalizedString(@"Kind", nil),          DKMenuCommandSortKind,         DKStackSortByKind },
+        };
+        for (size_t i = 0; i < sizeof(sortRows) / sizeof(sortRows[0]); ++i) {
+            NSMenuItem *it = [self itemWithTitle:sortRows[i].title tag:sortRows[i].cmd keyEquivalent:@"" alternate:NO];
+            it.state = (tile.sortBy == sortRows[i].sort) ? NSControlStateValueOn : NSControlStateValueOff;
+            [menu addItem:it];
+        }
+
+        [menu addItem:NSMenuItem.separatorItem];
+        NSMenuItem *dispHdr = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Display as", nil) action:nil keyEquivalent:@""];
+        dispHdr.enabled = NO;
+        dispHdr.tag = DKMenuCommandDisplayAsHeader;
+        [menu addItem:dispHdr];
+
+        NSMenuItem *asFolder = [self itemWithTitle:NSLocalizedString(@"Folder", nil) tag:DKMenuCommandDisplayAsFolder keyEquivalent:@"" alternate:NO];
+        asFolder.state = (tile.displayAs == DKStackDisplayAsFolder) ? NSControlStateValueOn : NSControlStateValueOff;
+        NSMenuItem *asStack = [self itemWithTitle:NSLocalizedString(@"Stack", nil) tag:DKMenuCommandDisplayAsStack keyEquivalent:@"" alternate:NO];
+        asStack.state = (tile.displayAs == DKStackDisplayAsStack) ? NSControlStateValueOn : NSControlStateValueOff;
+        [menu addItem:asFolder];
+        [menu addItem:asStack];
+
+        [menu addItem:NSMenuItem.separatorItem];
+        NSMenuItem *viewHdr = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"View content as", nil) action:nil keyEquivalent:@""];
+        viewHdr.enabled = NO;
+        viewHdr.tag = DKMenuCommandShowAsHeader;
+        [menu addItem:viewHdr];
+
+        struct { NSString *title; DKMenuCommand cmd; DKStackShowAs mode; } viewRows[] = {
+            { NSLocalizedString(@"Fan", nil),       DKMenuCommandShowAsFan,       DKStackShowAsFan },
+            { NSLocalizedString(@"Grid", nil),      DKMenuCommandShowAsGrid,      DKStackShowAsGrid },
+            { NSLocalizedString(@"List", nil),      DKMenuCommandShowAsList,      DKStackShowAsList },
+            { NSLocalizedString(@"Automatic", nil), DKMenuCommandShowAsAutomatic, DKStackShowAsAutomatic },
+        };
+        for (size_t i = 0; i < sizeof(viewRows) / sizeof(viewRows[0]); ++i) {
+            NSMenuItem *it = [self itemWithTitle:viewRows[i].title tag:viewRows[i].cmd keyEquivalent:@"" alternate:NO];
+            it.state = (tile.showAs == viewRows[i].mode) ? NSControlStateValueOn : NSControlStateValueOff;
+            [menu addItem:it];
+        }
+
+        [menu addItem:NSMenuItem.separatorItem];
+        NSMenuItem *optItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Options", nil) action:nil keyEquivalent:@""];
+        optItem.tag = DKMenuCommandOptions;
+        NSMenu *optSub = [[NSMenu alloc] initWithTitle:optItem.title];
+        [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Remove from Dock", nil) tag:DKMenuCommandRemoveFromDock keyEquivalent:@"" alternate:NO]];
+        [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Show in Finder", nil) tag:DKMenuCommandShowInFinder keyEquivalent:@"" alternate:NO]];
+        optItem.submenu = optSub;
+        [menu addItem:optItem];
+
+        [menu addItem:NSMenuItem.separatorItem];
+        [menu addItem:[self itemWithTitle:[NSString stringWithFormat:NSLocalizedString(@"Open \"%@\"", nil), tile.label] tag:DKMenuCommandOpen keyEquivalent:@"" alternate:NO]];
+        return menu;
+    }
+
+    if (tile.kind == DKTileKindMinimizedWindow) {
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Open", nil) tag:DKMenuCommandRestoreMinWindow keyEquivalent:@"" alternate:NO]];
+        return menu;
+    }
+
+    if (tile.kind == DKTileKindFile || tile.kind == DKTileKindURL) {
+        NSMenuItem *optItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Options", nil) action:nil keyEquivalent:@""];
+        optItem.tag = DKMenuCommandOptions;
+        NSMenu *optSub = [[NSMenu alloc] initWithTitle:optItem.title];
+        [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Remove from Dock", nil) tag:DKMenuCommandRemoveFromDock keyEquivalent:@"" alternate:NO]];
+        if (tile.kind == DKTileKindFile) {
+            [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Show in Finder", nil) tag:DKMenuCommandShowInFinder keyEquivalent:@"" alternate:NO]];
+        }
+        optItem.submenu = optSub;
+        [menu addItem:optItem];
+        [menu addItem:NSMenuItem.separatorItem];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Open", nil) tag:DKMenuCommandOpen keyEquivalent:@"" alternate:NO]];
+        return menu;
+    }
+
+    // Application / Process / Finder menus (matching DockMenus.plist "process", "fileapp", "finder-running")
+    if (tile.isFinder) {
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Show All Windows", nil) tag:DKMenuCommandShowAllWindows keyEquivalent:@"" alternate:NO]];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Minimize", nil) tag:DKMenuCommandMinimizeWindow keyEquivalent:@"" alternate:NO]];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide", nil) tag:DKMenuCommandHide keyEquivalent:@"" alternate:NO]];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide Others", nil) tag:DKMenuCommandHideOthers keyEquivalent:@"" alternate:YES]];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Relaunch", nil) tag:DKMenuCommandForceQuitOrRelaunch keyEquivalent:@"" alternate:YES]];
+        return menu;
+    }
+
+    // Options submenu (10000)
+    NSMenuItem *optItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Options", nil) action:nil keyEquivalent:@""];
+    optItem.tag = DKMenuCommandOptions;
+    NSMenu *optSub = [[NSMenu alloc] initWithTitle:optItem.title];
+    if (tile.pinned) {
+        [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Remove from Dock", nil) tag:DKMenuCommandRemoveFromDock keyEquivalent:@"" alternate:NO]];
+    } else {
+        [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Keep in Dock", nil) tag:DKMenuCommandKeepInDock keyEquivalent:@"" alternate:NO]];
+    }
+    [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Show in Finder", nil) tag:DKMenuCommandShowInFinder keyEquivalent:@"" alternate:NO]];
+    optItem.submenu = optSub;
+    [menu addItem:optItem];
+    [menu addItem:NSMenuItem.separatorItem];
+
+    if (tile.running) {
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Show All Windows", nil) tag:DKMenuCommandShowAllWindows keyEquivalent:@"" alternate:NO]];
+        if (!tile.hiddenApp) {
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Minimize", nil) tag:DKMenuCommandMinimizeWindow keyEquivalent:@"" alternate:NO]];
+        }
+        if (tile.hiddenApp) {
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Show", nil) tag:DKMenuCommandShow keyEquivalent:@"" alternate:NO]];
+        } else {
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide", nil) tag:DKMenuCommandHide keyEquivalent:@"" alternate:NO]];
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide Others", nil) tag:DKMenuCommandHideOthers keyEquivalent:@"" alternate:YES]];
+        }
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Quit", nil) tag:DKMenuCommandQuit keyEquivalent:@"" alternate:NO]];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Force Quit", nil) tag:DKMenuCommandForceQuitOrRelaunch keyEquivalent:@"" alternate:YES]];
+    } else {
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Open", nil) tag:DKMenuCommandOpen keyEquivalent:@"" alternate:NO]];
+    }
+
+    return menu;
+}
+
 
 @end
