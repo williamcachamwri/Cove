@@ -608,8 +608,8 @@ static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float 
                     // drop shadow tapers tightly along the pinched Genie funnel neck.
                     float sx = (u - 0.5f) * 2.0f;
                     float sy = (v - 0.5f) * 2.0f;
-                    gx += sx * shadowPad;
-                    gy += sy * shadowPad + shadowShiftY;
+                    gx += sx * shadowPad * spanX;
+                    gy += sy * shadowPad * spanY + shadowShiftY * spanY;
                     u += sx * uvPadX;
                     v += sy * uvPadY;
                 }
