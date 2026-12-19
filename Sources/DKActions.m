@@ -491,5 +491,200 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     return NO;
 }
 
+#pragma mark - Execute Exact DockMenus.plist Commands
+
+- (BOOL)executeCommand:(DKMenuCommand)command forTile:(nullable DKTile *)tile {
+    DKPreferences *p = self.model.preferences;
+
+    switch (command) {
+        case DKMenuCommandOpen:
+            if (!tile) return NO;
+            if (tile.kind == DKTileKindTrash) {
+                NSURL *trashURL = [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]];
+                [NSWorkspace.sharedWorkspace openURL:trashURL];
+                return YES;
+            }
+            if (tile.kind == DKTileKindFolder || tile.kind == DKTileKindFile) {
+                if (tile.path.length > 0) {
+                    [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:tile.path]];
+                    return YES;
+                }
+                return NO;
+            }
+            if (tile.kind == DKTileKindURL && tile.urlString.length > 0) {
+                NSURL *u = [NSURL URLWithString:tile.urlString];
+                if (u) [NSWorkspace.sharedWorkspace openURL:u];
+                return u != nil;
+            }
+            [self openOrActivateApplicationTile:tile];
+            return YES;
+
+        case DKMenuCommandEmptyTrash: {
+            // Exact Dock.app 0x10002f40c -> 0x100086e54 behavior:
+            // Option held -> empty without prompt; otherwise delegate to Finder ('fndr'/'empt')
+            // so Finder presents its native Liquid Glass Empty Trash dialog.
+            BOOL optionHeld = (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0;
+            BOOL askConfirm = !optionHeld;
+            NSScreen *mainScreen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+            NSNumber *screenNum = mainScreen.deviceDescription[@"NSScreenNumber"];
+            CGDirectDisplayID dispID = screenNum ? (CGDirectDisplayID)screenNum.unsignedIntValue : CGMainDisplayID();
+            BOOL dark = self.model.darkAppearance;
+            __weak typeof(self) weakSelf = self;
+
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                OSStatus aeErr = DKSendFinderEmptyTrashAppleEvent(askConfirm, dispID);
+                if (aeErr == noErr) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                        [weakSelf.model.trashMonitor refreshNow];
+                    });
+                    return;
+                }
+                // Fallback if Automation permission was denied: show native macOS 27 Liquid Glass
+                // NSAlert matching Finder's Empty Trash modal word-for-word & icon-for-icon.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) s = weakSelf;
+                    if (!s) return;
+                    BOOL proceed = !askConfirm;
+                    if (askConfirm) {
+                        NSAlert *alert = [[NSAlert alloc] init];
+                        alert.alertStyle = NSAlertStyleInformational;
+                        alert.icon = [DKTrashMonitor trashIconForFull:YES darkAppearance:dark];
+                        alert.messageText = NSLocalizedString(@"Are you sure you want to permanently erase the items in the Trash?", nil);
+                        alert.informativeText = NSLocalizedString(@"You can’t undo this action.", nil);
+                        [alert addButtonWithTitle:NSLocalizedString(@"Empty Trash", nil)];
+                        [alert addButtonWithTitle:NSLocalizedString(@"Cancel", nil)];
+                        [NSApp activate];
+                        proceed = ([alert runModal] == NSAlertFirstButtonReturn);
+                    }
+                    if (proceed) {
+                        NSString *trashDir = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+                        NSFileManager *fm = NSFileManager.defaultManager;
+                        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:trashDir error:nil];
+                        for (NSString *name in items) {
+                            if ([name isEqualToString:@".DS_Store"] || [name isEqualToString:@".localized"]) continue;
+                            [fm removeItemAtPath:[trashDir stringByAppendingPathComponent:name] error:nil];
+                        }
+                        [s.model.trashMonitor refreshNow];
+                    }
+                });
+            });
+            return YES;
+        }
+
+        case DKMenuCommandKeepInDock:
+            return tile ? [self.model pinTile:tile] : NO;
+
+        case DKMenuCommandRemoveFromDock:
+            return tile ? [self.model removeTile:tile] : NO;
+
+        case DKMenuCommandShowInFinder:
+            if (tile.path.length > 0) {
+                [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:tile.path]]];
+                return YES;
+            }
+            return NO;
+
+        case DKMenuCommandHide: {
+            NSRunningApplication *app = tile ? [self runningAppForTile:tile] : nil;
+            return app ? [app hide] : NO;
+        }
+
+        case DKMenuCommandShow: {
+            NSRunningApplication *app = tile ? [self runningAppForTile:tile] : nil;
+            if (!app) return NO;
+            [app unhide];
+            [app activateWithOptions:NSApplicationActivateAllWindows];
+            return YES;
+        }
+
+        case DKMenuCommandHideOthers: {
+            NSRunningApplication *target = tile ? [self runningAppForTile:tile] : nil;
+            for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+                if (app.activationPolicy == NSApplicationActivationPolicyRegular &&
+                    app.processIdentifier != target.processIdentifier &&
+                    app.processIdentifier != NSProcessInfo.processInfo.processIdentifier) {
+                    [app hide];
+                }
+            }
+            if (target) [target activateWithOptions:NSApplicationActivateAllWindows];
+            return YES;
+        }
+
+        case DKMenuCommandShowAllWindows: {
+            NSRunningApplication *app = tile ? [self runningAppForTile:tile] : nil;
+            if (!app) return NO;
+            [app unhide];
+            [app activateWithOptions:NSApplicationActivateAllWindows];
+            return YES;
+        }
+
+        case DKMenuCommandQuit: {
+            NSRunningApplication *app = tile ? [self runningAppForTile:tile] : nil;
+            return app ? [app terminate] : NO;
+        }
+
+        case DKMenuCommandForceQuitOrRelaunch: {
+            NSRunningApplication *app = tile ? [self runningAppForTile:tile] : nil;
+            if (!app) return NO;
+            [app forceTerminate];
+            if (tile.isFinder) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(300 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                    NSURL *fURL = [NSURL fileURLWithPath:@"/System/Library/CoreServices/Finder.app"];
+                    [NSWorkspace.sharedWorkspace openApplicationAtURL:fURL configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+                });
+            }
+            return YES;
+        }
+
+        case DKMenuCommandTurnHidingOn:
+            p.autohide = YES;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandTurnHidingOff:
+            p.autohide = NO;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandTurnMagOn:
+            p.magnification = YES;
+            if (p.largeSize <= p.tileSize) {
+                p.largeSize = fminf(DK_LARGE_SIZE_MAX, roundf(p.tileSize * 1.65f));
+            }
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandTurnMagOff:
+            p.magnification = NO;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandPositionBottom:
+            p.orientation = DKOrientationBottom;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandPositionLeft:
+            p.orientation = DKOrientationLeft;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandPositionRight:
+            p.orientation = DKOrientationRight;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandGenieEffect:
+
+        default: return NO;
+    }
+}
 
 @end
