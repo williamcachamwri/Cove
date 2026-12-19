@@ -259,7 +259,97 @@ bool DKComputeGenieMesh(CGRect srcRectQuartz,
         sliceEnd = positiveDir ? fmin(sliceEndRaw, destEdge) : fmax(sliceEndRaw, destEdge);
     }
 
+    // 3. Adaptive S-curve sampling (0x100069704..0x100069828)
+    DKGenieSubdivCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.curveOrigin = curveOrigin;
+    ctx.curveLen = curveLen;
+    ctx.curDx0 = curDx0;
+    ctx.curDx1 = curDx1;
 
-    (void)sliceEnd; (void)destFar; (void)deltaLen; (void)curDx0; (void)curDx1;
-    return false;
+    double sStart = dk_genie_s(sliceStart, curveOrigin, curveLen);
+    ctx.samples[0].coord = (float)sliceStart;
+    ctx.samples[0].d0 = (float)(curDx0 * sStart);
+    ctx.samples[0].d1 = (float)(curDx1 * sStart);
+    ctx.count = 1;
+
+    dk_genie_subdivide(&ctx, sliceStart, sliceEnd);
+
+    double sEnd = dk_genie_s(sliceEnd, curveOrigin, curveLen);
+    ctx.samples[ctx.count].coord = (float)sliceEnd;
+    ctx.samples[ctx.count].d0 = (float)(curDx0 * sEnd);
+    ctx.samples[ctx.count].d1 = (float)(curDx1 * sEnd);
+    ctx.count += 1;
+
+    // Straight-sided tail entering the Dock tile once the leading edge crosses destEdge
+    if (fabs(slideDist) > deltaLen && ctx.count < DK_GENIE_MAX_SAMPLES) {
+        double tailCoord = positiveDir ? fmin(sliceEndRaw, destFar) : fmax(sliceEndRaw, destFar);
+        ctx.samples[ctx.count].coord = (float)tailCoord;
+        ctx.samples[ctx.count].d0 = (float)curDx0;
+        ctx.samples[ctx.count].d1 = (float)curDx1;
+        ctx.count += 1;
+    }
+
+    int n = ctx.count;
+    if (n < 2 || n * 2 > DK_WARP_MAX_VERTICES) {
+        return false;
+    }
+
+    // 4. Emit CGPointWarp vertex grid (0x10006986c..0x100069c70)
+    if (direction == DKMinimizeDirectionBottom || direction == DKMinimizeDirectionTop) {
+        bool rev = (direction == DKMinimizeDirectionTop);
+        double yFirst = (double)ctx.samples[rev ? (n - 1) : 0].coord;
+        double yLast  = (double)ctx.samples[rev ? 0 : (n - 1)].coord;
+        double denom  = yLast - yFirst;
+        double scaleY = (fabs(denom) > 1e-6) ? (srcH / denom) : 0.0;
+
+        outMesh->meshWidth = 2;
+        outMesh->meshHeight = (uint32_t)n;
+        for (int i = 0; i < n; ++i) {
+            const DKGenieSample *sp = &ctx.samples[rev ? (n - 1 - i) : i];
+            float ly = (float)(((double)sp->coord - yFirst) * scaleY);
+
+            DKWarpVertex *vL = &outMesh->vertices[i * 2 + 0];
+            vL->localX = 0.0f;
+            vL->localY = ly;
+            vL->globalX = (float)(srcX + (double)sp->d0);
+            vL->globalY = sp->coord;
+
+            DKWarpVertex *vR = &outMesh->vertices[i * 2 + 1];
+            vR->localX = (float)srcW;
+            vR->localY = ly;
+            vR->globalX = (float)(srcX + srcW + (double)sp->d1);
+            vR->globalY = sp->coord;
+        }
+    } else {
+        bool rev = (direction == DKMinimizeDirectionLeft);
+        double xFirst = (double)ctx.samples[rev ? (n - 1) : 0].coord;
+        double xLast  = (double)ctx.samples[rev ? 0 : (n - 1)].coord;
+        double denom  = xLast - xFirst;
+        double scaleX = (fabs(denom) > 1e-6) ? (srcW / denom) : 0.0;
+
+        outMesh->meshWidth = (uint32_t)n;
+        outMesh->meshHeight = 2;
+        for (int i = 0; i < n; ++i) {
+            const DKGenieSample *sp = &ctx.samples[rev ? (n - 1 - i) : i];
+            float lx = (float)(((double)sp->coord - xFirst) * scaleX);
+
+            // Top row (row 0)
+            DKWarpVertex *vT = &outMesh->vertices[i];
+            vT->localX = lx;
+            vT->localY = 0.0f;
+            vT->globalX = sp->coord;
+            vT->globalY = (float)(srcY + (double)sp->d0);
+
+            // Bottom row (row 1)
+            DKWarpVertex *vB = &outMesh->vertices[n + i];
+            vB->localX = lx;
+            vB->localY = (float)srcH;
+            vB->globalX = sp->coord;
+            vB->globalY = (float)(srcY + srcH + (double)sp->d1);
+        }
+    }
+
+    return true;
 }
+
