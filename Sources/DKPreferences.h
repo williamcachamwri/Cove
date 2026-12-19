@@ -1,0 +1,58 @@
+#import <Foundation/Foundation.h>
+#import "DKTypes.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+extern NSString * const DKPreferencesDomain;
+extern NSString * const DKPreferencesDidChangeNotification;
+
+@interface DKTileRecord : NSObject <NSCopying>
+@property (nonatomic, copy) NSString *identifier;
+@property (nonatomic, assign) DKTileKind kind;
+@property (nonatomic, copy, nullable) NSString *path;
+@property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+@property (nonatomic, copy, nullable) NSString *label;
+@property (nonatomic, copy, nullable) NSString *urlString;
+@property (nonatomic, assign) DKStackShowAs showAs;
+@property (nonatomic, assign) DKStackDisplayAs displayAs;
+@property (nonatomic, assign) DKStackSortBy sortBy;
+@property (nonatomic, assign) BOOL smallSpacer;
+@property (nonatomic, assign) BOOL pinned;
+
+- (NSDictionary<NSString *, id> *)toDictionary;
++ (nullable instancetype)fromDictionary:(NSDictionary<NSString *, id> *)dict;
+@end
+
+@interface DKPreferences : NSObject
+
+@property (nonatomic, assign) DKOrientation orientation;
+@property (nonatomic, assign) float tileSize;
+@property (nonatomic, assign) float largeSize;
+@property (nonatomic, assign) BOOL magnification;
+@property (nonatomic, assign) BOOL autohide;
+@property (nonatomic, assign) float autohideDelay;        // default 0.2s
+@property (nonatomic, assign) float autohideTimeModifier; // default 1.0 (maps to autoHideSpeed ~60ms)
+@property (nonatomic, assign) DKMinimizeEffect minimizeEffect;
+@property (nonatomic, assign) BOOL launchAnimation;
+@property (nonatomic, assign) BOOL showProcessIndicators;
+@property (nonatomic, assign) BOOL showRecents;
+@property (nonatomic, assign) BOOL showMiniPlayer;        // Inline Now Playing Mini Player (auto-hides when idle)
+@property (nonatomic, assign) BOOL minimizeToApplication;
+@property (nonatomic, assign) BOOL enablePressScale;      // 1.2x Apple press-scale toggle (default NO = brightness dim like macOS 27)
+@property (nonatomic, copy) NSArray<DKTileRecord *> *persistentApps;
+@property (nonatomic, copy) NSArray<DKTileRecord *> *persistentOthers;
+
+- (instancetype)initWithDomain:(nullable NSString *)domain;
+- (void)load;
+- (void)save;
+- (void)populateFallbackDefaults;
+
+// Imports current pinned layout & settings from com.apple.dock (read-only; never writes com.apple.dock)
+- (BOOL)importFromSystemDockReplacingLayout:(BOOL)replaceLayout;
+
+// Helper to compute effective autoHideSpeed in ms from autohideTimeModifier
+- (float)effectiveAutoHideSpeedMs;
+
+@end
+
+NS_ASSUME_NONNULL_END
