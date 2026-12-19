@@ -72,10 +72,68 @@ static void testExactInsetsAndCornerRadius(void) {
     assertNear(DKModernFloorCornerRadius(24.0f), 12.0, 1e-5, "cr <=31");
 }
 
+static void testExactFisheyeWarpAndZeroGap(void) {
+    // 10 tiles (including 1 separator 0.45) on 1512x982 screen
+    DKTileLayoutInput tiles[10];
+    float unit = 0.0f;
+    for (int i = 0; i < 10; ++i) {
+        tiles[i].scale = (i == 7) ? DK_SEPARATOR_SCALE : 1.0f;
+        tiles[i].squeeze = 1.0f;
+        tiles[i].positionUnit = unit;
+        tiles[i].bounceHeight = 0.0f;
+        tiles[i].notifyBounce = false;
+        unit += tiles[i].scale;
+    }
+
+    DKLayoutParams p = {
+        .orientation = DKOrientationBottom,
+        .screenX = 0, .screenY = 0, .screenWidth = 1512, .screenHeight = 982,
+        .desiredTileSize = 54.0f,
+        .actualLargeSize = 100.0f,
+        .magnificationOn = true,
+        .fishNow = 1.0f,
+        .cursorPrimary = 756.0f,
+        .cursorValid = true,
+        .autoHideNow = 0.0f,
+        .modernGlass = true,
+        .isRTL = false,
+    };
+
+    // Place cursor directly over center of tile 4
+    DKTileLayoutOutput outUnmag[10];
+    DKLayoutResult resUnmag;
+    p.fishNow = 0.0f;
+    DKLayoutSolve(&p, tiles, 10, outUnmag, &resUnmag);
+    float tile4Center = 0.5f * (outUnmag[4].frame.x0 + outUnmag[4].frame.x1);
+
+    // Solve magnified at tile 4 center
+    p.fishNow = 1.0f;
+    p.cursorPrimary = tile4Center;
+    DKTileLayoutOutput outMag[10];
+    DKLayoutResult resMag;
+    DKLayoutSolve(&p, tiles, 10, outMag, &resMag);
+
+    // Tile directly under cursor must have EXACT width == largeSize (100 + 2*2 = 104pt)!
+    assertNear(DKFloatRectWidth(outMag[4].frame), resMag.largeSize, 1e-3, "centered tile exact largeSize");
+    // Adjacent tiles must touch with ZERO overlap and ZERO gap!
+    for (int i = 0; i < 9; ++i) {
+        assertNear(outMag[i].frame.x1, outMag[i + 1].frame.x0, 1e-3, "adjacent tiles seamless");
+    }
+    // Floor must strictly enclose all tiles with distanceSides padding
+    assertNear(resMag.floorFrame.x0, outMag[0].frame.x0 - resMag.insets.distanceSides, 1e-2, "floor left");
+    assertNear(resMag.floorFrame.x1, outMag[9].frame.x1 + resMag.insets.distanceSides, 1e-2, "floor right");
+
+    // Inverse warp round-trip
+    float un = DKUnwarpCoord(DKWarpCoord(tile4Center + 40.0f, resMag.fishCenter, resMag.fishSize, resMag.realScale),
+                             resMag.fishCenter, resMag.fishSize, resMag.realScale);
+    assertNear(un, tile4Center + 40.0f, 1e-2, "unwarp roundtrip");
+}
+
 
 int main(void) {
     testAnimatedProperty();
     testExactInsetsAndCornerRadius();
+    testExactFisheyeWarpAndZeroGap();
     printf("GeometryTests: ALL PASSED\n");
     return 0;
 }
