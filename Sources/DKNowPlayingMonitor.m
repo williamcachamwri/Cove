@@ -188,3 +188,169 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 
 @end
 
+#pragma mark - DKNowPlayingMonitor
+
+@interface DKNowPlayingMonitor ()
+@property (nonatomic, copy, nullable) NSString *adapterDirectory;
+@property (nonatomic, strong) dispatch_queue_t workerQueue;
+@property (nonatomic, strong) dispatch_queue_t commandQueue;
+@property (nonatomic, strong, nullable) NSTask *streamTask;
+@property (nonatomic, strong, nullable) NSPipe *outputPipe;
+@property (nonatomic, strong, nullable) NSPipe *errorPipe;
+@property (nonatomic, strong) NSMutableData *lineBuffer;
+@property (nonatomic, strong, nullable) DKNowPlayingSnapshot *internalSnapshot;
+@property (nonatomic, strong, readwrite, nullable) DKNowPlayingSnapshot *currentSnapshot;
+@property (nonatomic, assign, readwrite) BOOL isMonitoring;
+@property (nonatomic, assign) BOOL workerMonitoring;
+@property (nonatomic, assign) NSInteger pendingTrackDirection;
+@property (nonatomic, assign) CFTimeInterval pendingDirectionTime;
+@property (nonatomic, assign) CFTimeInterval optimisticPlayLockUntil;
+@property (nonatomic, assign) BOOL optimisticPlayingValue;
+@property (nonatomic, assign) CFTimeInterval optimisticFavLockUntil;
+@property (nonatomic, assign) BOOL optimisticFavoriteValue;
+@property (nonatomic, copy, nullable) NSString *lastFavoriteRefreshTrackKey;
+@property (nonatomic, assign) DKMRSendCommandFn directSendCommandFn;
+@property (nonatomic, assign) DKMRSetElapsedTimeFn directSetElapsedTimeFn;
+@property (nonatomic, strong) NSMutableArray<id> *distObservers;
+@end
+
+@implementation DKNowPlayingMonitor
+
+- (instancetype)init {
+    return [self initWithAdapterDirectory:nil];
+}
+
+- (instancetype)initWithAdapterDirectory:(nullable NSString *)adapterDirectory {
+    self = [super init];
+    if (self) {
+        _adapterDirectory = [adapterDirectory copy];
+        _workerQueue = dispatch_queue_create("com.dockclone.nowplaying.stream", DISPATCH_QUEUE_SERIAL);
+        _commandQueue = dispatch_queue_create("com.dockclone.nowplaying.commands", DISPATCH_QUEUE_SERIAL);
+        _lineBuffer = [NSMutableData dataWithCapacity:8192];
+        _distObservers = [NSMutableArray array];
+        _pendingTrackDirection = 1;
+
+        // Resolve direct MediaRemote.framework MRMediaRemoteSendCommand + MRMediaRemoteSetElapsedTime
+        NSURL *mrURL = [NSURL fileURLWithPath:@"/System/Library/PrivateFrameworks/MediaRemote.framework"];
+        CFBundleRef bundle = CFBundleCreate(kCFAllocatorDefault, (__bridge CFURLRef)mrURL);
+        if (bundle) {
+            void *ptr = CFBundleGetFunctionPointerForName(bundle, CFSTR("MRMediaRemoteSendCommand"));
+            if (ptr) {
+                _directSendCommandFn = (DKMRSendCommandFn)ptr;
+            }
+            void *seekPtr = CFBundleGetFunctionPointerForName(bundle, CFSTR("MRMediaRemoteSetElapsedTime"));
+            if (seekPtr) {
+                _directSetElapsedTimeFn = (DKMRSetElapsedTimeFn)seekPtr;
+            }
+            CFRelease(bundle);
+        }
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self stopMonitoring];
+}
+
+#pragma mark - Resource Discovery
+
+- (nullable NSString *)resolvedAdapterDirectory {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    if (self.adapterDirectory.length > 0) {
+        [candidates addObject:self.adapterDirectory];
+    }
+    NSString *resPath = NSBundle.mainBundle.resourcePath;
+    if (resPath.length > 0) {
+        [candidates addObject:[resPath stringByAppendingPathComponent:@"MediaRemoteAdapter"]];
+    }
+    NSString *execDir = NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent;
+    if (execDir.length > 0) {
+        [candidates addObject:[execDir stringByAppendingPathComponent:@"../Resources/MediaRemoteAdapter"]];
+        [candidates addObject:[execDir stringByAppendingPathComponent:@"../../Resources/MediaRemoteAdapter"]];
+    }
+    NSString *cwd = fm.currentDirectoryPath;
+    if (cwd.length > 0) {
+        [candidates addObject:[cwd stringByAppendingPathComponent:@"Resources/MediaRemoteAdapter"]];
+    }
+
+    for (NSString *dir in candidates) {
+        NSString *stdDir = dir.stringByStandardizingPath;
+        NSString *pl = [stdDir stringByAppendingPathComponent:@"mediaremote-adapter.pl"];
+        NSString *fw = [stdDir stringByAppendingPathComponent:@"MediaRemoteAdapter.framework/MediaRemoteAdapter"];
+        if ([fm fileExistsAtPath:pl] && [fm fileExistsAtPath:fw]) {
+            return stdDir;
+        }
+    }
+    return nil;
+}
+
+- (nullable NSArray<NSString *> *)adapterArgumentsForSubcommand:(NSArray<NSString *> *)subargs {
+    NSString *dir = [self resolvedAdapterDirectory];
+    if (dir.length == 0) return nil;
+    NSString *pl = [dir stringByAppendingPathComponent:@"mediaremote-adapter.pl"];
+    NSString *fw = [dir stringByAppendingPathComponent:@"MediaRemoteAdapter.framework"];
+    NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:pl, fw, nil];
+    [args addObjectsFromArray:subargs];
+    return args;
+}
+
+#pragma mark - Monitoring Lifecycle
+
+- (void)startMonitoring {
+    if (self.isMonitoring) return;
+    self.isMonitoring = YES;
+
+    [self registerDistributedObservers];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.workerQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.workerMonitoring = YES;
+        [s launchStreamHelperOnWorker];
+    });
+}
+
+- (void)stopMonitoring {
+    if (!self.isMonitoring) return;
+    self.isMonitoring = NO;
+    [self unregisterDistributedObservers];
+
+    dispatch_sync(self.workerQueue, ^{
+        self.workerMonitoring = NO;
+        [self tearDownStreamHelperOnWorker];
+        self.internalSnapshot = nil;
+    });
+}
+
+- (void)registerDistributedObservers {
+    if (self.distObservers.count > 0) return;
+    NSArray<NSString *> *names = @[
+        @"com.apple.Music.playerInfo",
+        @"com.spotify.client.PlaybackStateChanged",
+    ];
+    __weak typeof(self) weakSelf = self;
+    for (NSString *name in names) {
+        id obs = [NSDistributedNotificationCenter.defaultCenter addObserverForName:name
+                                                                            object:nil
+                                                                             queue:nil
+                                                                        usingBlock:^(NSNotification * _Nonnull note) {
+            (void)note;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s triggerOneShotRefreshIfNeeded];
+        }];
+        if (obs) [self.distObservers addObject:obs];
+    }
+}
+
+- (void)unregisterDistributedObservers {
+    for (id obs in self.distObservers) {
+        [NSDistributedNotificationCenter.defaultCenter removeObserver:obs];
+    }
+    [self.distObservers removeAllObjects];
+}
+
+
+@end
