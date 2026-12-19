@@ -12,6 +12,7 @@ typedef NS_ENUM(NSInteger, DKMiniPlayerHitRegion) {
     DKMiniPlayerHitPlayPause   = 3,
     DKMiniPlayerHitNext        = 4,
     DKMiniPlayerHitProgressBar = 5,
+    DKMiniPlayerHitLike        = 6,
 };
 
 /// Native macOS 27 Liquid Glass Mini Player embedded inline in the Dock:
