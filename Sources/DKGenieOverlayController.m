@@ -303,5 +303,93 @@ static NSString *const kDKGenieMetalShaderSource =
     return tex;
 }
 
+- (NSScreen *)screenCoveringQuartzRect:(CGRect)qRect {
+    NSRect aRect = [DKGenieOverlayController appKitRectFromQuartzRect:qRect];
+    NSPoint center = NSMakePoint(NSMidX(aRect), NSMidY(aRect));
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSPointInRect(center, s.frame)) {
+            return s;
+        }
+    }
+    return NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+}
+
+- (void)ensureOverlayWindowForScreen:(NSScreen *)screen {
+    if (!screen || !self.device) return;
+    NSRect frame = screen.frame;
+    CGFloat scale = screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 2.0;
+
+    if (!self.overlayWindow) {
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:frame
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        win.opaque = NO;
+        win.backgroundColor = NSColor.clearColor;
+        win.hasShadow = NO;
+        win.ignoresMouseEvents = YES;
+        win.releasedWhenClosed = NO;
+        win.level = (NSWindowLevel)(CGWindowLevelForKey(kCGDockWindowLevelKey) + 12);
+        win.collectionBehavior = (NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                  NSWindowCollectionBehaviorStationary |
+                                  NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                  NSWindowCollectionBehaviorIgnoresCycle);
+
+        NSView *cv = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+        cv.wantsLayer = YES;
+        CAMetalLayer *ml = [CAMetalLayer layer];
+        ml.device = self.device;
+        ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        ml.framebufferOnly = YES;
+        ml.opaque = NO;
+        ml.backgroundColor = CGColorGetConstantColor(kCGColorClear);
+        ml.contentsScale = scale;
+        ml.drawableSize = CGSizeMake(round(frame.size.width * scale), round(frame.size.height * scale));
+        ml.frame = cv.bounds;
+        cv.layer = ml;
+        win.contentView = cv;
+
+        self.overlayWindow = win;
+        self.metalLayer = ml;
+    } else if (!NSEqualRects(self.overlayWindow.frame, frame) || fabs(self.overlayScale - scale) > 0.01) {
+        [self.overlayWindow setFrame:frame display:NO];
+        self.overlayWindow.contentView.frame = NSMakeRect(0, 0, frame.size.width, frame.size.height);
+        self.metalLayer.frame = self.overlayWindow.contentView.bounds;
+        self.metalLayer.contentsScale = scale;
+        self.metalLayer.drawableSize = CGSizeMake(round(frame.size.width * scale), round(frame.size.height * scale));
+    }
+
+    self.overlayQuartzRect = [DKGenieOverlayController quartzRectFromAppKitRect:frame];
+    self.overlayScale = scale;
+}
+
+- (void)startDisplayLoop {
+    if (self.displayLink || self.fallbackTimer) return;
+    if (self.overlayWindow && [self.overlayWindow respondsToSelector:@selector(displayLinkWithTarget:selector:)]) {
+        CADisplayLink *dl = [self.overlayWindow displayLinkWithTarget:self selector:@selector(renderTick)];
+        [dl addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        self.displayLink = dl;
+    } else {
+        NSTimer *tm = [NSTimer timerWithTimeInterval:(1.0 / 120.0)
+                                              target:self
+                                            selector:@selector(renderTick)
+                                            userInfo:nil
+                                             repeats:YES];
+        [NSRunLoop.mainRunLoop addTimer:tm forMode:NSRunLoopCommonModes];
+        self.fallbackTimer = tm;
+    }
+}
+
+- (void)stopDisplayLoop {
+    if (self.displayLink) {
+        [self.displayLink invalidate];
+        self.displayLink = nil;
+    }
+    if (self.fallbackTimer) {
+        [self.fallbackTimer invalidate];
+        self.fallbackTimer = nil;
+    }
+}
+
 
 @end
