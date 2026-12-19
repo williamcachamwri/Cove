@@ -70,16 +70,56 @@ static void testPreferencesAndModel(NSString *tempDir) {
 
     // Verify DockMenus.plist command tags and Option-key dynamic alternates
     DKActions *actions = [[DKActions alloc] initWithModel:model];
+    NSMenu *dockMenu = [actions dockSettingsMenu];
+    assert([dockMenu itemWithTag:DKMenuCommandTurnHidingOn] != nil);
+    assert([dockMenu itemWithTag:DKMenuCommandTurnMagOff] != nil);
+    assert([dockMenu itemWithTag:DKMenuCommandPositionOnScreen] != nil);
+    assert([dockMenu itemWithTag:DKMenuCommandMinimizeUsing] != nil);
 
+    // Execute menu toggles
+    assert([actions executeCommand:DKMenuCommandPositionLeft forTile:nil]);
+    assert(reloaded.orientation == DKOrientationLeft);
+    assert([actions executeCommand:DKMenuCommandTurnHidingOn forTile:nil]);
+    assert(reloaded.autohide == YES);
+    assert([actions executeCommand:DKMenuCommandTurnMagOff forTile:nil]);
+    assert(reloaded.magnification == NO);
+
+    // Folder context menu has all exact DockMenus.plist tags
+    DKTile *folderTile = model.allTiles[4];
+    NSMenu *fMenu = [actions contextMenuForTile:folderTile];
+    assert([fMenu itemWithTag:DKMenuCommandSortName] != nil);
+    assert([fMenu itemWithTag:DKMenuCommandDisplayAsFolder] != nil);
+    assert([fMenu itemWithTag:DKMenuCommandShowAsGrid] != nil);
+    assert([actions executeCommand:DKMenuCommandShowAsGrid forTile:folderTile]);
+    assert(folderTile.showAs == DKStackShowAsGrid);
+
+    // Running app context menu has Quit (1003) + Option-alternate Force Quit (1024)
+    cal.running = YES;
+    NSMenu *appMenu = [actions contextMenuForTile:cal];
+    NSMenuItem *quitIt = [appMenu itemWithTag:DKMenuCommandQuit];
+    NSMenuItem *forceIt = [appMenu itemWithTag:DKMenuCommandForceQuitOrRelaunch];
+    assert(quitIt != nil && !quitIt.isAlternate);
+    assert(forceIt != nil && forceIt.isAlternate);
+
+    // Test folder sorting on temp files
+    [@"a" writeToFile:[tempDir stringByAppendingPathComponent:@"b.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"b" writeToFile:[tempDir stringByAppendingPathComponent:@"a.png"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSArray<NSURL *> *byName = [DKActions sortedContentsOfFolderAtPath:tempDir sortBy:DKStackSortByName];
+    assert(byName.count == 2);
+    assert([byName[0].lastPathComponent isEqualToString:@"a.png"]);
+    assert([byName[1].lastPathComponent isEqualToString:@"b.txt"]);
+
+    [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
+    printf("ModelAndActionsTests: ALL PASSED\n");
 }
 
-int main(void) {
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-        [NSFileManager.defaultManager createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
-        testPreferencesAndModel(tmp);
-        [NSFileManager.defaultManager removeItemAtPath:tmp error:nil];
-        printf("ModelAndActionsTests: ALL PASSED\n");
+        NSString *dir = (argc > 1)
+            ? [NSString stringWithUTF8String:argv[1]]
+            : [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        testPreferencesAndModel(dir);
     }
     return 0;
 }
