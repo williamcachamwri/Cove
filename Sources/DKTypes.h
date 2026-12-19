@@ -154,7 +154,7 @@ typedef enum DKBounceMode {
 #define DK_FISH_SPEED_MS             42.0f   // -[DockBar fishSpeed] @ 0x1001b5684
 #define DK_FISHEYE_RADIUS_TILES      3.0f    // -[DockBar fSize] @ 0x1001b5690
 #define DK_SEPARATOR_SCALE           0.45f   // -[DOCKSeparatorTile initWithDock:] @ 0x1000989fc
-#define DK_MINI_PLAYER_SCALE_H       3.85f   // Full-bleed horizontal Mini Player card width in tile units
+#define DK_MINI_PLAYER_SCALE_H       3.45f   // Compact native macOS 27 horizontal Mini Player width in tile units
 #define DK_MINI_PLAYER_SCALE_V       2.25f   // Compact vertical Mini Player card height in tile units
 #define DK_PRESS_SCALE_TARGET        1.20f   // -[Tile beginPressScale] @ 0x10002e56c
 #define DK_PRESS_SCALE_DURATION_MS   250.0   // -[Tile beginPressScale] @ 0x10002e5d0
