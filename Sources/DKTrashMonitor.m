@@ -186,4 +186,95 @@
     return fallback ?: [[NSImage alloc] initWithSize:NSMakeSize(128, 128)];
 }
 
++ (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size {
+    CGFloat pt = (size >= 128.0) ? size : 256.0;
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(pt, pt) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+        CGFloat w = dstRect.size.width;
+        CGFloat h = dstRect.size.height;
+        CGFloat pad = w * 0.095;
+        NSRect card = NSMakeRect(pad, pad, w - 2.0 * pad, h - 2.0 * pad);
+        CGFloat radius = card.size.width * 0.225;
+
+        [NSGraphicsContext saveGraphicsState];
+
+        NSShadow *shadow = [[NSShadow alloc] init];
+        shadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.24];
+        shadow.shadowOffset = NSMakeSize(0, -w * 0.018);
+        shadow.shadowBlurRadius = w * 0.035;
+        [shadow set];
+
+        // macOS 26/27 Calendar icon: crisp white squircle card, red full weekday label, bold dark day number
+        NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:card xRadius:radius yRadius:radius];
+        NSGradient *bgGrad = [[NSGradient alloc]
+            initWithStartingColor:[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0]
+                      endingColor:[NSColor colorWithSRGBRed:0.945 green:0.948 blue:0.96 alpha:1.0]];
+        [bgGrad drawInBezierPath:cardPath angle:-90.0];
+
+        [NSGraphicsContext restoreGraphicsState];
+
+        [NSGraphicsContext saveGraphicsState];
+        [cardPath addClip];
+
+        // Subtle glass rim around icon card
+        [[NSColor colorWithWhite:0.0 alpha:0.08] setStroke];
+        cardPath.lineWidth = MAX(1.0, w * 0.008);
+        [cardPath stroke];
+
+        // Full localized weekday name (e.g. "Chủ Nhật" / "Sunday") like macOS 27 Calendar
+        NSDateFormatter *wf = [[NSDateFormatter alloc] init];
+        wf.locale = NSLocale.currentLocale;
+        wf.dateFormat = @"EEEE";
+        NSString *weekday = [wf stringFromDate:date];
+        if (weekday.length > 0) {
+            weekday = [weekday capitalizedStringWithLocale:NSLocale.currentLocale];
+        }
+
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.locale = NSLocale.currentLocale;
+        df.dateFormat = @"d";
+        NSString *dayStr = [df stringFromDate:date];
+
+        NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+        para.alignment = NSTextAlignmentCenter;
+
+        // Fit weekday font cleanly inside card width
+        CGFloat maxTextW = card.size.width * 0.86;
+        CGFloat headerFontSize = card.size.height * 0.175;
+        NSDictionary *headerAttrs = nil;
+        NSSize hsz = NSZeroSize;
+        for (int tries = 0; tries < 6; ++tries) {
+            headerAttrs = @{
+                NSFontAttributeName: [NSFont systemFontOfSize:headerFontSize weight:NSFontWeightSemibold],
+                NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.92 green:0.22 blue:0.20 alpha:1.0],
+                NSParagraphStyleAttributeName: para,
+            };
+            hsz = [weekday sizeWithAttributes:headerAttrs];
+            if (hsz.width <= maxTextW) break;
+            headerFontSize *= (maxTextW / hsz.width) * 0.96;
+        }
+
+        NSRect hRect = NSMakeRect(card.origin.x + (card.size.width - maxTextW) * 0.5,
+                                  NSMaxY(card) - card.size.height * 0.11 - hsz.height,
+                                  maxTextW,
+                                  hsz.height + 4.0);
+        [weekday drawInRect:hRect withAttributes:headerAttrs];
+
+        NSDictionary *dayAttrs = @{
+            NSFontAttributeName: [NSFont systemFontOfSize:card.size.height * 0.56 weight:NSFontWeightRegular],
+            NSForegroundColorAttributeName: [NSColor colorWithWhite:0.08 alpha:1.0],
+            NSParagraphStyleAttributeName: para,
+        };
+        NSSize dsz = [dayStr sizeWithAttributes:dayAttrs];
+        NSRect dRect = NSMakeRect(card.origin.x,
+                                  card.origin.y + card.size.height * 0.08,
+                                  card.size.width,
+                                  dsz.height);
+        [dayStr drawInRect:dRect withAttributes:dayAttrs];
+
+        [NSGraphicsContext restoreGraphicsState];
+        return YES;
+    }];
+    return image;
+}
+
 @end
