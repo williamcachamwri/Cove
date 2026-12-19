@@ -30,7 +30,10 @@ NS_ASSUME_NONNULL_BEGIN
                          orientation:(DKOrientation)orientation
                               effect:(DKMinimizeEffect)effect
                           minimizing:(BOOL)minimizing
+                        fadeOutAtEnd:(BOOL)fadeOutAtEnd
                           durationMs:(double)durationMs
+                        onFirstFrame:(nullable void (^)(void))onFirstFrame
+                          onProgress:(nullable void (^)(float progress))onProgress
                           completion:(nullable void (^)(void))completion;
 
 // Cancels all running animations and hides overlay windows cleanly.

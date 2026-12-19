@@ -714,8 +714,10 @@ static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float 
                 // Pass 2: Crisp warped Retina window texture with seamless end-of-travel crossfade
                 float alpha = 1.0f;
                 if (anim.minimizing) {
-                    if (progress > 0.88f) {
-                        alpha = 1.0f - ((progress - 0.88f) / 0.12f) * 0.35f;
+                    float fadeStart = anim.fadeOutAtEnd ? 0.84f : 0.90f;
+                    if (progress > fadeStart) {
+                        float f = fminf(1.0f, fmaxf(0.0f, (progress - fadeStart) / (1.0f - fadeStart)));
+                        alpha = 1.0f - (f * f * (3.0f - 2.0f * f));
                     }
                 } else if (anim.fadeOutAtEnd && raw < 0.14) {
                     float f = (float)(raw / 0.14);
@@ -758,7 +760,7 @@ static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float 
                 }
                 // For un-minimize, hold the settled frame for 24ms (2 vsyncs) so the real window
                 // finishes ordering in underneath with zero blink before dismissing the overlay.
-                double holdSec = 0.0;
+                double holdSec = anim.minimizing ? 0.0 : 0.024;
                 if ((now - anim.finishedAtSec) >= holdSec) {
                     if (!toRemove) toRemove = [NSMutableArray array];
                     [toRemove addObject:anim];
