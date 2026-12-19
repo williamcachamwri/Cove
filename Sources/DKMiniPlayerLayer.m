@@ -83,3 +83,274 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     [image drawInRect:NSMakeRect(0, 0, targetPx, targetPx) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1.0];
     [NSGraphicsContext restoreGraphicsState];
     CGImageRef out = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return out;
+}
+
+@interface DKMiniPlayerLayer ()
+@property (nonatomic, strong, readwrite, nullable) DKNowPlayingSnapshot *snapshot;
+@property (nonatomic, strong) CALayer *cardLayer;
+@property (nonatomic, strong) CAGradientLayer *ambientTintLayer;
+@property (nonatomic, strong) CALayer *pauseCalmScrimLayer;
+@property (nonatomic, strong) CALayer *contentRootLayer;
+
+// Concentric inset continuous-squircle album artwork (crisp, zero smear)
+@property (nonatomic, strong) CALayer *artworkContainer;
+@property (nonatomic, strong) CALayer *artworkLayer;
+@property (nonatomic, strong) CALayer *outgoingArtworkLayer;
+
+// Marquee Title · Artist stack
+@property (nonatomic, strong) CALayer *marqueeClipLayer;
+@property (nonatomic, strong) CAGradientLayer *marqueeFadeMask;
+@property (nonatomic, strong) CALayer *titleTrackLayer;
+@property (nonatomic, strong) CATextLayer *titlePrimaryLayer;
+@property (nonatomic, strong) CATextLayer *titleCloneLayer;
+@property (nonatomic, strong) CATextLayer *outgoingTitleLayer;
+
+// Top-right tabular elapsed timestamp ("1:00")
+@property (nonatomic, strong) CATextLayer *timeLabelLayer;
+@property (nonatomic, assign) long lastFormattedSecond;
+@property (nonatomic, assign) BOOL showsTimestamp;
+
+// Cohesive Medium-weight controls (Previous, Play/Pause, Next, Like Heart)
+@property (nonatomic, strong) CALayer *prevBgLayer;
+@property (nonatomic, strong) CALayer *prevIconLayer;
+@property (nonatomic, strong) CALayer *playBgLayer;
+@property (nonatomic, strong) CALayer *playIconLayer;
+@property (nonatomic, strong) CALayer *nextBgLayer;
+@property (nonatomic, strong) CALayer *nextIconLayer;
+@property (nonatomic, strong) CALayer *likeBgLayer;
+@property (nonatomic, strong) CALayer *likeIconLayer;
+
+// Architectural hairline scrub bar aligned strictly under the right content column
+@property (nonatomic, strong) CALayer *progressTrackLayer;
+@property (nonatomic, strong) CALayer *progressFillLayer;
+@property (nonatomic, assign) CGRect progressTrackHitRect;
+@property (nonatomic, assign) CGRect progressTrackFrameLocal;
+
+// Layout hit rects (in self local coords)
+@property (nonatomic, assign) CGRect artworkHitRect;
+@property (nonatomic, assign) CGRect prevHitRect;
+@property (nonatomic, assign) CGRect playHitRect;
+@property (nonatomic, assign) CGRect nextHitRect;
+@property (nonatomic, assign) CGRect likeHitRect;
+
+// Appearance & marquee state
+@property (nonatomic, assign) BOOL darkAppearance;
+@property (nonatomic, assign) CGFloat backingScale;
+@property (nonatomic, assign) DKOrientation orientation;
+@property (nonatomic, assign) CGFloat lastIconPointSize;
+@property (nonatomic, assign) BOOL lastSymbolDark;
+@property (nonatomic, assign) BOOL lastSymbolPlaying;
+@property (nonatomic, assign) BOOL lastSymbolFavorite;
+@property (nonatomic, assign) BOOL symbolsBuilt;
+
+@property (nonatomic, assign) CGFloat titleTextWidth;
+@property (nonatomic, assign) CGFloat marqueeAvailableWidth;
+@property (nonatomic, assign) BOOL marqueeNeeded;
+@property (nonatomic, assign) double marqueePauseRemaining;
+@property (nonatomic, assign) CGFloat marqueeOffset;
+@property (nonatomic, assign) double marqueeSpeedFactor; // smoothly eases 1.0 <-> 0.0 on pause (zero snap)
+@property (nonatomic, assign) CGFloat lastCardHeight;
+@property (nonatomic, assign) CGFloat lastTitleFontSize;
+@end
+
+@implementation DKMiniPlayerLayer
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _backingScale = 2.0;
+        _darkAppearance = YES;
+        _revealProgress = 0.0;
+        _marqueePauseRemaining = 1.6;
+        _marqueeSpeedFactor = 1.0;
+        _lastFormattedSecond = -1;
+        self.masksToBounds = NO;
+        self.actions = @{
+            @"bounds": NSNull.null,
+            @"position": NSNull.null,
+            @"frame": NSNull.null,
+            @"opacity": NSNull.null,
+            @"transform": NSNull.null,
+        };
+
+        NSDictionary *noAnim = @{
+            @"bounds": NSNull.null,
+            @"position": NSNull.null,
+            @"frame": NSNull.null,
+            @"cornerRadius": NSNull.null,
+            @"contents": NSNull.null,
+            @"sublayerTransform": NSNull.null,
+            @"locations": NSNull.null,
+            @"startPoint": NSNull.null,
+            @"endPoint": NSNull.null,
+        };
+
+        // 1. Recessed translucent glass pill harmonizing with macOS 27 Clear Liquid Glass
+        _cardLayer = [CALayer layer];
+        _cardLayer.masksToBounds = YES;
+        _cardLayer.cornerCurve = kCACornerCurveContinuous;
+        _cardLayer.borderWidth = 0.75;
+        _cardLayer.actions = noAnim;
+        [self addSublayer:_cardLayer];
+
+        // 2. Whisper-subtle ambient album color wash (low alpha so real Liquid Glass stays live)
+        _ambientTintLayer = [CAGradientLayer layer];
+        _ambientTintLayer.startPoint = CGPointMake(0.0, 0.5);
+        _ambientTintLayer.endPoint = CGPointMake(1.0, 0.5);
+        _ambientTintLayer.locations = @[@0.0, @0.48, @1.0];
+        _ambientTintLayer.actions = @{
+            @"bounds": NSNull.null,
+            @"position": NSNull.null,
+            @"frame": NSNull.null,
+            @"locations": NSNull.null,
+        };
+        [_cardLayer addSublayer:_ambientTintLayer];
+
+        // 3. Calm pause scrim (0px movement on pause -> zero jitter)
+        _pauseCalmScrimLayer = [CALayer layer];
+        _pauseCalmScrimLayer.backgroundColor = [NSColor colorWithWhite:0.0 alpha:1.0].CGColor;
+        _pauseCalmScrimLayer.opacity = 0.0f;
+        _pauseCalmScrimLayer.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null };
+        [_cardLayer addSublayer:_pauseCalmScrimLayer];
+
+        _contentRootLayer = [CALayer layer];
+        _contentRootLayer.masksToBounds = NO;
+        _contentRootLayer.actions = noAnim;
+        [_cardLayer addSublayer:_contentRootLayer];
+
+        // 4. Concentric inset continuous-squircle album cover (razor sharp, hairline edge)
+        _artworkContainer = [CALayer layer];
+        _artworkContainer.masksToBounds = YES;
+        _artworkContainer.cornerCurve = kCACornerCurveContinuous;
+        _artworkContainer.borderWidth = 0.5;
+        _artworkContainer.actions = noAnim;
+        [_contentRootLayer addSublayer:_artworkContainer];
+
+        _outgoingArtworkLayer = [CALayer layer];
+        _outgoingArtworkLayer.contentsGravity = kCAGravityResizeAspectFill;
+        _outgoingArtworkLayer.minificationFilter = kCAFilterTrilinear;
+        _outgoingArtworkLayer.magnificationFilter = kCAFilterTrilinear;
+        _outgoingArtworkLayer.opacity = 0.0f;
+        _outgoingArtworkLayer.actions = noAnim;
+        [_artworkContainer addSublayer:_outgoingArtworkLayer];
+
+        _artworkLayer = [CALayer layer];
+        _artworkLayer.contentsGravity = kCAGravityResizeAspectFill;
+        _artworkLayer.minificationFilter = kCAFilterTrilinear;
+        _artworkLayer.magnificationFilter = kCAFilterTrilinear;
+        _artworkLayer.actions = noAnim;
+        [_artworkContainer addSublayer:_artworkLayer];
+
+        // 5. Marquee Title · Artist stack
+        _marqueeClipLayer = [CALayer layer];
+        _marqueeClipLayer.masksToBounds = YES;
+        _marqueeClipLayer.actions = noAnim;
+        [_contentRootLayer addSublayer:_marqueeClipLayer];
+
+        _marqueeFadeMask = [CAGradientLayer layer];
+        _marqueeFadeMask.startPoint = CGPointMake(0.0, 0.5);
+        _marqueeFadeMask.endPoint = CGPointMake(1.0, 0.5);
+        _marqueeFadeMask.actions = noAnim;
+
+        _titleTrackLayer = [CALayer layer];
+        _titleTrackLayer.actions = noAnim;
+        [_marqueeClipLayer addSublayer:_titleTrackLayer];
+
+        _outgoingTitleLayer = [self makeTitleTextLayer];
+        _outgoingTitleLayer.opacity = 0.0f;
+        [_marqueeClipLayer addSublayer:_outgoingTitleLayer];
+
+        _titlePrimaryLayer = [self makeTitleTextLayer];
+        [_titleTrackLayer addSublayer:_titlePrimaryLayer];
+
+        _titleCloneLayer = [self makeTitleTextLayer];
+        _titleCloneLayer.hidden = YES;
+        [_titleTrackLayer addSublayer:_titleCloneLayer];
+
+        // 6. Quiet tabular elapsed timestamp ("1:00")
+        _timeLabelLayer = [CATextLayer layer];
+        _timeLabelLayer.alignmentMode = kCAAlignmentRight;
+        _timeLabelLayer.wrapped = NO;
+        _timeLabelLayer.contentsScale = 2.0;
+        _timeLabelLayer.actions = @{
+            @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null,
+            @"string": NSNull.null, @"foregroundColor": NSNull.null, @"fontSize": NSNull.null,
+        };
+        [_contentRootLayer addSublayer:_timeLabelLayer];
+
+        // 7. Cohesive Medium-weight controls (⏮ ⏸ ⏭ + ♡)
+        _prevBgLayer = [self makeButtonBgLayer];
+        _prevIconLayer = [self makeButtonIconLayer];
+        [_prevBgLayer addSublayer:_prevIconLayer];
+        [_contentRootLayer addSublayer:_prevBgLayer];
+
+        _playBgLayer = [self makeButtonBgLayer];
+        _playIconLayer = [self makeButtonIconLayer];
+        [_playBgLayer addSublayer:_playIconLayer];
+        [_contentRootLayer addSublayer:_playBgLayer];
+
+        _nextBgLayer = [self makeButtonBgLayer];
+        _nextIconLayer = [self makeButtonIconLayer];
+        [_nextBgLayer addSublayer:_nextIconLayer];
+        [_contentRootLayer addSublayer:_nextBgLayer];
+
+        _likeBgLayer = [self makeButtonBgLayer];
+        _likeIconLayer = [self makeButtonIconLayer];
+        [_likeBgLayer addSublayer:_likeIconLayer];
+        [_contentRootLayer addSublayer:_likeBgLayer];
+
+        // 8. Architectural hairline scrub bar (zero neon glow)
+        _progressTrackLayer = [CALayer layer];
+        _progressTrackLayer.cornerCurve = kCACornerCurveContinuous;
+        _progressTrackLayer.masksToBounds = NO;
+        _progressTrackLayer.actions = noAnim;
+        [_contentRootLayer addSublayer:_progressTrackLayer];
+
+        _progressFillLayer = [CALayer layer];
+        _progressFillLayer.cornerCurve = kCACornerCurveContinuous;
+        _progressFillLayer.actions = noAnim;
+        [_progressTrackLayer addSublayer:_progressFillLayer];
+
+        [self updateAppearanceColorsAnimated:NO];
+    }
+    return self;
+}
+
+- (CATextLayer *)makeTitleTextLayer {
+    CATextLayer *tl = [CATextLayer layer];
+    tl.alignmentMode = kCAAlignmentLeft;
+    tl.truncationMode = kCATruncationNone;
+    tl.wrapped = NO;
+    tl.contentsScale = 2.0;
+    tl.actions = @{
+        @"bounds": NSNull.null,
+        @"position": NSNull.null,
+        @"frame": NSNull.null,
+        @"string": NSNull.null,
+        @"foregroundColor": NSNull.null,
+        @"fontSize": NSNull.null,
+    };
+    return tl;
+}
+
+- (CALayer *)makeButtonBgLayer {
+    CALayer *bg = [CALayer layer];
+    bg.cornerCurve = kCACornerCurveContinuous;
+    bg.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.0].CGColor;
+    bg.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null, @"cornerRadius": NSNull.null };
+    return bg;
+}
+
+- (CALayer *)makeButtonIconLayer {
+    CALayer *ic = [CALayer layer];
+    ic.contentsGravity = kCAGravityResizeAspect;
+    ic.minificationFilter = kCAFilterTrilinear;
+    ic.magnificationFilter = kCAFilterTrilinear;
+    ic.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null, @"contents": NSNull.null };
+    return ic;
+}
+
+
+@end
