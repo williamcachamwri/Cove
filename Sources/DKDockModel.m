@@ -343,5 +343,90 @@ static const NSUInteger kMaxRecentApps = 3;
     [self applyFrontmostApplication:app notify:YES];
 }
 
+- (void)removeRecentWithBundleID:(NSString *)bundleID {
+    for (NSInteger i = (NSInteger)self.recentAppTiles.count - 1; i >= 0; --i) {
+        if ([self.recentAppTiles[(NSUInteger)i].bundleIdentifier isEqualToString:bundleID]) {
+            [self.recentAppTiles removeObjectAtIndex:(NSUInteger)i];
+        }
+    }
+}
+
+- (void)workspaceWillLaunch:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    if (!app || app.activationPolicy != NSApplicationActivationPolicyRegular) return;
+    if ([app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) return;
+
+    DKTile *tile = [self tileForBundleIdentifier:app.bundleIdentifier];
+    if (!tile && app.bundleIdentifier.length > 0) {
+        // Mirror Dock.app: an unpinned app launched via Finder/Spotlight immediately appears
+        // in the Dock's running section and bounces until launch completes.
+        [self removeRecentWithBundleID:app.bundleIdentifier];
+        tile = [[DKTile alloc] initWithKind:DKTileKindApplication];
+        tile.bundleIdentifier = app.bundleIdentifier;
+        tile.path = app.bundleURL.path;
+        tile.label = app.localizedName ?: (app.bundleURL.lastPathComponent.stringByDeletingPathExtension ?: @"App");
+        tile.pinned = NO;
+        tile.running = NO;
+        tile.processPID = app.processIdentifier;
+        [tile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+        [self.runningUnpinnedTiles addObject:tile];
+        [self recomposeTilesAndNotifyAnimate:YES];
+    }
+    if (tile && !tile.suppressesLaunchBounce &&
+        [self.delegate respondsToSelector:@selector(dockModel:tileDidStartLaunching:)]) {
+        [self.delegate dockModel:self tileDidStartLaunching:tile];
+    }
+}
+
+- (void)workspaceDidLaunch:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    [self syncRunningApplications];
+    if (app) {
+        DKTile *tile = [self tileForBundleIdentifier:app.bundleIdentifier] ?: [self tileForPID:app.processIdentifier];
+        if (tile && [self.delegate respondsToSelector:@selector(dockModel:tileDidFinishLaunching:)]) {
+            [self.delegate dockModel:self tileDidFinishLaunching:tile];
+        }
+    }
+}
+
+- (void)workspaceDidTerminate:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    if (app && app.bundleIdentifier.length > 0 && self.preferences.showRecents) {
+        // If unpinned regular app quit, move it to Recent Apps (max 3)
+        BOOL isPinned = [app.bundleIdentifier isEqualToString:@"com.apple.finder"];
+        for (DKTile *t in self.pinnedAppTiles) {
+            if ([t.bundleIdentifier isEqualToString:app.bundleIdentifier]) {
+                isPinned = YES;
+                break;
+            }
+        }
+        if (!isPinned && app.bundleURL.path.length > 0 && ![app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
+            [self removeRecentWithBundleID:app.bundleIdentifier];
+            DKTile *recent = [[DKTile alloc] initWithKind:DKTileKindRecentApp];
+            recent.bundleIdentifier = app.bundleIdentifier;
+            recent.path = app.bundleURL.path;
+            recent.label = app.localizedName ?: [NSFileManager.defaultManager displayNameAtPath:recent.path];
+            recent.pinned = NO;
+            recent.running = NO;
+            [recent refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+            [self.recentAppTiles insertObject:recent atIndex:0];
+            while (self.recentAppTiles.count > kMaxRecentApps) {
+                [self.recentAppTiles removeLastObject];
+            }
+        }
+    }
+    [self syncRunningApplications];
+}
+
+- (void)workspaceDidHideOrUnhide:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    if (!app) return;
+    DKTile *tile = [self tileForPID:app.processIdentifier] ?: [self tileForBundleIdentifier:app.bundleIdentifier];
+    if (tile) {
+        tile.hiddenApp = app.isHidden;
+        tile.layer.dimmedForHiddenApp = app.isHidden;
+    }
+}
+
 
 @end
