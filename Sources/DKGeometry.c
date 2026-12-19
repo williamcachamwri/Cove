@@ -139,3 +139,249 @@ float DKUnwarpCoord(float warpedX, float fishCenter, float fishSize, float realS
     }
     return 0.5f * (lo + hi);
 }
+
+void DKLayoutSolve(
+    const DKLayoutParams *params,
+    const DKTileLayoutInput *tiles,
+    size_t tileCount,
+    DKTileLayoutOutput *outTiles,
+    DKLayoutResult *outResult
+) {
+    memset(outResult, 0, sizeof(*outResult));
+
+    bool isHorizontal = (params->orientation == DKOrientationBottom);
+    float stageSpan = isHorizontal ? params->screenWidth : params->screenHeight;
+    float stageOrigin = isHorizontal ? params->screenX : params->screenY;
+    float stageCenter = stageOrigin + 0.5f * stageSpan;
+
+    // 1. Compute total tile units (from 0x1000115d0..0x100011620)
+    float totalUnits = 0.0f;
+    for (size_t i = 0; i < tileCount; ++i) {
+        totalUnits += tiles[i].scale * tiles[i].squeeze;
+    }
+    float paddedUnits = totalUnits + 2.0f;
+    float maxSpan = stageSpan + 12.0f;
+
+    // 2. Clamp tileSize to stageSpan and compute insets (from 0x100011638..0x100011690)
+    float desired = params->desiredTileSize;
+    if (desired < DK_TILE_SIZE_MIN) desired = DK_TILE_SIZE_MIN;
+    if (desired > DK_TILE_SIZE_MAX) desired = DK_TILE_SIZE_MAX;
+
+    DKFloorInsets insets = DKComputeInsetsAndTileSize(desired, params->modernGlass);
+    float tileSize = insets.effectiveTileSize;
+    if (paddedUnits > 0.0f && paddedUnits * tileSize > maxSpan) {
+        tileSize = maxSpan / paddedUnits;
+        if (tileSize < DK_TILE_SIZE_MIN) {
+            tileSize = DK_TILE_SIZE_MIN;
+        }
+        // Re-run inset tier check with clamped tileSize (matching 0x10001168c)
+        float baseTile = tileSize - 2.0f * insets.tileInset;
+        if (baseTile < 12.0f) baseTile = 12.0f;
+        DKFloorInsets clampedInsets = DKComputeInsetsAndTileSize(baseTile, params->modernGlass);
+        insets = clampedInsets;
+        insets.effectiveTileSize = tileSize;
+    }
+
+    float largeSize = params->actualLargeSize + 2.0f * insets.tileInset;
+    if (largeSize < tileSize) {
+        largeSize = tileSize;
+    }
+
+    // Unwarped bar span & bounds (from 0x1000116b4..0x100011708)
+    float barWidth = totalUnits * tileSize;
+    float barLeft = stageCenter - 0.5f * barWidth;
+    float barRight = barLeft + barWidth;
+
+    // 3. Fisheye center, fishSize, realScale, currentFish (from 0x1000119dc..0x100011b38)
+    float fishCenter = stageCenter;
+    if (params->cursorValid) {
+        fishCenter = params->cursorPrimary;
+        if (fishCenter < barLeft) fishCenter = barLeft;
+        if (fishCenter > barRight) fishCenter = barRight;
+    }
+
+    float fishSize = DK_FISHEYE_RADIUS_TILES * tileSize;
+    float fishNow = params->fishNow;
+    if (fishNow < 0.0f) fishNow = 0.0f;
+    if (fishNow > 1.0f) fishNow = 1.0f;
+
+    float realScale = DKComputeRealScale(tileSize, largeSize, fishSize, fishNow, params->magnificationOn);
+    float currentFish = (params->magnificationOn && largeSize > tileSize) ? ((largeSize - tileSize) * fishNow) : 0.0f;
+
+    // 4. Autohide offset (from 0x100077ef4)
+    float autoHideNow = params->autoHideNow;
+    if (autoHideNow < 0.0f) autoHideNow = 0.0f;
+    if (autoHideNow > 1.0f) autoHideNow = 1.0f;
+    float autoHideOffset = DKAutoHideOffset(&insets, tileSize, autoHideNow);
+
+    // 5. Floor rect & warped bar boundaries (from 0x100012770..0x100012a60 & ModernFloorLayer 0x1000ea27c)
+    // Preserve rigid width for any fixedCrossSize card (inline Mini Player) by collapsing its interior
+    // out of the fisheye domain so it NEVER stretches/distorts on hover while maintaining 0.0px seams.
+    bool hasRigid = false;
+    float rigidX0 = 0.0f, rigidX1 = 0.0f, rigidW = 0.0f;
+    for (size_t i = 0; i < tileCount; ++i) {
+        if (tiles[i].fixedCrossSize) {
+            float uw = tiles[i].scale * tiles[i].squeeze;
+            if (uw > 0.0f) {
+                float orig;
+                if ((isHorizontal && params->isRTL) || !isHorizontal) {
+                    orig = barRight - (tiles[i].positionUnit + uw) * tileSize;
+                } else {
+                    orig = barLeft + tiles[i].positionUnit * tileSize;
+                }
+                rigidX0 = orig;
+                rigidW = uw * tileSize;
+                rigidX1 = orig + rigidW;
+                hasRigid = true;
+                break;
+            }
+        }
+    }
+    float collapsedFishCenter = fishCenter;
+    if (hasRigid) {
+        if (fishCenter > rigidX1) {
+            collapsedFishCenter = fishCenter - rigidW;
+        } else if (fishCenter > rigidX0) {
+            collapsedFishCenter = rigidX0;
+        }
+    }
+
+    #define DK_WARP_RIGID(px) ( \
+        (!hasRigid) ? DKWarpCoord((px), fishCenter, fishSize, realScale) : \
+        (((px) <= rigidX0) ? DKWarpCoord((px), collapsedFishCenter, fishSize, realScale) : \
+         (((px) >= rigidX1) ? (DKWarpCoord((px) - rigidW, collapsedFishCenter, fishSize, realScale) + rigidW) : \
+          (DKWarpCoord(rigidX0, collapsedFishCenter, fishSize, realScale) + ((px) - rigidX0)))) \
+    )
+
+    float warpedBarLeft = DK_WARP_RIGID(barLeft) - insets.distanceSides;
+    float warpedBarRight = DK_WARP_RIGID(barRight) + insets.distanceSides;
+    // Clamp floor within screen bounds with small safety margin
+    float minFloorEdge = stageOrigin + DK_FLOOR_EDGE_GAP;
+    float maxFloorEdge = stageOrigin + stageSpan - DK_FLOOR_EDGE_GAP;
+    if (warpedBarRight - warpedBarLeft <= maxFloorEdge - minFloorEdge) {
+        if (warpedBarLeft < minFloorEdge) {
+            float shift = minFloorEdge - warpedBarLeft;
+            warpedBarLeft += shift;
+            warpedBarRight += shift;
+        } else if (warpedBarRight > maxFloorEdge) {
+            float shift = warpedBarRight - maxFloorEdge;
+            warpedBarLeft -= shift;
+            warpedBarRight -= shift;
+        }
+    }
+
+    float floorThickness = insets.distanceBottom + tileSize + insets.distanceTop;
+    float edgeGap = DK_FLOOR_EDGE_GAP;
+    DKFloatRect floorFrame;
+
+    if (params->orientation == DKOrientationBottom) {
+        // AppKit coordinates: y increases UPWARD from screenY
+        float y0 = params->screenY + edgeGap - autoHideOffset;
+        float y1 = y0 + floorThickness;
+        floorFrame = (DKFloatRect){ warpedBarLeft, y0, warpedBarRight, y1 };
+    } else if (params->orientation == DKOrientationLeft) {
+        float x0 = params->screenX + edgeGap - autoHideOffset;
+        float x1 = x0 + floorThickness;
+        floorFrame = (DKFloatRect){ x0, warpedBarLeft, x1, warpedBarRight };
+    } else {
+        // Right edge
+        float x1 = params->screenX + params->screenWidth - edgeGap + autoHideOffset;
+        float x0 = x1 - floorThickness;
+        floorFrame = (DKFloatRect){ x0, warpedBarLeft, x1, warpedBarRight };
+    }
+
+    // 6. Per-tile warped rects & bounce lift (from 0x100011b68 + Tile.updateRect 0x100012088)
+    for (size_t i = 0; i < tileCount; ++i) {
+        const DKTileLayoutInput *inT = &tiles[i];
+        float unitWidth = inT->scale * inT->squeeze;
+        // Center of tile slot in unwarped primary coords (from 0x100011ba4..0x100011c1c)
+        float tileOrigin;
+        if (isHorizontal && params->isRTL) {
+            tileOrigin = barRight - (inT->positionUnit + unitWidth) * tileSize;
+        } else if (!isHorizontal) {
+            // Vertical docks list first item at TOP (higher AppKit Y)
+            tileOrigin = barRight - (inT->positionUnit + unitWidth) * tileSize;
+        } else {
+            tileOrigin = barLeft + inT->positionUnit * tileSize;
+        }
+
+        float center = tileOrigin + 0.5f * unitWidth * tileSize;
+        float x0 = center - 0.5f * unitWidth * tileSize;
+        float x1 = center + 0.5f * unitWidth * tileSize;
+
+        float wx0 = DK_WARP_RIGID(x0);
+        float wx1 = DK_WARP_RIGID(x1);
+        float warpedWidth = wx1 - wx0;
+        if (warpedWidth < 0.0f) warpedWidth = 0.0f;
+
+        // Cross-axis size for a normal square tile matches its warped size (scaled by unitWidth == 1),
+        // while narrow separators and wide fixed-height cards (inline Mini Player) keep base tileSize height.
+        float crossSize = (inT->fixedCrossSize || inT->scale < 0.99f) ? tileSize : warpedWidth;
+        float lift = DKBounceLiftPoints(inT->bounceHeight, crossSize, inT->notifyBounce, autoHideNow, autoHideOffset);
+
+        DKFloatRect tf;
+        if (params->orientation == DKOrientationBottom) {
+            float ty0 = params->screenY + edgeGap + insets.distanceBottom - autoHideOffset + lift;
+            float ty1 = ty0 + crossSize;
+            tf = (DKFloatRect){ wx0, ty0, wx1, ty1 };
+        } else if (params->orientation == DKOrientationLeft) {
+            float tx0 = params->screenX + edgeGap + insets.distanceBottom - autoHideOffset + lift;
+            float tx1 = tx0 + crossSize;
+            tf = (DKFloatRect){ tx0, wx0, tx1, wx1 };
+        } else {
+            float tx1 = params->screenX + params->screenWidth - edgeGap - insets.distanceBottom + autoHideOffset - lift;
+            float tx0 = tx1 - crossSize;
+            tf = (DKFloatRect){ tx0, wx0, tx1, wx1 };
+        }
+
+        if (outTiles) {
+            outTiles[i].frame = tf;
+            outTiles[i].visualSize = warpedWidth;
+            outTiles[i].tileInset = insets.tileInset;
+        }
+    }
+    #undef DK_WARP_RIGID
+
+    // Compute generous transparent host window frame enclosing max magnification + bounce + tooltips
+    float maxBounceExtra = 6.0f + 0.2f * (largeSize - 8.0f) + largeSize + 40.0f;
+    float maxCross = edgeGap + insets.distanceBottom + largeSize + insets.distanceTop + maxBounceExtra;
+    float maxHalfExtra = realScale + insets.distanceSides + largeSize + 48.0f;
+    DKFloatRect winFrame;
+    if (params->orientation == DKOrientationBottom) {
+        float wLeft = barLeft - maxHalfExtra;
+        float wRight = barRight + maxHalfExtra;
+        if (wLeft < params->screenX) wLeft = params->screenX;
+        if (wRight > params->screenX + params->screenWidth) wRight = params->screenX + params->screenWidth;
+        winFrame = (DKFloatRect){ wLeft, params->screenY, wRight, params->screenY + maxCross };
+    } else if (params->orientation == DKOrientationLeft) {
+        float wBot = barLeft - maxHalfExtra;
+        float wTop = barRight + maxHalfExtra;
+        if (wBot < params->screenY) wBot = params->screenY;
+        if (wTop > params->screenY + params->screenHeight) wTop = params->screenY + params->screenHeight;
+        winFrame = (DKFloatRect){ params->screenX, wBot, params->screenX + maxCross, wTop };
+    } else {
+        float wBot = barLeft - maxHalfExtra;
+        float wTop = barRight + maxHalfExtra;
+        if (wBot < params->screenY) wBot = params->screenY;
+        if (wTop > params->screenY + params->screenHeight) wTop = params->screenY + params->screenHeight;
+        float rx = params->screenX + params->screenWidth;
+        winFrame = (DKFloatRect){ rx - maxCross, wBot, rx, wTop };
+    }
+
+    outResult->insets = insets;
+    outResult->tileSize = tileSize;
+    outResult->largeSize = largeSize;
+    outResult->fishSize = fishSize;
+    outResult->fishCenter = fishCenter;
+    outResult->realScale = realScale;
+    outResult->currentFish = currentFish;
+    outResult->barWidth = barWidth;
+    outResult->barLeft = barLeft;
+    outResult->barRight = barRight;
+    outResult->autoHideOffset = autoHideOffset;
+    // Exact 0x1000ea2b4: ModernFloorLayer passes desired/clamped icon size (not +2*inset)
+    float baseForRadius = tileSize - 2.0f * insets.tileInset;
+    outResult->floorCornerRadius = DKModernFloorCornerRadius(baseForRadius);
+    outResult->floorFrame = floorFrame;
+    outResult->windowFrame = winFrame;
+}
