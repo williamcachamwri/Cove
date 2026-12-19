@@ -14,7 +14,6 @@ esac
 out="build/$mode"
 app="$out/DockClone.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/obj"
-rm -f "$out/GeometryTests" "$out/ModelAndActionsTests" "$out/GlassAndTileTests"
 
 common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror -ISources "${flags[@]}")
 c_flags=(-std=c11 "${common_flags[@]}")
@@ -41,6 +40,10 @@ done
 plutil -lint Info.plist Resources/*.lproj/Localizable.strings >/dev/null
 cp Info.plist "$app/Contents/"
 cp -R Resources/*.lproj "$app/Contents/Resources/"
+if [[ -d Resources/MediaRemoteAdapter ]]; then
+  rm -rf "$app/Contents/Resources/MediaRemoteAdapter"
+  cp -R Resources/MediaRemoteAdapter "$app/Contents/Resources/MediaRemoteAdapter"
+fi
 
 # Link DockClone.app executable
 exe="$app/Contents/MacOS/DockClone"
@@ -51,6 +54,10 @@ xcrun dsymutil "$exe" -o "$out/DockClone.dSYM"
 # falling back cleanly to ad-hoc signing ("-").
 sign_id="-"
 
+if [[ -d "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" ]]; then
+  codesign --force --sign "$sign_id" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" >/dev/null 2>&1
+  codesign --force --sign "$sign_id" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapterTestClient" >/dev/null 2>&1
+fi
 codesign --force --sign "$sign_id" "$app" >/dev/null 2>&1
 codesign --verify --deep --strict "$app"
 echo "[$mode] Built and verified: $app ($(file -b "$exe"), signed: $sign_id)"
