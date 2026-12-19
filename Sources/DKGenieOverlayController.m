@@ -237,7 +237,7 @@ static NSString *const kDKGenieMetalShaderSource =
     self.samplerState = [self.device newSamplerStateWithDescriptor:sd];
 
     // Triple-buffered shared GPU vertex ring (24576 vertices/frame for 2-pass shadow + 12-col tessellation)
-    NSUInteger bufBytes = 4096;
+    NSUInteger bufBytes = 24576 * sizeof(DKGenieGPUVertex);
     NSMutableArray<id<MTLBuffer>> *ring = [NSMutableArray arrayWithCapacity:3];
     for (int i = 0; i < 3; ++i) {
         id<MTLBuffer> b = [self.device newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
