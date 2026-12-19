@@ -773,5 +773,357 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     self.contentRootLayer.transform = t;
 }
 
+#pragma mark - Live Scrub Bar, Timestamp & Marquee 120fps Tick
+
+- (void)updateLivePlaybackProgressAndTimestamp {
+    DKNowPlayingSnapshot *snap = self.snapshot;
+    BOOL isHorizontal = (self.orientation == DKOrientationBottom);
+    if (!snap || !isHorizontal) {
+        self.timeLabelLayer.hidden = YES;
+        self.progressTrackLayer.hidden = YES;
+        return;
+    }
+
+    double elapsed = [snap interpolatedElapsedTime];
+    double dur = snap.duration;
+    BOOL hasTime = (dur > 0.5 || elapsed > 0.5);
+    self.showsTimestamp = hasTime;
+    self.timeLabelLayer.hidden = !hasTime;
+
+    if (hasTime) {
+        long sec = (long)floor(elapsed + 0.05);
+        if (sec != self.lastFormattedSecond) {
+            self.lastFormattedSecond = sec;
+            self.timeLabelLayer.string = DKFormatMediaTime(elapsed);
+        }
+    }
+
+    BOOL hasDuration = (dur > 0.5);
+    self.progressTrackLayer.hidden = !hasDuration;
+    if (hasDuration && CGRectGetWidth(self.progressTrackLayer.bounds) > 4.0) {
+        CGFloat frac = (CGFloat)DKClampCG(elapsed / dur, 0.0, 1.0);
+        CGFloat trackW = CGRectGetWidth(self.progressTrackLayer.bounds);
+        CGFloat trackH = CGRectGetHeight(self.progressTrackLayer.bounds);
+        CGFloat fillW = (frac > 0.002) ? MAX(trackH, trackW * frac) : 0.0;
+        self.progressFillLayer.frame = CGRectMake(0, 0, fillW, trackH);
+        self.progressFillLayer.cornerRadius = trackH * 0.5;
+    }
+}
+
+- (void)recomputeTitleMetrics {
+    NSAttributedString *attr = [self attributedTitleAndArtistForSnapshot:self.snapshot];
+    self.titlePrimaryLayer.string = attr;
+    self.titleCloneLayer.string = attr;
+
+    NSSize sz = [attr size];
+    self.titleTextWidth = ceil(sz.width) + 2.0;
+    self.marqueeNeeded = (self.marqueeAvailableWidth > 8.0 && self.titleTextWidth > self.marqueeAvailableWidth + 2.0);
+    self.titleCloneLayer.hidden = !self.marqueeNeeded;
+
+    [self updateMarqueePositionsAndMask];
+}
+
+- (void)updateMarqueePositionsAndMask {
+    CGFloat availW = self.marqueeAvailableWidth;
+    CGFloat h = CGRectGetHeight(self.marqueeClipLayer.bounds);
+    if (availW <= 1.0 || h <= 1.0) return;
+
+    CGFloat textH = ceil(self.lastTitleFontSize * 1.28);
+    CGFloat textY = floor((h - textH) * 0.5);
+    CGFloat w = MAX(availW, self.titleTextWidth);
+    CGFloat gap = 26.0;
+
+    self.titlePrimaryLayer.frame = CGRectMake(-self.marqueeOffset, textY, w, textH);
+    if (self.marqueeNeeded) {
+        self.titleCloneLayer.frame = CGRectMake(-self.marqueeOffset + self.titleTextWidth + gap, textY, w, textH);
+        self.marqueeFadeMask.frame = self.marqueeClipLayer.bounds;
+
+        CGFloat leftFade = (self.marqueeOffset > 1.0) ? 0.08 : 0.0;
+        CGColorRef clearC = [NSColor colorWithWhite:1.0 alpha:0.0].CGColor;
+        CGColorRef solidC = [NSColor colorWithWhite:1.0 alpha:1.0].CGColor;
+        if (leftFade > 0.0) {
+            self.marqueeFadeMask.colors = @[(__bridge id)clearC, (__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
+            self.marqueeFadeMask.locations = @[@0.0, @(leftFade), @0.86, @1.0];
+        } else {
+            self.marqueeFadeMask.colors = @[(__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
+            self.marqueeFadeMask.locations = @[@0.0, @0.84, @1.0];
+        }
+        if (self.marqueeClipLayer.mask != self.marqueeFadeMask) {
+            self.marqueeClipLayer.mask = self.marqueeFadeMask;
+        }
+    } else {
+        self.marqueeOffset = 0.0;
+        if (self.marqueeClipLayer.mask != nil) {
+            self.marqueeClipLayer.mask = nil;
+        }
+    }
+}
+
+- (BOOL)tickVisualsWithDeltaSeconds:(double)dt {
+    if (self.revealProgress < 0.05 || !self.snapshot) return NO;
+    if (dt <= 0.0 || dt > 0.1) dt = 1.0 / 60.0;
+
+    BOOL isPlaying = self.snapshot.playing;
+    BOOL needsMoreFrames = NO;
+
+    double targetMarqueeSpeed = (isPlaying && self.marqueeNeeded && self.revealProgress > 0.85) ? 1.0 : 0.0;
+    if (fabs(self.marqueeSpeedFactor - targetMarqueeSpeed) > 0.005) {
+        self.marqueeSpeedFactor += (targetMarqueeSpeed - self.marqueeSpeedFactor) * fmin(1.0, dt * 6.0);
+        if (fabs(self.marqueeSpeedFactor - targetMarqueeSpeed) <= 0.005) self.marqueeSpeedFactor = targetMarqueeSpeed;
+        needsMoreFrames = YES;
+    }
+    if (self.marqueeNeeded && self.revealProgress >= 0.85 && (isPlaying || self.marqueeSpeedFactor > 0.005)) {
+        if (self.marqueePauseRemaining > 0.0 && isPlaying) {
+            self.marqueePauseRemaining -= dt;
+            needsMoreFrames = YES;
+        } else if (self.marqueeSpeedFactor > 0.005) {
+            const CGFloat speedPtsPerSec = 24.0;
+            const CGFloat gap = 26.0;
+            CGFloat cycle = self.titleTextWidth + gap;
+            self.marqueeOffset += (CGFloat)(speedPtsPerSec * self.marqueeSpeedFactor * dt);
+            if (self.marqueeOffset >= cycle) {
+                self.marqueeOffset = 0.0;
+                self.marqueePauseRemaining = 1.8;
+            }
+            [self updateMarqueePositionsAndMask];
+            needsMoreFrames = YES;
+        }
+    }
+
+    if (isPlaying && (self.snapshot.duration > 0.5 || self.snapshot.elapsedTime > 0.5)) {
+        [self updateLivePlaybackProgressAndTimestamp];
+        needsMoreFrames = YES;
+    }
+
+    return needsMoreFrames;
+}
+
+#pragma mark - Architectural Layout & Hit Testing
+
+- (void)layoutForCardRect:(CGRect)rect
+                tileInset:(CGFloat)inset
+              orientation:(DKOrientation)orientation
+           darkAppearance:(BOOL)dark
+                    scale:(CGFloat)scale {
+    BOOL appearanceChanged = (self.darkAppearance != dark);
+    self.darkAppearance = dark;
+    self.backingScale = MAX(1.0, scale);
+    self.orientation = orientation;
+    if (appearanceChanged) {
+        [self updateAppearanceColorsAnimated:NO];
+        [self updateButtonVisualStates];
+    }
+
+    self.bounds = CGRectMake(0, 0, rect.size.width, rect.size.height);
+    self.position = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+    self.contentsScale = self.backingScale;
+
+    BOOL isHorizontal = (orientation == DKOrientationBottom);
+    CGFloat crossPad = MAX(inset + 2.0, round(MIN(rect.size.width, rect.size.height) * 0.08));
+    CGFloat primaryPad = MIN(inset + 2.0, rect.size.width * 0.10);
+    CGRect cardRect = isHorizontal
+        ? CGRectInset(self.bounds, primaryPad, crossPad)
+        : CGRectInset(self.bounds, crossPad, primaryPad);
+    if (cardRect.size.width < 2.0 || cardRect.size.height < 2.0) {
+        self.cardLayer.frame = CGRectZero;
+        return;
+    }
+
+    self.cardLayer.frame = cardRect;
+    self.cardLayer.contentsScale = self.backingScale;
+    CGFloat minDim = MIN(cardRect.size.width, cardRect.size.height);
+    CGFloat cardRadius = round(DKClampCG(minDim * 0.25, 9.0, 14.0));
+    self.cardLayer.cornerRadius = cardRadius;
+
+    CGRect cardLocal = CGRectMake(0, 0, cardRect.size.width, cardRect.size.height);
+    self.ambientTintLayer.frame = cardLocal;
+    self.pauseCalmScrimLayer.frame = cardLocal;
+
+    // Anchor contentRootLayer at settled target aspect so spring reveal never squishes artwork or text
+    CGFloat fullW = isHorizontal ? MAX(cardRect.size.width, round(cardRect.size.height * 3.65)) : cardRect.size.width;
+    CGFloat fullH = isHorizontal ? cardRect.size.height : MAX(cardRect.size.height, round(cardRect.size.width * 2.35));
+    CGRect rootRect = CGRectMake(floor((cardRect.size.width - fullW) * 0.5),
+                                 floor((cardRect.size.height - fullH) * 0.5),
+                                 fullW, fullH);
+    self.contentRootLayer.bounds = CGRectMake(0, 0, fullW, fullH);
+    self.contentRootLayer.position = CGPointMake(CGRectGetMidX(rootRect), CGRectGetMidY(rootRect));
+
+    CGFloat rootOriginX = cardRect.origin.x + rootRect.origin.x;
+    CGFloat rootOriginY = cardRect.origin.y + rootRect.origin.y;
+
+    if (isHorizontal) {
+        // 1. Concentric inset continuous-squircle album cover (zero bleed over text)
+        CGFloat artInset = round(DKClampCG(fullH * 0.09, 3.5, 5.0));
+        CGFloat artSize = MAX(18.0, fullH - 2.0 * artInset);
+        CGRect artFrame = CGRectMake(artInset, artInset, artSize, artSize);
+        self.artworkContainer.frame = artFrame;
+        self.artworkContainer.cornerRadius = MAX(5.0, cardRadius - artInset);
+        self.artworkContainer.contentsScale = self.backingScale;
+        self.artworkLayer.frame = self.artworkContainer.bounds;
+        self.artworkLayer.contentsScale = self.backingScale;
+        self.outgoingArtworkLayer.frame = self.artworkContainer.bounds;
+        self.outgoingArtworkLayer.contentsScale = self.backingScale;
+
+        // 2. Right content column: clean 9pt gutter from artwork, 10pt right margin
+        CGFloat contentX = CGRectGetMaxX(artFrame) + round(DKClampCG(fullH * 0.19, 8.0, 11.0));
+        CGFloat rightPad = round(DKClampCG(fullH * 0.20, 8.0, 12.0));
+        CGFloat contentRight = fullW - rightPad;
+
+        // Top row: Medium Title · Regular Artist + quiet tabular timestamp far right
+        CGFloat titleFontSz = round(DKClampCG(fullH * 0.255, 10.5, 12.5) * 2.0) * 0.5;
+        CGFloat timeFontSz = round(DKClampCG(fullH * 0.215, 9.0, 10.5) * 2.0) * 0.5;
+        CGFloat titleBandH = ceil(titleFontSz * 1.32);
+        CGFloat topY = fullH - artInset - titleBandH + 1.0;
+
+        NSFont *timeFont = [NSFont monospacedDigitSystemFontOfSize:timeFontSz weight:NSFontWeightRegular];
+        self.timeLabelLayer.font = (__bridge CFTypeRef)timeFont;
+        self.timeLabelLayer.fontSize = timeFontSz;
+        self.timeLabelLayer.contentsScale = self.backingScale;
+        CGFloat timeW = self.showsTimestamp ? round(timeFontSz * 3.0) : 0.0;
+        CGFloat timeH = ceil(timeFontSz * 1.25);
+        self.timeLabelLayer.frame = CGRectMake(contentRight - timeW,
+                                               topY + floor((titleBandH - timeH) * 0.5),
+                                               timeW, timeH);
+
+        CGFloat titleW = MAX(20.0, (contentRight - (timeW > 0 ? (timeW + 6.0) : 0.0)) - contentX);
+        self.marqueeClipLayer.frame = CGRectMake(contentX, topY, titleW, titleBandH);
+        self.titleTrackLayer.frame = self.marqueeClipLayer.bounds;
+        self.titlePrimaryLayer.contentsScale = self.backingScale;
+        self.titleCloneLayer.contentsScale = self.backingScale;
+        self.outgoingTitleLayer.contentsScale = self.backingScale;
+
+        BOOL metricsDirty = (fabs(self.marqueeAvailableWidth - titleW) > 0.5 ||
+                             fabs(self.lastTitleFontSize - titleFontSz) > 0.1 ||
+                             fabs(self.lastCardHeight - fullH) > 0.5);
+        self.marqueeAvailableWidth = titleW;
+        self.lastTitleFontSize = titleFontSz;
+        self.lastCardHeight = fullH;
+        if (metricsDirty) {
+            [self recomputeTitleMetrics];
+        }
+
+        // 3. Architectural hairline scrub bar aligned strictly under the right content column
+        CGFloat progH = (self.hoveredRegion == DKMiniPlayerHitProgressBar || self.pressedRegion == DKMiniPlayerHitProgressBar) ? 3.0 : 2.0;
+        CGFloat progY = 2.0;
+        CGRect progFrame = CGRectMake(round(cardRadius * 0.55), progY, MAX(12.0, fullW - 2.0 * round(cardRadius * 0.55)), progH);
+        self.progressTrackFrameLocal = progFrame;
+        self.progressTrackLayer.frame = progFrame;
+        self.progressTrackLayer.cornerRadius = progH * 0.5;
+        self.progressTrackLayer.contentsScale = self.backingScale;
+
+        // 4. Balanced middle-bottom transport row: ⏮ ⏸ ⏭ on left, ♡ cleanly right-aligned
+        CGFloat controlsBottom = progY + 4.5;
+        CGFloat controlsAvailH = MAX(14.0, topY - controlsBottom);
+        CGFloat btnSize = round(DKClampCG(MIN(controlsAvailH + 1.0, fullH * 0.44), 16.0, 23.0));
+        CGFloat btnGap = round(DKClampCG(fullH * 0.12, 3.0, 7.0));
+        CGFloat btnY = controlsBottom + floor((controlsAvailH - btnSize) * 0.5);
+
+        CGFloat bx0 = contentX - 3.0;
+        CGFloat bx1 = bx0 + btnSize + btnGap;
+        CGFloat bx2 = bx1 + btnSize + btnGap;
+        CGRect fPrev = CGRectMake(bx0, btnY, btnSize, btnSize);
+        CGRect fPlay = CGRectMake(bx1, btnY, btnSize, btnSize);
+        CGRect fNext = CGRectMake(bx2, btnY, btnSize, btnSize);
+        [self placeButtonBg:self.prevBgLayer icon:self.prevIconLayer inRect:fPrev];
+        [self placeButtonBg:self.playBgLayer icon:self.playIconLayer inRect:fPlay];
+        [self placeButtonBg:self.nextBgLayer icon:self.nextIconLayer inRect:fNext];
+
+        CGFloat likeX = contentRight - btnSize + 3.0;
+        CGRect fLike = CGRectMake(likeX, btnY, btnSize, btnSize);
+        self.likeBgLayer.hidden = (likeX < CGRectGetMaxX(fNext) + 4.0);
+        [self placeButtonBg:self.likeBgLayer icon:self.likeIconLayer inRect:fLike];
+
+        CGFloat symPt = DKClampCG(fullH * 0.255, 10.5, 13.5);
+        [self rebuildControlSymbolsForPointSize:symPt
+                                        playing:self.snapshot.playing
+                                       favorite:self.snapshot.favorite
+                              animatedPlayMorph:NO
+                              animatedLikeMorph:NO];
+        [self updateLivePlaybackProgressAndTimestamp];
+
+        self.artworkHitRect = CGRectOffset(artFrame, rootOriginX, rootOriginY);
+        self.prevHitRect = CGRectOffset(fPrev, rootOriginX, rootOriginY);
+        self.playHitRect = CGRectOffset(fPlay, rootOriginX, rootOriginY);
+        self.nextHitRect = CGRectOffset(fNext, rootOriginX, rootOriginY);
+        self.likeHitRect = self.likeBgLayer.hidden ? CGRectZero : CGRectOffset(fLike, rootOriginX, rootOriginY);
+        self.progressTrackHitRect = CGRectOffset(CGRectMake(progFrame.origin.x, 0.0, progFrame.size.width, progY + 7.0), rootOriginX, rootOriginY);
+    } else {
+        // Compact vertical adaptation for Left / Right Dock: concentric inset top artwork + controls below
+        CGFloat artInset = round(DKClampCG(fullW * 0.09, 3.0, 4.5));
+        CGFloat artSize = MAX(18.0, fullW - 2.0 * artInset);
+        CGRect artFrame = CGRectMake(artInset, fullH - artInset - artSize, artSize, artSize);
+        self.artworkContainer.frame = artFrame;
+        self.artworkContainer.cornerRadius = MAX(5.0, cardRadius - artInset);
+        self.artworkContainer.contentsScale = self.backingScale;
+        self.artworkLayer.frame = self.artworkContainer.bounds;
+        self.artworkLayer.contentsScale = self.backingScale;
+        self.outgoingArtworkLayer.frame = self.artworkContainer.bounds;
+        self.outgoingArtworkLayer.contentsScale = self.backingScale;
+
+        self.marqueeClipLayer.frame = CGRectZero;
+        self.marqueeNeeded = NO;
+        self.timeLabelLayer.hidden = YES;
+        self.likeBgLayer.hidden = YES;
+        self.likeHitRect = CGRectZero;
+        self.progressTrackLayer.hidden = YES;
+        self.progressTrackHitRect = CGRectZero;
+
+        CGFloat availH = MAX(24.0, CGRectGetMinY(artFrame) - 4.0);
+        CGFloat btnSize = round(DKClampCG(MIN(fullW * 0.44, availH * 0.46), 15.0, 22.0));
+        CGFloat playY = CGRectGetMinY(artFrame) - btnSize - 3.0;
+        CGFloat navY = MAX(3.0, playY - btnSize - 2.0);
+        CGRect fPlay = CGRectMake(floor((fullW - btnSize) * 0.5), playY, btnSize, btnSize);
+        CGRect fPrev = CGRectMake(3.0, navY, btnSize, btnSize);
+        CGRect fNext = CGRectMake(fullW - 3.0 - btnSize, navY, btnSize, btnSize);
+
+        [self placeButtonBg:self.prevBgLayer icon:self.prevIconLayer inRect:fPrev];
+        [self placeButtonBg:self.playBgLayer icon:self.playIconLayer inRect:fPlay];
+        [self placeButtonBg:self.nextBgLayer icon:self.nextIconLayer inRect:fNext];
+
+        CGFloat symPt = DKClampCG(btnSize * 0.56, 10.0, 13.0);
+        [self rebuildControlSymbolsForPointSize:symPt
+                                        playing:self.snapshot.playing
+                                       favorite:self.snapshot.favorite
+                              animatedPlayMorph:NO
+                              animatedLikeMorph:NO];
+
+        self.artworkHitRect = CGRectOffset(artFrame, rootOriginX, rootOriginY);
+        self.prevHitRect = CGRectOffset(fPrev, rootOriginX, rootOriginY);
+        self.playHitRect = CGRectOffset(fPlay, rootOriginX, rootOriginY);
+        self.nextHitRect = CGRectOffset(fNext, rootOriginX, rootOriginY);
+    }
+
+    [self applyRevealVisuals];
+}
+
+- (void)placeButtonBg:(CALayer *)bg icon:(CALayer *)icon inRect:(CGRect)r {
+    bg.frame = r;
+    bg.cornerRadius = MIN(r.size.width, r.size.height) * 0.5;
+    bg.contentsScale = self.backingScale;
+    CGFloat iconInset = round(MIN(r.size.width, r.size.height) * 0.20);
+    CGRect ir = CGRectInset(CGRectMake(0, 0, r.size.width, r.size.height), iconInset, iconInset);
+    icon.bounds = CGRectMake(0, 0, ir.size.width, ir.size.height);
+    icon.position = CGPointMake(r.size.width * 0.5, r.size.height * 0.5);
+}
+
+- (DKMiniPlayerHitRegion)hitRegionAtLocalPoint:(CGPoint)pt {
+    if (self.revealProgress < 0.35) return DKMiniPlayerHitNone;
+    if (self.snapshot.duration > 0.5 && !CGRectIsEmpty(self.progressTrackHitRect) &&
+        CGRectContainsPoint(self.progressTrackHitRect, pt)) {
+        return DKMiniPlayerHitProgressBar;
+    }
+    if (CGRectContainsPoint(CGRectInset(self.prevHitRect, -2.0, -3.0), pt)) return DKMiniPlayerHitPrevious;
+    if (CGRectContainsPoint(CGRectInset(self.playHitRect, -2.0, -3.0), pt)) return DKMiniPlayerHitPlayPause;
+    if (CGRectContainsPoint(CGRectInset(self.nextHitRect, -2.0, -3.0), pt)) return DKMiniPlayerHitNext;
+    if (!CGRectIsEmpty(self.likeHitRect) && CGRectContainsPoint(CGRectInset(self.likeHitRect, -2.0, -3.0), pt)) return DKMiniPlayerHitLike;
+    if (CGRectContainsPoint(self.bounds, pt)) return DKMiniPlayerHitArtwork;
+    return DKMiniPlayerHitNone;
+}
+
+- (double)progressFractionAtLocalPoint:(CGPoint)pt {
+    CGFloat w = CGRectGetWidth(self.progressTrackHitRect);
+    if (w <= 1.0) return 0.0;
+    return (double)DKClampCG((pt.x - CGRectGetMinX(self.progressTrackHitRect)) / w, 0.0, 1.0);
+}
 
 @end
