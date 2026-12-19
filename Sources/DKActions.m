@@ -682,9 +682,183 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
             return YES;
 
         case DKMenuCommandGenieEffect:
+            p.minimizeEffect = DKMinimizeEffectGenie;
+            [p save];
+            return YES;
 
-        default: return NO;
+        case DKMenuCommandScaleEffect:
+            p.minimizeEffect = DKMinimizeEffectScale;
+            [p save];
+            return YES;
+
+        case DKMenuCommandSuckEffect:
+            p.minimizeEffect = DKMinimizeEffectSuck;
+            [p save];
+            return YES;
+
+        case DKMenuCommandRestoreMinWindow:
+            if (!tile || tile.kind != DKTileKindMinimizedWindow) return NO;
+            if ([self.delegate respondsToSelector:@selector(actions:didRequestRestoreMinimizedWindowForTile:modifierFlags:)]) {
+                return [self.delegate actions:self didRequestRestoreMinimizedWindowForTile:tile modifierFlags:NSEvent.modifierFlags];
+            }
+            return NO;
+
+        case DKMenuCommandMinimizeWindow:
+            if (!tile) return NO;
+            if ([self.delegate respondsToSelector:@selector(actions:didRequestMinimizeWindowForTile:)]) {
+                [self.delegate actions:self didRequestMinimizeWindowForTile:tile];
+                return YES;
+            }
+            return NO;
+
+        case DKMenuCommandDockSettings:
+            [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Desktop-Settings.extension"]];
+            return YES;
+
+        case DKMenuCommandSortName:
+        case DKMenuCommandSortDateAdded:
+        case DKMenuCommandSortDateCreated:
+        case DKMenuCommandSortDateModified:
+        case DKMenuCommandSortKind:
+            if (!tile || tile.kind != DKTileKindFolder) return NO;
+            if (command == DKMenuCommandSortName) tile.sortBy = DKStackSortByName;
+            else if (command == DKMenuCommandSortDateAdded) tile.sortBy = DKStackSortByDateAdded;
+            else if (command == DKMenuCommandSortDateCreated) tile.sortBy = DKStackSortByDateCreated;
+            else if (command == DKMenuCommandSortDateModified) tile.sortBy = DKStackSortByDateModified;
+            else if (command == DKMenuCommandSortKind) tile.sortBy = DKStackSortByKind;
+            [tile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:self.model.trashMonitor.isTrashFull];
+            [self.model rebuildFromPreferences];
+            return YES;
+
+        case DKMenuCommandDisplayAsFolder:
+        case DKMenuCommandDisplayAsStack:
+            if (!tile || tile.kind != DKTileKindFolder) return NO;
+            tile.displayAs = (command == DKMenuCommandDisplayAsFolder) ? DKStackDisplayAsFolder : DKStackDisplayAsStack;
+            [tile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:self.model.trashMonitor.isTrashFull];
+            return YES;
+
+        case DKMenuCommandShowAsAutomatic:
+        case DKMenuCommandShowAsFan:
+        case DKMenuCommandShowAsGrid:
+        case DKMenuCommandShowAsList:
+            if (!tile || tile.kind != DKTileKindFolder) return NO;
+            if (command == DKMenuCommandShowAsAutomatic) tile.showAs = DKStackShowAsAutomatic;
+            else if (command == DKMenuCommandShowAsFan) tile.showAs = DKStackShowAsFan;
+            else if (command == DKMenuCommandShowAsGrid) tile.showAs = DKStackShowAsGrid;
+            else if (command == DKMenuCommandShowAsList) tile.showAs = DKStackShowAsList;
+            return YES;
+
+        case DKMenuCommandToggleIndicators:
+            p.showProcessIndicators = !p.showProcessIndicators;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandToggleLaunchAnim:
+            p.launchAnimation = !p.launchAnimation;
+            [p save];
+            return YES;
+
+        case DKMenuCommandToggleRecents:
+            p.showRecents = !p.showRecents;
+            [p save];
+            [self.model syncRunningApplications];
+            return YES;
+
+        case DKMenuCommandToggleMiniPlayer:
+            p.showMiniPlayer = !p.showMiniPlayer;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandAddSpacer:
+            [self.model addSpacerSmall:NO inOthersSection:NO];
+            return YES;
+
+        case DKMenuCommandImportFromDock: {
+            NSAlert *alert = [[NSAlert alloc] init];
+            alert.messageText = NSLocalizedString(@"Import Layout from macOS Dock?", nil);
+            alert.informativeText = NSLocalizedString(@"This replaces DockClone's pinned items with your current macOS Dock layout without modifying com.apple.dock.", nil);
+            [alert addButtonWithTitle:NSLocalizedString(@"Import", nil)];
+            [alert addButtonWithTitle:NSLocalizedString(@"Cancel", nil)];
+            if ([alert runModal] == NSAlertFirstButtonReturn) {
+                [p importFromSystemDockReplacingLayout:YES];
+                [p save];
+                [self.model rebuildFromPreferences];
+                [self.model refreshAllIcons];
+                if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) {
+                    [self.delegate actionsDidChangeDockPreferences:self];
+                }
+            }
+            return YES;
+        }
+
+        case DKMenuCommandOpenAccessibility:
+            [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+            return YES;
+
+        case DKMenuCommandOpenScreenCapture:
+            CGRequestScreenCaptureAccess();
+            [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]];
+            return YES;
+
+        case DKMenuCommandQuitDockClone:
+            if ([self.delegate respondsToSelector:@selector(actionsDidRequestQuitApp:)]) {
+                [self.delegate actionsDidRequestQuitApp:self];
+            } else {
+                [NSApp terminate:nil];
+            }
+            return YES;
+
+        default:
+            return NO;
     }
+}
+
+#pragma mark - Folder Sorting
+
++ (NSArray<NSURL *> *)sortedContentsOfFolderAtPath:(NSString *)path sortBy:(DKStackSortBy)sortBy {
+    if (path.length == 0) return @[];
+    NSURL *dirURL = [NSURL fileURLWithPath:path];
+    NSArray<NSURL *> *urls = [NSFileManager.defaultManager
+        contentsOfDirectoryAtURL:dirURL
+      includingPropertiesForKeys:@[NSURLCreationDateKey, NSURLContentModificationDateKey, NSURLAddedToDirectoryDateKey, NSURLIsDirectoryKey]
+                         options:NSDirectoryEnumerationSkipsHiddenFiles
+                           error:nil];
+    if (urls.count == 0) return @[];
+
+    return [urls sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+        switch (sortBy) {
+            case DKStackSortByName:
+                return [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
+            case DKStackSortByDateAdded: {
+                NSDate *da = nil, *db = nil;
+                [a getResourceValue:&da forKey:NSURLAddedToDirectoryDateKey error:nil];
+                [b getResourceValue:&db forKey:NSURLAddedToDirectoryDateKey error:nil];
+                NSComparisonResult r = [db compare:da ?: NSDate.distantPast];
+                return r != NSOrderedSame ? r : [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
+            }
+            case DKStackSortByDateModified: {
+                NSDate *da = nil, *db = nil;
+                [a getResourceValue:&da forKey:NSURLContentModificationDateKey error:nil];
+                [b getResourceValue:&db forKey:NSURLContentModificationDateKey error:nil];
+                NSComparisonResult r = [db compare:da ?: NSDate.distantPast];
+                return r != NSOrderedSame ? r : [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
+            }
+            case DKStackSortByDateCreated: {
+                NSDate *da = nil, *db = nil;
+                [a getResourceValue:&da forKey:NSURLCreationDateKey error:nil];
+                [b getResourceValue:&db forKey:NSURLCreationDateKey error:nil];
+                NSComparisonResult r = [db compare:da ?: NSDate.distantPast];
+                return r != NSOrderedSame ? r : [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
+            }
+            case DKStackSortByKind: {
+                NSComparisonResult r = [a.pathExtension localizedCaseInsensitiveCompare:b.pathExtension];
+                return r != NSOrderedSame ? r : [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
+            }
+        }
+        return NSOrderedSame;
+    }];
 }
 
 @end
