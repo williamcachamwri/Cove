@@ -428,5 +428,157 @@
     [self installDismissMonitors];
 }
 
+#pragma mark - Grid Mode (Exact DOCKStackGridLayer._sizeForStage: + Subfolder Drill-Down)
+
+- (void)showGridPanelForPath:(NSString *)path
+                    contents:(NSArray<NSURL *> *)contents
+                  anchorRect:(NSRect)anchorRect
+                 orientation:(DKOrientation)orientation
+                      screen:(NSScreen *)screen {
+    NSRect vf = screen.visibleFrame;
+    double maxStageW = MIN(760.0, vf.size.width * 0.72);
+    double maxStageH = MIN(520.0, vf.size.height * 0.65);
+
+    DKGridLayoutMetrics gm = DKStackGridComputeLayout(MAX((size_t)1, contents.count), maxStageW, maxStageH, 1); // 96pt icons + 28pt padding
+    CGFloat headerH = 38.0;
+    CGFloat footerH = 34.0;
+    CGFloat pad = 16.0;
+
+    CGFloat contentW = MAX(280.0, gm.gridWidth);
+    CGFloat visibleGridH = MIN(maxStageH, gm.gridHeight);
+    CGFloat panelW = ceil(contentW + 2.0 * pad);
+    CGFloat panelH = ceil(visibleGridH + headerH + footerH + 2.0 * pad);
+
+    CGFloat x = 0.0, y = 0.0;
+    if (orientation == DKOrientationBottom) {
+        x = round(NSMidX(anchorRect) - panelW * 0.5);
+        y = round(NSMaxY(anchorRect) + 12.0);
+    } else if (orientation == DKOrientationLeft) {
+        x = round(NSMaxX(anchorRect) + 12.0);
+        y = round(NSMidY(anchorRect) - panelH * 0.5);
+    } else {
+        x = round(NSMinX(anchorRect) - 12.0 - panelW);
+        y = round(NSMidY(anchorRect) - panelH * 0.5);
+    }
+
+    if (x < vf.origin.x + 12.0) x = vf.origin.x + 12.0;
+    if (x + panelW > NSMaxX(vf) - 12.0) x = NSMaxX(vf) - 12.0 - panelW;
+    if (y < vf.origin.y + 12.0) y = vf.origin.y + 12.0;
+    if (y + panelH > NSMaxY(vf) - 12.0) y = NSMaxY(vf) - 12.0 - panelH;
+
+    NSPanel *p = [[NSPanel alloc] initWithContentRect:NSMakeRect(x, y, panelW, panelH)
+                                            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+    p.opaque = NO;
+    p.backgroundColor = NSColor.clearColor;
+    p.hasShadow = YES;
+    p.level = kCGDockWindowLevel + 3;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorTransient;
+
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, panelW, panelH)];
+    root.wantsLayer = YES;
+    p.contentView = root;
+
+    DKGlassFloorView *glass = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
+    glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    glass.glassStyle = DKGlassStyleTooltipPill;
+    glass.cornerRadius = 22.0;
+    [root addSubview:glass];
+
+    // Header: folder title + Go-Back button when drilled into subfolder (DOCKStackGoBackButtonLayer)
+    if (self.drillStack.count > 1) {
+        NSButton *backBtn = [NSButton buttonWithTitle:@"←" target:self action:@selector(drillBackClicked:)];
+        backBtn.bezelStyle = NSBezelStyleRecessed;
+        backBtn.frame = NSMakeRect(pad, panelH - headerH - 4.0, 34, 24);
+        [root addSubview:backBtn];
+    }
+
+    NSTextField *titleFld = [NSTextField labelWithString:path.lastPathComponent ?: @""];
+    titleFld.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightSemibold];
+    titleFld.textColor = NSColor.labelColor;
+    titleFld.alignment = NSTextAlignmentCenter;
+    titleFld.frame = NSMakeRect(pad + 40.0, panelH - headerH - 2.0, panelW - 2.0 * (pad + 40.0), 22.0);
+    [root addSubview:titleFld];
+
+    // Scrollable grid document
+    int cols = MAX(1, gm.columns);
+    int totalRows = (int)ceil((double)MAX((size_t)1, contents.count) / (double)cols);
+    CGFloat docH = MAX(visibleGridH, totalRows * gm.cellSize);
+
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(pad, footerH + pad * 0.5, contentW, visibleGridH)];
+    scroll.drawsBackground = NO;
+    scroll.hasVerticalScroller = (docH > visibleGridH + 1.0);
+    scroll.autohidesScrollers = YES;
+
+    NSView *doc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, contentW, docH)];
+    __weak typeof(self) weakSelf = self;
+    for (NSUInteger i = 0; i < contents.count; ++i) {
+        int col = (int)(i % (NSUInteger)cols);
+        int row = (int)(i / (NSUInteger)cols);
+        CGFloat cx = col * gm.cellSize;
+        CGFloat cy = docH - (row + 1) * gm.cellSize;
+        DKGridCellView *cell = [[DKGridCellView alloc] initWithFrame:NSMakeRect(cx, cy, gm.cellSize, gm.cellSize)
+                                                                 url:contents[i]
+                                                            iconSize:gm.iconSize];
+        cell.onSelect = ^(NSURL *url, BOOL isDir) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (isDir) {
+                [s drillIntoFolderPath:url.path];
+            } else {
+                [s dismiss];
+                [NSWorkspace.sharedWorkspace openURL:url];
+            }
+        };
+        [doc addSubview:cell];
+    }
+    scroll.documentView = doc;
+    // Scroll to top of grid
+    [doc scrollPoint:NSMakePoint(0, docH)];
+    [root addSubview:scroll];
+
+    // Footer: Open in Finder button
+    NSButton *openBtn = [NSButton buttonWithTitle:NSLocalizedString(@"Open in Finder", nil)
+                                           target:self
+                                           action:@selector(openCurrentGridFolder:)];
+    openBtn.bezelStyle = NSBezelStyleInline;
+    openBtn.frame = NSMakeRect((panelW - 140.0) * 0.5, 10.0, 140.0, 22.0);
+    [root addSubview:openBtn];
+
+    self.panel = p;
+    self.expanded = YES;
+    [p orderFrontRegardless];
+    [self installDismissMonitors];
+}
+
+- (void)drillIntoFolderPath:(NSString *)subPath {
+    if (!self.activeTile || subPath.length == 0) return;
+    [self.drillStack addObject:subPath];
+    [self.panel orderOut:nil];
+    self.panel = nil;
+    NSArray<NSURL *> *contents = [DKActions sortedContentsOfFolderAtPath:subPath sortBy:self.activeTile.sortBy];
+    [self showGridPanelForPath:subPath contents:contents anchorRect:self.anchorRect orientation:self.orientation screen:self.screen];
+}
+
+- (void)drillBackClicked:(id)sender {
+    (void)sender;
+    if (self.drillStack.count <= 1 || !self.activeTile) return;
+    [self.drillStack removeLastObject];
+    NSString *prev = self.drillStack.lastObject;
+    [self.panel orderOut:nil];
+    self.panel = nil;
+    NSArray<NSURL *> *contents = [DKActions sortedContentsOfFolderAtPath:prev sortBy:self.activeTile.sortBy];
+    [self showGridPanelForPath:prev contents:contents anchorRect:self.anchorRect orientation:self.orientation screen:self.screen];
+}
+
+- (void)openCurrentGridFolder:(id)sender {
+    (void)sender;
+    NSString *path = self.drillStack.lastObject;
+    [self dismiss];
+    if (path.length > 0) {
+        [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];
+    }
+}
 
 @end
