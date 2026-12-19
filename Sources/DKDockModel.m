@@ -428,5 +428,188 @@ static const NSUInteger kMaxRecentApps = 3;
     }
 }
 
+#pragma mark - Persistence & Mutations
+
+- (void)persistLayout {
+    NSMutableArray<DKTileRecord *> *apps = [NSMutableArray arrayWithCapacity:self.pinnedAppTiles.count];
+    for (DKTile *t in self.pinnedAppTiles) {
+        [apps addObject:[t toRecord]];
+    }
+    self.preferences.persistentApps = apps;
+
+    NSMutableArray<DKTileRecord *> *others = [NSMutableArray arrayWithCapacity:self.otherTiles.count];
+    for (DKTile *t in self.otherTiles) {
+        [others addObject:[t toRecord]];
+    }
+    self.preferences.persistentOthers = others;
+    [self.preferences save];
+}
+
+- (BOOL)pinTile:(DKTile *)tile {
+    if (!tile || tile.pinned) return NO;
+    if (tile.kind == DKTileKindApplication || tile.kind == DKTileKindRecentApp) {
+        [self.runningUnpinnedTiles removeObject:tile];
+        [self.recentAppTiles removeObject:tile];
+        tile.kind = DKTileKindApplication;
+        tile.pinned = YES;
+        [self.pinnedAppTiles addObject:tile];
+        [self persistLayout];
+        [self recomposeTilesAndNotifyAnimate:YES];
+        return YES;
+    }
+    return NO;
+}
+
+- (BOOL)removeTile:(DKTile *)tile {
+    if (!tile || !tile.isRemovable) return NO;
+    BOOL changed = NO;
+    if ([self.pinnedAppTiles containsObject:tile]) {
+        [self.pinnedAppTiles removeObject:tile];
+        tile.pinned = NO;
+        if (tile.running) {
+            [self.runningUnpinnedTiles addObject:tile];
+        }
+        changed = YES;
+    } else if ([self.recentAppTiles containsObject:tile]) {
+        [self.recentAppTiles removeObject:tile];
+        changed = YES;
+    } else if ([self.otherTiles containsObject:tile]) {
+        [self.otherTiles removeObject:tile];
+        changed = YES;
+    }
+    if (changed) {
+        [self persistLayout];
+        [self recomposeTilesAndNotifyAnimate:YES];
+    }
+    return changed;
+}
+
+- (NSRange)appsSectionRange {
+    // Index 0 is Finder; pinned apps occupy [1, pinnedAppTiles.count]
+    return NSMakeRange(1, self.pinnedAppTiles.count);
+}
+
+- (NSRange)othersSectionRange {
+    NSUInteger sepIdx = [self.composedTiles indexOfObjectIdenticalTo:self.mainSeparatorTile];
+    if (sepIdx == NSNotFound) return NSMakeRange(0, 0);
+    return NSMakeRange(sepIdx + 1, self.otherTiles.count);
+}
+
+- (BOOL)tileIsInAppsSection:(DKTile *)tile {
+    return [self.pinnedAppTiles containsObject:tile];
+}
+
+- (BOOL)tileIsInOthersSection:(DKTile *)tile {
+    return [self.otherTiles containsObject:tile];
+}
+
+- (BOOL)moveTile:(DKTile *)tile toOverallIndex:(NSUInteger)targetIndex {
+    if (!tile || !tile.isDraggable) return NO;
+
+    // Pinned apps stay inside pinnedAppTiles; running unpinned apps dragged into pinned area become pinned!
+    if ([self.pinnedAppTiles containsObject:tile] ||
+        [self.runningUnpinnedTiles containsObject:tile] ||
+        [self.recentAppTiles containsObject:tile]) {
+        if (!tile.pinned) {
+            [self.runningUnpinnedTiles removeObject:tile];
+            [self.recentAppTiles removeObject:tile];
+            tile.kind = DKTileKindApplication;
+            tile.pinned = YES;
+            [self.pinnedAppTiles addObject:tile];
+        }
+        NSUInteger from = [self.pinnedAppTiles indexOfObjectIdenticalTo:tile];
+        if (from == NSNotFound) return NO;
+        // Convert overall index (1..pinnedCount) to local index
+        NSInteger localTarget = (NSInteger)targetIndex - 1;
+        if (localTarget < 0) localTarget = 0;
+        if (localTarget >= (NSInteger)self.pinnedAppTiles.count) {
+            localTarget = (NSInteger)self.pinnedAppTiles.count - 1;
+        }
+        if ((NSUInteger)localTarget == from) return NO;
+        [self.pinnedAppTiles removeObjectAtIndex:from];
+        [self.pinnedAppTiles insertObject:tile atIndex:(NSUInteger)localTarget];
+        [self persistLayout];
+        [self recomposeTilesAndNotifyAnimate:YES];
+        return YES;
+    }
+
+    if ([self.otherTiles containsObject:tile]) {
+        NSUInteger sepIdx = [self.composedTiles indexOfObjectIdenticalTo:self.mainSeparatorTile];
+        if (sepIdx == NSNotFound) return NO;
+        NSUInteger from = [self.otherTiles indexOfObjectIdenticalTo:tile];
+        NSInteger localTarget = (NSInteger)targetIndex - (NSInteger)(sepIdx + 1);
+        if (localTarget < 0) localTarget = 0;
+        if (localTarget >= (NSInteger)self.otherTiles.count) {
+            localTarget = (NSInteger)self.otherTiles.count - 1;
+        }
+        if ((NSUInteger)localTarget == from) return NO;
+        [self.otherTiles removeObjectAtIndex:from];
+        [self.otherTiles insertObject:tile atIndex:(NSUInteger)localTarget];
+        [self persistLayout];
+        [self recomposeTilesAndNotifyAnimate:YES];
+        return YES;
+    }
+
+    return NO;
+}
+
+- (nullable DKTile *)addFileURL:(NSURL *)url atOverallIndex:(NSUInteger)targetIndex {
+    if (!url.isFileURL) return nil;
+    NSString *path = url.path;
+    if (path.length == 0) return nil;
+
+    BOOL isDir = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir]) {
+        return nil;
+    }
+    BOOL isApp = [path.pathExtension.lowercaseString isEqualToString:@"app"];
+
+    if (isApp) {
+        NSString *bid = [NSBundle bundleWithPath:path].bundleIdentifier;
+        for (DKTile *t in self.pinnedAppTiles) {
+            if ([t.path isEqualToString:path] || (bid.length > 0 && [t.bundleIdentifier isEqualToString:bid])) {
+                return t; // already pinned
+            }
+        }
+        DKTile *t = [[DKTile alloc] initWithKind:DKTileKindApplication];
+        t.path = path;
+        t.bundleIdentifier = bid;
+        t.label = [NSFileManager.defaultManager displayNameAtPath:path];
+        t.pinned = YES;
+        [t refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+        NSInteger localIdx = (NSInteger)targetIndex - 1;
+        if (localIdx < 0) localIdx = 0;
+        if (localIdx > (NSInteger)self.pinnedAppTiles.count) localIdx = (NSInteger)self.pinnedAppTiles.count;
+        [self.pinnedAppTiles insertObject:t atIndex:(NSUInteger)localIdx];
+        [self persistLayout];
+        if (self.observeSystem) [self syncRunningApplications];
+        else [self recomposeTilesAndNotifyAnimate:YES];
+        return t;
+    } else {
+        for (DKTile *t in self.otherTiles) {
+            if ([t.path isEqualToString:path]) {
+                return t;
+            }
+        }
+        DKTile *t = [[DKTile alloc] initWithKind:isDir ? DKTileKindFolder : DKTileKindFile];
+        t.path = path;
+        t.label = [NSFileManager.defaultManager displayNameAtPath:path];
+        t.pinned = YES;
+        t.showAs = DKStackShowAsAutomatic;
+        t.displayAs = DKStackDisplayAsStack;
+        t.sortBy = DKStackSortByDateAdded;
+        [t refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+
+        NSUInteger sepIdx = [self.composedTiles indexOfObjectIdenticalTo:self.mainSeparatorTile];
+        NSInteger localIdx = (sepIdx == NSNotFound) ? (NSInteger)self.otherTiles.count : ((NSInteger)targetIndex - (NSInteger)(sepIdx + 1));
+        if (localIdx < 0) localIdx = 0;
+        if (localIdx > (NSInteger)self.otherTiles.count) localIdx = (NSInteger)self.otherTiles.count;
+        [self.otherTiles insertObject:t atIndex:(NSUInteger)localIdx];
+        [self persistLayout];
+        [self recomposeTilesAndNotifyAnimate:YES];
+        return t;
+    }
+}
+
 
 @end
