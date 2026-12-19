@@ -418,3 +418,155 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 }
 
 @end
+
+#pragma mark - DKLabelWindow (Exact DOCKLabelLayer 14pt + 11pt Glass Pill)
+
+@interface DKLabelWindow ()
+@property (nonatomic, strong) DKGlassFloorView *glassBg;
+@property (nonatomic, strong, readwrite) NSTextField *titleField;
+@property (nonatomic, strong, readwrite) NSTextField *subtitleField;
+@end
+
+@implementation DKLabelWindow
+
+- (instancetype)init {
+    self = [super initWithContentRect:NSMakeRect(0, 0, 120, 28)
+                            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                              backing:NSBackingStoreBuffered
+                                defer:YES];
+    if (self) {
+        self.opaque = NO;
+        self.backgroundColor = NSColor.clearColor;
+        // Disable WindowServer drop-shadow so macOS does not paint a hard dark border around
+        // the Liquid Glass tooltip capsule (the native CASDFKeyFillHighlightEffect defines the soft rim).
+        self.hasShadow = NO;
+        self.ignoresMouseEvents = YES;
+        self.level = kCGDockWindowLevel + 2;
+        self.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                  NSWindowCollectionBehaviorStationary |
+                                  NSWindowCollectionBehaviorIgnoresCycle;
+
+        NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 28)];
+        root.wantsLayer = YES;
+        self.contentView = root;
+
+        _glassBg = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
+        _glassBg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        _glassBg.glassStyle = DKGlassStyleTooltipPill;
+        _glassBg.cornerRadius = 14.0;
+        [root addSubview:_glassBg];
+
+        // Exact fonts from -[DOCKLabelLayer initWithOrientation:display:] @ 0x10003ee14..0x10003ee28:
+        // CTFontCreateUIFontForLanguage(kCTFontUIFontSystem /* Regular */, 14.0 / 11.0, NULL)
+        _titleField = [NSTextField labelWithString:@""];
+        _titleField.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightRegular];
+        _titleField.textColor = NSColor.labelColor;
+        _titleField.alignment = NSTextAlignmentCenter;
+        _titleField.usesSingleLineMode = YES;
+        _titleField.lineBreakMode = NSLineBreakByTruncatingTail;
+        [root addSubview:_titleField positioned:NSWindowAbove relativeTo:_glassBg];
+
+        _subtitleField = [NSTextField labelWithString:@""];
+        _subtitleField.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
+        _subtitleField.textColor = NSColor.secondaryLabelColor;
+        _subtitleField.alignment = NSTextAlignmentCenter;
+        _subtitleField.usesSingleLineMode = YES;
+        _subtitleField.lineBreakMode = NSLineBreakByTruncatingTail;
+        _subtitleField.hidden = YES;
+        [root addSubview:_subtitleField positioned:NSWindowAbove relativeTo:_glassBg];
+    }
+    return self;
+}
+
+- (void)showLabel:(NSString *)title
+   secondaryLabel:(nullable NSString *)subtitle
+      forTileRect:(NSRect)tileScreenRect
+      orientation:(DKOrientation)orientation
+           screen:(NSScreen *)screen {
+    if (title.length == 0) {
+        [self hideTooltip];
+        return;
+    }
+
+    BOOL dark = [[(self.effectiveAppearance ?: NSApp.effectiveAppearance)
+                  bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
+                 isEqualToString:NSAppearanceNameDarkAqua];
+    self.glassBg.darkAppearance = dark;
+    self.titleField.textColor = dark
+        ? [NSColor colorWithWhite:1.0 alpha:0.95]
+        : [NSColor colorWithWhite:0.08 alpha:0.94];
+    self.subtitleField.textColor = dark
+        ? [NSColor colorWithWhite:1.0 alpha:0.70]
+        : [NSColor colorWithWhite:0.08 alpha:0.65];
+
+    self.titleField.stringValue = title;
+    [self.titleField sizeToFit];
+    NSSize titleSz = self.titleField.frame.size;
+    CGFloat maxW = 420.0;
+    CGFloat textW = MIN(maxW, ceil(titleSz.width) + 4.0);
+    CGFloat textH = ceil(titleSz.height);
+
+    BOOL hasSub = (subtitle.length > 0);
+    CGFloat subH = 0.0;
+    if (hasSub) {
+        self.subtitleField.hidden = NO;
+        self.subtitleField.stringValue = subtitle;
+        [self.subtitleField sizeToFit];
+        NSSize subSz = self.subtitleField.frame.size;
+        textW = MIN(maxW, MAX(textW, ceil(subSz.width) + 4.0));
+        subH = ceil(subSz.height) + 1.0;
+    } else {
+        self.subtitleField.hidden = YES;
+    }
+
+    // Exact ECCartoucheGlassLayerController capsule geometry: 28pt single-line pill (radius 14pt)
+    CGFloat padX = 8.0;
+    CGFloat padY = hasSub ? 6.0 : 5.0;
+    CGFloat w = ceil(textW + 2.0 * padX);
+    CGFloat h = MAX(28.0, ceil(textH + subH + 2.0 * padY));
+
+    CGFloat gap = 16.0;
+    CGFloat x = 0.0, y = 0.0;
+    if (orientation == DKOrientationBottom) {
+        x = round(NSMidX(tileScreenRect) - w * 0.5);
+        y = round(NSMaxY(tileScreenRect) + gap);
+    } else if (orientation == DKOrientationLeft) {
+        x = round(NSMaxX(tileScreenRect) + gap);
+        y = round(NSMidY(tileScreenRect) - h * 0.5);
+    } else {
+        x = round(NSMinX(tileScreenRect) - gap - w);
+        y = round(NSMidY(tileScreenRect) - h * 0.5);
+    }
+
+    // Clamp to screen bounds
+    NSRect sf = screen.frame;
+    if (x < sf.origin.x + 8.0) x = sf.origin.x + 8.0;
+    if (x + w > NSMaxX(sf) - 8.0) x = NSMaxX(sf) - 8.0 - w;
+    if (y < sf.origin.y + 8.0) y = sf.origin.y + 8.0;
+    if (y + h > NSMaxY(sf) - 32.0) y = NSMaxY(sf) - 32.0 - h;
+
+    [self setFrame:NSMakeRect(x, y, w, h) display:YES];
+    self.glassBg.cornerRadius = hasSub ? 14.0 : h * 0.5;
+    self.glassBg.frame = NSMakeRect(0, 0, w, h);
+
+    if (hasSub) {
+        self.titleField.frame = NSMakeRect(padX, padY + subH, w - 2.0 * padX, textH);
+        self.subtitleField.frame = NSMakeRect(padX, padY, w - 2.0 * padX, subH);
+    } else {
+        self.titleField.frame = NSMakeRect(padX, floor((h - textH) * 0.5) - 0.5, w - 2.0 * padX, textH);
+    }
+
+    [self orderFrontRegardless];
+    [self.glassBg refreshOptics];
+    [self invalidateShadow];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        [weakSelf.glassBg refreshOptics];
+    });
+}
+
+- (void)hideTooltip {
+    [self orderOut:nil];
+}
+
+@end
