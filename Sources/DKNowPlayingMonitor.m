@@ -473,5 +473,206 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     }
 }
 
++ (nullable DKNowPlayingSnapshot *)snapshotFromAdapterJSONLine:(NSString *)jsonLine {
+    if (jsonLine.length == 0) return nil;
+    NSData *data = [jsonLine dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data) return nil;
+
+    NSError *err = nil;
+    id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+    if (err || ![root isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    NSDictionary *dict = (NSDictionary *)root;
+    NSString *type = [dict[@"type"] isKindOfClass:[NSString class]] ? dict[@"type"] : nil;
+    if (type && ![type isEqualToString:@"data"]) {
+        return nil;
+    }
+
+    id payloadObj = dict[@"payload"];
+    if (!payloadObj) {
+        // Support direct `get` dictionary format too
+        payloadObj = dict;
+    }
+    if (![payloadObj isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    NSDictionary *p = (NSDictionary *)payloadObj;
+    if (p.count == 0) return nil;
+
+    NSString *title = DKTrimmedString(p[@"title"]);
+    NSString *artist = DKTrimmedString(p[@"artist"]);
+    NSString *album = DKTrimmedString(p[@"album"]);
+    NSString *artBase64 = [p[@"artworkData"] isKindOfClass:[NSString class]] ? p[@"artworkData"] : nil;
+
+    double duration = DKNumberOrZero(p[@"duration"]);
+    if (duration <= 0.0 && p[@"durationMicros"]) {
+        duration = DKNumberOrZero(p[@"durationMicros"]) / 1000000.0;
+    }
+    double elapsed = DKNumberOrZero(p[@"elapsedTime"]);
+    if (elapsed <= 0.0 && p[@"elapsedTimeMicros"]) {
+        elapsed = DKNumberOrZero(p[@"elapsedTimeMicros"]) / 1000000.0;
+    }
+    if (elapsed <= 0.0 && p[@"elapsedTimeNow"]) {
+        elapsed = DKNumberOrZero(p[@"elapsedTimeNow"]);
+    }
+    if (elapsed <= 0.0 && p[@"elapsedTimeNowMicros"]) {
+        elapsed = DKNumberOrZero(p[@"elapsedTimeNowMicros"]) / 1000000.0;
+    }
+
+    BOOL hasMeta = (title.length > 0 || artist.length > 0 || album.length > 0 || artBase64.length > 0 || duration > 0.0 || elapsed > 0.0);
+    if (!hasMeta) return nil;
+
+    DKNowPlayingSnapshot *snap = [[DKNowPlayingSnapshot alloc] init];
+    snap.title = title;
+    snap.artist = artist;
+    snap.album = album;
+    snap.bundleIdentifier = DKTrimmedString(p[@"bundleIdentifier"]);
+    if (snap.bundleIdentifier.length == 0) snap.bundleIdentifier = nil;
+    snap.parentBundleIdentifier = DKTrimmedString(p[@"parentApplicationBundleIdentifier"]);
+    if (snap.parentBundleIdentifier.length == 0) snap.parentBundleIdentifier = nil;
+    snap.contentItemIdentifier = DKTrimmedString(p[@"contentItemIdentifier"]);
+    if (snap.contentItemIdentifier.length == 0) snap.contentItemIdentifier = nil;
+    snap.processIdentifier = (pid_t)[p[@"processIdentifier"] intValue];
+    snap.duration = duration;
+    snap.elapsedTime = elapsed;
+
+    // Resolve authoritative timestamp so live 120fps progress & time counter stay accurate
+    CFAbsoluteTime nowAbs = CFAbsoluteTimeGetCurrent();
+    double tsSec = 0.0;
+    if (p[@"timestampEpochMicros"]) {
+        tsSec = DKNumberOrZero(p[@"timestampEpochMicros"]) / 1000000.0;
+    } else if (p[@"timestamp"]) {
+        tsSec = DKNumberOrZero(p[@"timestamp"]);
+    }
+    if (tsSec > 946684800.0) { // Unix epoch -> CFAbsoluteTime (2001-01-01 offset)
+        CFAbsoluteTime candidate = tsSec - kCFAbsoluteTimeIntervalSince1970;
+        snap.refreshedAt = (fabs(candidate - nowAbs) < 3600.0) ? candidate : nowAbs;
+    } else {
+        snap.refreshedAt = nowAbs;
+    }
+
+    id playingObj = p[@"playing"];
+    double rate = DKNumberOrZero(p[@"playbackRate"]);
+    if (playingObj && ![playingObj isKindOfClass:[NSNull class]] && [playingObj respondsToSelector:@selector(boolValue)]) {
+        snap.playing = [playingObj boolValue];
+        snap.playbackRate = snap.playing ? (rate > 0.0 ? rate : 1.0) : 0.0;
+    } else {
+        snap.playbackRate = rate;
+        snap.playing = (rate > 0.0);
+    }
+
+    id likedObj = p[@"isLiked"];
+    if (likedObj && ![likedObj isKindOfClass:[NSNull class]] && [likedObj respondsToSelector:@selector(boolValue)]) {
+        snap.favorite = [likedObj boolValue];
+        snap.favoriteWasExplicit = YES;
+    }
+
+    if (artBase64.length > 0) {
+        NSData *artData = [[NSData alloc] initWithBase64EncodedString:artBase64
+                                                              options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (artData.length > 0) {
+            snap.artworkData = artData;
+            NSImage *img = [[NSImage alloc] initWithData:artData];
+            if (img && img.size.width > 0 && img.size.height > 0) {
+                snap.artworkImage = img;
+                NSColor *pCol = nil, *sCol = nil;
+                DKExtractArtworkPalette(img, &pCol, &sCol);
+                snap.dominantColor = pCol;
+                snap.secondaryColor = sCol;
+            }
+        }
+    }
+
+    return snap.hasVisibleMetadata ? snap : nil;
+}
+
+- (void)processAdapterLineOnWorker:(NSString *)line {
+    DKNowPlayingSnapshot *snap = [DKNowPlayingMonitor snapshotFromAdapterJSONLine:line];
+    // Preserve previous artwork, palette & favorite state if an incremental update omits them for the same track
+    if (snap && self.internalSnapshot &&
+        [snap.trackIdentityKey isEqualToString:self.internalSnapshot.trackIdentityKey]) {
+        if (!snap.artworkImage) {
+            snap.artworkData = self.internalSnapshot.artworkData;
+            snap.artworkImage = self.internalSnapshot.artworkImage;
+            snap.dominantColor = self.internalSnapshot.dominantColor;
+            snap.secondaryColor = self.internalSnapshot.secondaryColor;
+        }
+        if (!snap.favoriteWasExplicit) {
+            snap.favorite = self.internalSnapshot.favorite;
+        }
+    }
+
+    if (snap == nil && self.internalSnapshot == nil) return;
+
+    BOOL trackChanged = NO;
+    if (snap && self.internalSnapshot) {
+        trackChanged = ![snap.trackIdentityKey isEqualToString:self.internalSnapshot.trackIdentityKey];
+    } else if (snap != nil) {
+        trackChanged = YES;
+    }
+
+    // Suppress stale opposite-state playing/favorite frames right after user click so UI never jitters!
+    CFTimeInterval now = CACurrentMediaTime();
+    if (snap && !trackChanged && now < self.optimisticPlayLockUntil && snap.playing != self.optimisticPlayingValue) {
+        snap.playing = self.optimisticPlayingValue;
+        snap.playbackRate = snap.playing ? 1.0 : 0.0;
+    }
+    if (snap && !trackChanged && now < self.optimisticFavLockUntil && snap.favorite != self.optimisticFavoriteValue) {
+        snap.favorite = self.optimisticFavoriteValue;
+    }
+
+    if (snap && [snap isEquivalentToSnapshot:self.internalSnapshot]) return;
+
+    NSInteger dir = 1;
+    if (trackChanged && (now - self.pendingDirectionTime) < 2.5) {
+        dir = self.pendingTrackDirection;
+    }
+    self.internalSnapshot = snap;
+
+    if (snap && (trackChanged || ![snap.trackIdentityKey isEqualToString:self.lastFavoriteRefreshTrackKey ?: @""])) {
+        self.lastFavoriteRefreshTrackKey = snap.trackIdentityKey;
+        [self refreshFavoriteStateFromAppForSnapshotOnWorker:[snap copy]];
+    }
+
+    DKNowPlayingSnapshot *published = [snap copy];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.currentSnapshot = published;
+        if ([s.delegate respondsToSelector:@selector(nowPlayingMonitor:didUpdateSnapshot:trackChanged:direction:)]) {
+            [s.delegate nowPlayingMonitor:s didUpdateSnapshot:published trackChanged:trackChanged direction:dir];
+        }
+    });
+}
+
+- (void)injectTestSnapshot:(nullable DKNowPlayingSnapshot *)snapshot direction:(NSInteger)direction {
+    DKNowPlayingSnapshot *copy = [snapshot copy];
+    if (copy && copy.artworkImage && (!copy.dominantColor || !copy.secondaryColor)) {
+        NSColor *pCol = nil, *sCol = nil;
+        DKExtractArtworkPalette(copy.artworkImage, &pCol, &sCol);
+        if (!copy.dominantColor) copy.dominantColor = pCol;
+        if (!copy.secondaryColor) copy.secondaryColor = sCol;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.workerQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        BOOL trackChanged = (copy != nil && (!s.internalSnapshot || ![copy.trackIdentityKey isEqualToString:s.internalSnapshot.trackIdentityKey]));
+        s.internalSnapshot = copy;
+        s.optimisticPlayLockUntil = 0.0;
+        s.optimisticFavLockUntil = 0.0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) m = weakSelf;
+            if (!m) return;
+            m.currentSnapshot = copy;
+            if ([m.delegate respondsToSelector:@selector(nowPlayingMonitor:didUpdateSnapshot:trackChanged:direction:)]) {
+                [m.delegate nowPlayingMonitor:m didUpdateSnapshot:copy trackChanged:trackChanged direction:(direction != 0 ? direction : 1)];
+            }
+        });
+    });
+}
+
 
 @end
