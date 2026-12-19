@@ -232,7 +232,16 @@
         self.imageLayer.contents = nil;
         return;
     }
-    CGImageRef cg = [image CGImageForProposedRect:NULL context:nil hints:nil];
+    // Request crisp 256pt @2x (512x512 px) representation instead of NULL (which defaults to blurry 32x32!)
+    NSRect proposed = NSMakeRect(0, 0, 256, 256);
+    NSAffineTransform *scale2x = [NSAffineTransform transform];
+    [scale2x scaleBy:2.0];
+    CGImageRef cg = [image CGImageForProposedRect:&proposed
+                                          context:nil
+                                            hints:@{ NSImageHintCTM: scale2x }];
+    if (!cg) {
+        cg = [image CGImageForProposedRect:&proposed context:nil hints:nil];
+    }
     if (cg) {
         self.imageLayer.contents = (__bridge id)cg;
     } else {
