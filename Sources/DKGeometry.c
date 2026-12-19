@@ -105,3 +105,37 @@ float DKComputeRealScale(float tileSize, float largeSize, float fishSize, float 
     }
     return (float)((halfDelta / denom) * (double)fishNow);
 }
+
+float DKWarpCoord(float x, float fishCenter, float fishSize, float realScale) {
+    // Exact disassembly of 0x100011c2c..0x100011ca4
+    if (realScale == 0.0f || fishSize <= 0.0f) {
+        return x;
+    }
+    float d = x - fishCenter;
+    if (d <= -fishSize) {
+        return x - realScale;
+    }
+    if (d >= fishSize) {
+        return x + realScale;
+    }
+    float angle = (d * (float)M_PI) / (2.0f * fishSize);
+    return x + realScale * sinf(angle);
+}
+
+float DKUnwarpCoord(float warpedX, float fishCenter, float fishSize, float realScale) {
+    if (realScale == 0.0f || fishSize <= 0.0f) {
+        return warpedX;
+    }
+    float lo = warpedX - realScale - 1.0f;
+    float hi = warpedX + realScale + 1.0f;
+    for (int i = 0; i < 24; ++i) {
+        float mid = 0.5f * (lo + hi);
+        float w = DKWarpCoord(mid, fishCenter, fishSize, realScale);
+        if (w < warpedX) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return 0.5f * (lo + hi);
+}
