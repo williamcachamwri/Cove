@@ -245,11 +245,69 @@ int main(int argc, const char *argv[]) {
             [ctrl.nowPlayingMonitor toggleFavorite];
             assert(ctrl.nowPlayingMonitor.currentSnapshot.favorite == YES);
 
+            // 7. Verify Minimized Window Tile (DOCKWindowTile), non-dimming invariants,
+            //    aspect-fitted thumbnail rect, and 2-pass Metal Genie offscreen render!
+            DKTile *minTile = [model addOrUpdateMinimizedWindowTileWithWindowID:99991
+                                                                       ownerPID:1
+                                                               bundleIdentifier:@"com.apple.finder"
+                                                                          title:@"Documents"
+                                                                      thumbnail:calIcon
+                                                                        appIcon:calIcon
+                                                           hiddenWhileAnimating:YES
+                                                                       animated:NO];
+            assert(minTile != nil && minTile.kind == DKTileKindMinimizedWindow);
+            assert(minTile.icon != nil && minTile.icon.size.width >= 200.0);
+            assert(minTile.layer.imageLayer.opacity < 0.01f);
+            minTile.minimizeRevealOpacity = 0.55f;
+            assert(fabsf(minTile.layer.imageLayer.opacity - 0.55f) < 0.01f);
+            minTile.minimizeRevealOpacity = 1.0f;
+            assert(fabsf(minTile.layer.imageLayer.opacity - 1.0f) < 0.01f);
+            assert([model minimizedWindowTileForWindowID:99991] == minTile);
+            assert([model removeMinimizedWindowTileWithWindowID:99991 animated:NO] == YES);
+            assert([model minimizedWindowTileForWindowID:99991] == nil);
 
-            printf("  MiniPlayer freeze and Like assertions passed (%.1fpt)\n", shownWidth);
+            DKGenieOverlayController *genie = [[DKGenieOverlayController alloc] init];
+            NSRect calR = NSMakeRect(0, 0, 256, 256);
+            CGImageRef calCG = [calIcon CGImageForProposedRect:&calR context:nil hints:nil];
+            assert(calCG != NULL);
+            NSImage *genieFrame = [genie renderDebugFrameWithWindowImage:calCG
+                                                           srcRectQuartz:CGRectMake(200, 120, 640, 420)
+                                                           dstRectQuartz:CGRectMake(920, 820, 56, 56)
+                                                               direction:DKMinimizeDirectionBottom
+                                                                  effect:DKMinimizeEffectGenie
+                                                                progress:0.45f
+                                                              canvasRect:CGRectMake(0, 0, 1280, 900)
+                                                                   scale:1.0];
+            assert(genieFrame != nil && genieFrame.size.width > 1000.0);
+            printf("  Genie Metal offscreen render + DOCKWindowTile test passed (%.0fx%.0f)\n",
+                   genieFrame.size.width, genieFrame.size.height);
+
+            // Switch track smoothly -> stays open & updates metadata
+            DKNowPlayingSnapshot *track2 = [parsed copy];
+            track2.title = @"Starlight Symphony (Extended Mix)";
+            track2.artist = @"macOS 27 Orchestra";
+            [ctrl.nowPlayingMonitor injectTestSnapshot:track2 direction:1];
+            for (int f = 0; f < 15; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                [ctrl relayoutImmediate];
+            }
+            assert(ctrl.miniPlayerRevealProgress > 0.92);
+            assert([ctrl.miniPlayerLayer.snapshot.title isEqualToString:@"Starlight Symphony (Extended Mix)"]);
+
+            // Stop playback -> smoothly collapses back to 0pt after 0.35s stop debounce
+            [ctrl.nowPlayingMonitor injectTestSnapshot:nil direction:1];
+            for (int f = 0; f < 75; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                [ctrl relayoutImmediate];
+            }
+            assert(ctrl.miniPlayerRevealProgress < 0.05);
+            assert(CGRectGetWidth(ctrl.miniPlayerCurrentFrame) < 1.0);
+            printf("  MiniPlayer lifecycle test passed: hidden(0pt) -> shown(%.1fpt) -> switched -> collapsed(%.3f)\n",
+                   shownWidth, ctrl.miniPlayerRevealProgress);
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];
+
         [win orderOut:nil];
         printf("GlassAndTileTests: ALL PASSED\n");
     }
