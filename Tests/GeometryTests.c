@@ -129,11 +129,96 @@ static void testExactFisheyeWarpAndZeroGap(void) {
     assertNear(un, tile4Center + 40.0f, 1e-2, "unwarp roundtrip");
 }
 
+static void testBouncePhysics(void) {
+    // Launch bounce (0x10002dbc0): 0 at t=0, 1 at t=350ms, 0 at t=700ms
+    assertNear(DKBounceEvaluateLaunch(0.0, 350.0f), 0.0, 1e-4, "launch t=0");
+    assertNear(DKBounceEvaluateLaunch(350.0, 350.0f), 1.0, 1e-4, "launch t=350 peak");
+    assertNear(DKBounceEvaluateLaunch(700.0, 350.0f), 0.0, 1e-4, "launch t=700 land");
+    assertNear(DKBounceEvaluateLaunch(1050.0, 350.0f), 1.0, 1e-4, "launch t=1050 peak2");
+
+    // Attention 3-bounce damped decay (0x10002dc3c): peaks at 250ms (1.0), 500+163=663ms (0.5), 826+106=932ms (0.25)
+    bool rest = false;
+    assertNear(DKBounceEvaluateAttention(250.0, 2000.0, &rest), 1.0, 1e-3, "attn bounce 1 peak");
+    assert(!rest);
+    assertNear(DKBounceEvaluateAttention(500.0 + 163.0, 2000.0, &rest), 0.5, 1e-3, "attn bounce 2 peak");
+    assert(!rest);
+    assertNear(DKBounceEvaluateAttention(500.0 + 326.0 + 106.0, 2000.0, &rest), 0.25, 1e-3, "attn bounce 3 peak");
+    assert(!rest);
+    assertNear(DKBounceEvaluateAttention(1500.0, 2000.0, &rest), 0.0, 1e-4, "attn rest");
+    assert(rest);
+
+    // Bounce amplitude (0x100012138): launch vs notify peeking over autohide
+    assertNear(DKBounceLiftPoints(1.0f, 58.0f, false, 0.0f, 0.0f), 16.0, 1e-4, "launch lift 58pt");
+    assertNear(DKBounceLiftPoints(1.0f, 58.0f, false, 1.0f, 84.0f), 0.0, 1e-4, "launch lift hidden");
+    assertNear(DKBounceLiftPoints(1.0f, 58.0f, true, 1.0f, 84.0f), 84.0, 1e-4, "notify lift peeks over autohide");
+}
+
+static void testStacksProgressIndicator(void) {
+    // Fan R=3000 arc (0x100072230)
+    DKFanItemLayout fan[10];
+    size_t n = DKStackFanComputeLayout(6, 700.0, 56.0, 12.0, true, fan, 10);
+    assert(n == 6);
+    assert(fan[0].centerY < fan[5].centerY);
+    assert(fan[5].centerX > fan[0].centerX); // curves right along R=3000 circle
+    assert(fan[5].angleRad < fan[0].angleRad); // progressive negative tilt
+
+    // Grid layout (0x10001b4d4)
+    DKGridLayoutMetrics g = DKStackGridComputeLayout(12, 800.0, 600.0, -1);
+    assert(g.columns >= 4 && g.rows >= 3);
+    assertNear(g.cellSize - g.iconSize, 28.0, 1e-4, "grid padding 28pt");
+
+    // Indicator threshold 33pt (0x10000ab48)
+    assert(DKIndicatorTierForSize(33.0f) == DKIndicatorTierNormal);
+    assert(DKIndicatorTierForSize(32.9f) == DKIndicatorTierCompact);
+
+    // Progress fill width (0x100048c7c)
+    bool vis = true;
+    assertNear(DKProgressFillWidth(-2.0f, 40.0f, 6.0f, &vis), 0.0, 1e-4, "progress sentinel -2");
+    assert(!vis);
+    assertNear(DKProgressFillWidth(0.5f, 40.0f, 6.0f, &vis), 20.0, 1e-4, "progress 50%");
+    assert(vis);
+    assertNear(DKProgressFillWidth(0.05f, 40.0f, 6.0f, &vis), 5.0, 1e-4, "progress min height-1");
+    assert(vis);
+
+    // Timing formulas
+    assertNear(DKFisheyeDurationMs(100.0f, 54.0f, 0.0f, true), 270.0, 1e-4, "fisheye drag 270ms");
+    double fDur = DKFisheyeDurationMs(100.0f, 54.0f, 0.0f, false);
+    assert(fDur > 80.0 && fDur < 200.0);
+    double ahDur = DKAutoHideDurationMs(0.0f, 80.0f, 60.0f);
+    assert(ahDur >= 240.0 && ahDur <= 360.0);
+    // Verify rigid fixedCrossSize Mini Player never stretches on hover & has 0.0px seams with neighbors
+    DKTileLayoutInput mpInputs[5] = {
+        { .scale = 1.0f,  .squeeze = 1.0f, .positionUnit = 0.0f,  .fixedCrossSize = false },
+        { .scale = 1.0f,  .squeeze = 1.0f, .positionUnit = 1.0f,  .fixedCrossSize = false },
+        { .scale = DK_MINI_PLAYER_SCALE_H, .squeeze = 1.0f, .positionUnit = 2.0f,  .fixedCrossSize = true  },
+        { .scale = 0.45f, .squeeze = 1.0f, .positionUnit = 2.0f + DK_MINI_PLAYER_SCALE_H, .fixedCrossSize = false },
+        { .scale = 1.0f,  .squeeze = 1.0f, .positionUnit = 2.45f + DK_MINI_PLAYER_SCALE_H, .fixedCrossSize = false },
+    };
+    DKTileLayoutOutput mpOuts[5];
+    DKLayoutResult mpRes;
+    DKLayoutParams mpParams = {
+        .orientation = DKOrientationBottom,
+        .screenX = 0.0f, .screenY = 0.0f, .screenWidth = 1680.0f, .screenHeight = 1050.0f,
+        .desiredTileSize = 44.0f, .actualLargeSize = 74.0f,
+        .magnificationOn = true, .fishNow = 1.0f,
+        .cursorPrimary = 840.0f, .cursorValid = true,
+        .autoHideNow = 0.0f, .modernGlass = true, .isRTL = false,
+    };
+    DKLayoutSolve(&mpParams, mpInputs, 5, mpOuts, &mpRes);
+    float expectedRigidW = DK_MINI_PLAYER_SCALE_H * mpRes.tileSize;
+    assertNear(DKFloatRectWidth(mpOuts[2].frame), expectedRigidW, 0.05, "rigid Mini Player never stretches under magnification");
+    assertNear(DKFloatRectHeight(mpOuts[2].frame), mpRes.tileSize, 0.05, "rigid Mini Player keeps base tileSize height");
+    assertNear(mpOuts[1].frame.x1, mpOuts[2].frame.x0, 0.05, "zero-gap left seam before Mini Player");
+    assertNear(mpOuts[2].frame.x1, mpOuts[3].frame.x0, 0.05, "zero-gap right seam after Mini Player");
+}
+
 
 int main(void) {
     testAnimatedProperty();
     testExactInsetsAndCornerRadius();
     testExactFisheyeWarpAndZeroGap();
+    testBouncePhysics();
+    testStacksProgressIndicator();
     printf("GeometryTests: ALL PASSED\n");
     return 0;
 }
