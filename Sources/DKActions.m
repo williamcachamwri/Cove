@@ -76,5 +76,102 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     [self executeCommand:(DKMenuCommand)sender.tag forTile:self.activeMenuTile];
 }
 
+#pragma mark - Context Menus Matching DockMenus.plist (ev_89cc609d...)
+
+- (NSMenu *)dockSettingsMenu {
+    self.activeMenuTile = nil;
+    DKPreferences *p = self.model.preferences;
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Dock"];
+    menu.autoenablesItems = NO;
+
+    // 1009 / 1010: Turn Hiding On / Off
+    [menu addItem:[self itemWithTitle:p.autohide
+                                        ? NSLocalizedString(@"Turn Hiding Off", nil)
+                                        : NSLocalizedString(@"Turn Hiding On", nil)
+                                  tag:p.autohide ? DKMenuCommandTurnHidingOff : DKMenuCommandTurnHidingOn
+                        keyEquivalent:@""
+                            alternate:NO]];
+
+    // 1011 / 1012: Turn Magnification On / Off
+    [menu addItem:[self itemWithTitle:p.magnification
+                                        ? NSLocalizedString(@"Turn Magnification Off", nil)
+                                        : NSLocalizedString(@"Turn Magnification On", nil)
+                                  tag:p.magnification ? DKMenuCommandTurnMagOff : DKMenuCommandTurnMagOn
+                        keyEquivalent:@""
+                            alternate:NO]];
+
+    // 1013: Position on Screen -> 1018 Left, 1017 Bottom, 1019 Right
+    NSMenuItem *posItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Position on Screen", nil) action:nil keyEquivalent:@""];
+    posItem.tag = DKMenuCommandPositionOnScreen;
+    NSMenu *posSub = [[NSMenu alloc] initWithTitle:posItem.title];
+    NSMenuItem *leftIt = [self itemWithTitle:NSLocalizedString(@"Left", nil) tag:DKMenuCommandPositionLeft keyEquivalent:@"" alternate:NO];
+    leftIt.state = (p.orientation == DKOrientationLeft) ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *botIt = [self itemWithTitle:NSLocalizedString(@"Bottom", nil) tag:DKMenuCommandPositionBottom keyEquivalent:@"" alternate:NO];
+    botIt.state = (p.orientation == DKOrientationBottom) ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *rightIt = [self itemWithTitle:NSLocalizedString(@"Right", nil) tag:DKMenuCommandPositionRight keyEquivalent:@"" alternate:NO];
+    rightIt.state = (p.orientation == DKOrientationRight) ? NSControlStateValueOn : NSControlStateValueOff;
+    [posSub addItem:leftIt];
+    [posSub addItem:botIt];
+    [posSub addItem:rightIt];
+    posItem.submenu = posSub;
+    [menu addItem:posItem];
+
+    // 1029: Minimize Using -> 1030 Genie Effect, 1031 Scale Effect (+ Suck Effect)
+    NSMenuItem *minItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Minimize Using", nil) action:nil keyEquivalent:@""];
+    minItem.tag = DKMenuCommandMinimizeUsing;
+    NSMenu *minSub = [[NSMenu alloc] initWithTitle:minItem.title];
+    NSMenuItem *genieIt = [self itemWithTitle:NSLocalizedString(@"Genie Effect", nil) tag:DKMenuCommandGenieEffect keyEquivalent:@"" alternate:NO];
+    genieIt.state = (p.minimizeEffect == DKMinimizeEffectGenie) ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *scaleIt = [self itemWithTitle:NSLocalizedString(@"Scale Effect", nil) tag:DKMenuCommandScaleEffect keyEquivalent:@"" alternate:NO];
+    scaleIt.state = (p.minimizeEffect == DKMinimizeEffectScale) ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *suckIt = [self itemWithTitle:NSLocalizedString(@"Suck Effect", nil) tag:DKMenuCommandSuckEffect keyEquivalent:@"" alternate:NO];
+    suckIt.state = (p.minimizeEffect == DKMinimizeEffectSuck) ? NSControlStateValueOn : NSControlStateValueOff;
+    [minSub addItem:genieIt];
+    [minSub addItem:scaleIt];
+    [minSub addItem:suckIt];
+    minItem.submenu = minSub;
+    [menu addItem:minItem];
+
+    [menu addItem:NSMenuItem.separatorItem];
+
+    // Extra toggles matching Dock Settings
+    NSMenuItem *indIt = [self itemWithTitle:NSLocalizedString(@"Show Indicators for Open Applications", nil) tag:DKMenuCommandToggleIndicators keyEquivalent:@"" alternate:NO];
+    indIt.state = p.showProcessIndicators ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:indIt];
+
+    NSMenuItem *animIt = [self itemWithTitle:NSLocalizedString(@"Animate Opening Applications", nil) tag:DKMenuCommandToggleLaunchAnim keyEquivalent:@"" alternate:NO];
+    animIt.state = p.launchAnimation ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:animIt];
+
+    NSMenuItem *recIt = [self itemWithTitle:NSLocalizedString(@"Show Suggested and Recent Apps", nil) tag:DKMenuCommandToggleRecents keyEquivalent:@"" alternate:NO];
+    recIt.state = p.showRecents ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:recIt];
+
+    NSMenuItem *mpIt = [self itemWithTitle:NSLocalizedString(@"Show Mini Player in Dock", nil) tag:DKMenuCommandToggleMiniPlayer keyEquivalent:@"" alternate:NO];
+    mpIt.state = p.showMiniPlayer ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:mpIt];
+
+    [menu addItem:NSMenuItem.separatorItem];
+    if (!AXIsProcessTrusted()) {
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Enable Accessibility for Genie Minimize…", nil)
+                                      tag:DKMenuCommandOpenAccessibility
+                            keyEquivalent:@""
+                                alternate:NO]];
+    }
+    if (!CGPreflightScreenCaptureAccess()) {
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Enable Screen Recording for Window Snapshots…", nil)
+                                      tag:DKMenuCommandOpenScreenCapture
+                            keyEquivalent:@""
+                                alternate:NO]];
+    }
+    [menu addItem:[self itemWithTitle:NSLocalizedString(@"Add Spacer", nil) tag:DKMenuCommandAddSpacer keyEquivalent:@"" alternate:NO]];
+    [menu addItem:[self itemWithTitle:NSLocalizedString(@"Import Layout from macOS Dock…", nil) tag:DKMenuCommandImportFromDock keyEquivalent:@"" alternate:NO]];
+    [menu addItem:[self itemWithTitle:NSLocalizedString(@"Dock Settings…", nil) tag:DKMenuCommandDockSettings keyEquivalent:@"" alternate:NO]];
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItem:[self itemWithTitle:NSLocalizedString(@"Quit DockClone", nil) tag:DKMenuCommandQuitDockClone keyEquivalent:@"" alternate:NO]];
+
+    return menu;
+}
+
 
 @end
