@@ -830,8 +830,6 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 - (void)refreshFavoriteStateFromAppForSnapshotOnWorker:(DKNowPlayingSnapshot *)snap {
     NSString *bid = snap.preferredBundleIdentifier;
     if (![bid isEqualToString:@"com.apple.Music"]) return;
-    NSArray<NSRunningApplication *> *allApps = NSWorkspace.sharedWorkspace.runningApplications;
-    (void)allApps;
     if ([NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.Music"].count == 0) return;
 
     NSString *trackKey = [snap.trackIdentityKey copy];
