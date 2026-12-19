@@ -352,5 +352,175 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     return ic;
 }
 
+#pragma mark - Restrained Translucent Palette & Appearance
+
+- (void)updateAppearanceColorsAnimated:(BOOL)animated {
+    NSColor *dom = self.snapshot.dominantColor;
+    NSColor *sec = self.snapshot.secondaryColor;
+
+    NSColor *c0, *c1, *c2;
+    if (self.darkAppearance) {
+        // Keep base whisper-translucent so real NSGlassEffectView optics remain visible underneath
+        NSColor *tint = dom ?: sec;
+        c0 = tint ? [tint colorWithAlphaComponent:0.86] : [NSColor colorWithSRGBRed:0.14 green:0.15 blue:0.20 alpha:0.78];
+        c1 = tint ? [tint colorWithAlphaComponent:0.68] : [NSColor colorWithSRGBRed:0.20 green:0.21 blue:0.27 alpha:0.68];
+        c2 = [NSColor colorWithWhite:0.0 alpha:0.0];
+        self.cardLayer.backgroundColor = [NSColor colorWithWhite:0.08 alpha:0.42].CGColor;
+        self.cardLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.17].CGColor;
+        self.artworkContainer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        self.artworkContainer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.06].CGColor;
+        self.progressTrackLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
+        self.progressFillLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.86].CGColor;
+        self.timeLabelLayer.foregroundColor = [NSColor colorWithWhite:1.0 alpha:0.58].CGColor;
+    } else {
+        NSColor *tint = dom ?: sec;
+        c0 = tint ? [tint colorWithAlphaComponent:0.11] : [NSColor colorWithWhite:0.0 alpha:0.02];
+        c1 = tint ? [tint colorWithAlphaComponent:0.04] : [NSColor colorWithWhite:0.0 alpha:0.01];
+        c2 = [NSColor colorWithWhite:1.0 alpha:0.0];
+        self.cardLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.42].CGColor;
+        self.cardLayer.borderColor = [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
+        self.artworkContainer.borderColor = [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
+        self.artworkContainer.backgroundColor = [NSColor colorWithWhite:0.0 alpha:0.04].CGColor;
+        self.progressTrackLayer.backgroundColor = [NSColor colorWithWhite:0.0 alpha:0.12].CGColor;
+        self.progressFillLayer.backgroundColor = [NSColor colorWithWhite:0.0 alpha:0.72].CGColor;
+        self.timeLabelLayer.foregroundColor = [NSColor colorWithWhite:0.0 alpha:0.46].CGColor;
+    }
+
+    NSArray *nextColors = @[(__bridge id)c0.CGColor, (__bridge id)c1.CGColor, (__bridge id)c2.CGColor];
+    if (animated && self.ambientTintLayer.colors != nil) {
+        CABasicAnimation *ca = [CABasicAnimation animationWithKeyPath:@"colors"];
+        ca.fromValue = self.ambientTintLayer.colors;
+        ca.toValue = nextColors;
+        ca.duration = 0.42;
+        ca.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [self.ambientTintLayer addAnimation:ca forKey:@"paletteCrossfade"];
+    }
+    self.ambientTintLayer.colors = nextColors;
+
+    if (self.snapshot) {
+        [self recomputeTitleMetrics];
+    }
+}
+
+- (NSAttributedString *)attributedTitleAndArtistForSnapshot:(nullable DKNowPlayingSnapshot *)snapshot {
+    NSString *title = snapshot.displayTitle ?: @"";
+    NSString *artist = snapshot.artist ?: @"";
+    CGFloat fontSize = (self.lastTitleFontSize > 1.0) ? self.lastTitleFontSize : 11.5;
+
+    NSFont *titleFont = [NSFont systemFontOfSize:fontSize weight:NSFontWeightBold];
+    NSColor *titleColor = self.darkAppearance
+        ? [NSColor colorWithWhite:1.0 alpha:0.94]
+        : [NSColor colorWithWhite:0.06 alpha:0.90];
+
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:title attributes:@{
+        NSFontAttributeName: titleFont,
+        NSForegroundColorAttributeName: titleColor,
+        NSKernAttributeName: @(-0.12),
+    }];
+
+    if (artist.length > 0 && ![artist isEqualToString:title]) {
+        NSFont *artistFont = [NSFont systemFontOfSize:MAX(9.5, fontSize - 0.5) weight:NSFontWeightRegular];
+        NSColor *dotColor = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.32]
+            : [NSColor colorWithWhite:0.0 alpha:0.30];
+        NSColor *artistColor = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.54]
+            : [NSColor colorWithWhite:0.08 alpha:0.52];
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:@" · " attributes:@{
+            NSFontAttributeName: artistFont,
+            NSForegroundColorAttributeName: dotColor,
+        }]];
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:artist attributes:@{
+            NSFontAttributeName: artistFont,
+            NSForegroundColorAttributeName: artistColor,
+        }]];
+    }
+    return attr;
+}
+
+- (void)rebuildControlSymbolsForPointSize:(CGFloat)ptSize
+                                  playing:(BOOL)playing
+                                 favorite:(BOOL)favorite
+                        animatedPlayMorph:(BOOL)animatedPlay
+                        animatedLikeMorph:(BOOL)animatedLike {
+    CGFloat clampedPt = round(DKClampCG(ptSize, 10.5, 14.5) * 2.0) * 0.5;
+    BOOL needAll = (!self.symbolsBuilt ||
+                    fabs(self.lastIconPointSize - clampedPt) > 0.25 ||
+                    self.lastSymbolDark != self.darkAppearance);
+    BOOL needPlay = needAll || (self.lastSymbolPlaying != playing);
+    BOOL needLike = needAll || (self.lastSymbolFavorite != favorite);
+    if (!needAll && !needPlay && !needLike) return;
+
+    NSColor *primaryTint = self.darkAppearance
+        ? [NSColor colorWithWhite:1.0 alpha:0.92]
+        : [NSColor colorWithWhite:0.06 alpha:0.86];
+    NSColor *secondaryTint = self.darkAppearance
+        ? [NSColor colorWithWhite:1.0 alpha:0.78]
+        : [NSColor colorWithWhite:0.08 alpha:0.72];
+    CGFloat sc = MAX(2.0, self.backingScale);
+
+    if (needAll) {
+        CGImageRef prevCG = DKCreateSymbolCGImage(@"backward.end.fill", clampedPt * 0.90, NSFontWeightBold, primaryTint, sc);
+        self.prevIconLayer.contents = (__bridge_transfer id)prevCG;
+        self.prevIconLayer.contentsScale = sc;
+
+        CGImageRef nextCG = DKCreateSymbolCGImage(@"forward.end.fill", clampedPt * 0.90, NSFontWeightBold, primaryTint, sc);
+        self.nextIconLayer.contents = (__bridge_transfer id)nextCG;
+        self.nextIconLayer.contentsScale = sc;
+    }
+
+    if (needPlay) {
+        NSString *symName = playing ? @"pause.fill" : @"play.fill";
+        CGImageRef playCG = DKCreateSymbolCGImage(symName, clampedPt * 1.08, NSFontWeightSemibold, primaryTint, sc);
+        self.playIconLayer.contents = (__bridge_transfer id)playCG;
+        self.playIconLayer.contentsScale = sc;
+
+        if (animatedPlay && self.symbolsBuilt) {
+            CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithControlPoints:0.25f :0.1f :0.25f :1.0f];
+            CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+            scale.fromValue = @0.90;
+            scale.toValue = @1.0;
+            scale.duration = 0.14;
+            scale.timingFunction = ease;
+            [self.playIconLayer addAnimation:scale forKey:@"playSmoothScale"];
+
+            CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            fade.fromValue = @0.60;
+            fade.toValue = @1.0;
+            fade.duration = 0.14;
+            fade.timingFunction = ease;
+            [self.playIconLayer addAnimation:fade forKey:@"playSmoothFade"];
+        }
+    }
+
+    if (needLike) {
+        NSColor *heartColor = favorite
+            ? [NSColor colorWithSRGBRed:1.0 green:0.18 blue:0.33 alpha:0.96]
+            : (self.darkAppearance ? [NSColor colorWithWhite:1.0 alpha:0.54]
+                                   : [NSColor colorWithWhite:0.08 alpha:0.46]);
+        NSString *heartSym = favorite ? @"heart.fill" : @"heart";
+        CGImageRef heartCG = DKCreateSymbolCGImage(heartSym, clampedPt * 0.92, NSFontWeightMedium, heartColor, sc);
+        self.likeIconLayer.contents = (__bridge_transfer id)heartCG;
+        self.likeIconLayer.contentsScale = sc;
+
+        if (animatedLike && self.symbolsBuilt) {
+            CASpringAnimation *pop = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
+            pop.mass = 0.8;
+            pop.stiffness = 420.0;
+            pop.damping = 24.0;
+            pop.fromValue = favorite ? @0.80 : @1.08;
+            pop.toValue = @1.0;
+            pop.duration = pop.settlingDuration;
+            [self.likeIconLayer addAnimation:pop forKey:@"heartPop"];
+        }
+    }
+
+    self.lastIconPointSize = clampedPt;
+    self.lastSymbolDark = self.darkAppearance;
+    self.lastSymbolPlaying = playing;
+    self.lastSymbolFavorite = favorite;
+    self.symbolsBuilt = YES;
+}
+
 
 @end
