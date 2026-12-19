@@ -389,3 +389,89 @@ bool DKComputeScaleMesh(CGRect srcRectQuartz,
     return true;
 }
 
+// Exact Dock.app WASuckAnimation (0x100036c28..0x100036ecc):
+// 70.0px cell size (0x1002581c8), clamped to [1..19] cells => [2..20] vertices per axis
+bool DKComputeSuckMesh(CGRect srcRectQuartz,
+                       CGRect dstRectQuartz,
+                       float progress,
+                       DKWarpMesh *outMesh) {
+    if (!outMesh) return false;
+    memset(outMesh, 0, sizeof(*outMesh));
+
+    double sx = srcRectQuartz.origin.x;
+    double sy = srcRectQuartz.origin.y;
+    double sw = srcRectQuartz.size.width;
+    double sh = srcRectQuartz.size.height;
+    if (sw < 1.0 || sh < 1.0) return false;
+
+    double t = dk_clamp_d((double)progress, 0.0, 1.0);
+    float ease = (float)(0.5 - 0.5 * cos(M_PI * t));
+
+    int cellsX = (int)(sw / 70.0);
+    if (cellsX < 1) cellsX = 1;
+    if (cellsX > 19) cellsX = 19;
+
+    int cellsY = (int)(sh / 70.0);
+    if (cellsY < 1) cellsY = 1;
+    if (cellsY > 19) cellsY = 19;
+
+    float dX0 = (float)dstRectQuartz.origin.x;
+    float dY0 = (float)dstRectQuartz.origin.y;
+    float dX1 = (float)(dstRectQuartz.origin.x + dstRectQuartz.size.width);
+    float dY1 = (float)(dstRectQuartz.origin.y + dstRectQuartz.size.height);
+
+    float sX0 = (float)sx;
+    float sY0 = (float)sy;
+    float sX1 = (float)(sx + sw);
+    float sY1 = (float)(sy + sh);
+
+    // Exact max corner displacement (0x100036d50..0x100036da4)
+    float dxL = dX0 - sX0;
+    float dxR = dX1 - sX1;
+    float dyT = dY0 - sY0;
+    float dyB = dY1 - sY1;
+    float maxDist = 0.0f;
+    float c0 = sqrtf(dxL * dxL + dyT * dyT); if (c0 > maxDist) maxDist = c0;
+    float c1 = sqrtf(dxR * dxR + dyT * dyT); if (c1 > maxDist) maxDist = c1;
+    float c2 = sqrtf(dxL * dxL + dyB * dyB); if (c2 > maxDist) maxDist = c2;
+    float c3 = sqrtf(dxR * dxR + dyB * dyB); if (c3 > maxDist) maxDist = c3;
+    float travel = maxDist * ease;
+
+    uint32_t mw = (uint32_t)(cellsX + 1);
+    uint32_t mh = (uint32_t)(cellsY + 1);
+    if (mw * mh > DK_WARP_MAX_VERTICES) return false;
+
+    outMesh->meshWidth = mw;
+    outMesh->meshHeight = mh;
+
+    uint32_t idx = 0;
+    for (int row = 0; row <= cellsY; ++row) {
+        double fy = (double)row / (double)cellsY;
+        float gy0 = (float)(sy + sh * fy);
+        float dy = (dY0 + (dY1 - dY0) * (float)fy) - gy0;
+        float ly = gy0 - sY0;
+
+        for (int col = 0; col <= cellsX; ++col) {
+            double fx = (double)col / (double)cellsX;
+            float gx0 = (float)(sx + sw * fx);
+            float dx = (dX0 + (dX1 - dX0) * (float)fx) - gx0;
+            float lx = gx0 - sX0;
+
+            float d2 = dx * dx + dy * dy;
+            float gx = gx0;
+            float gy = gy0;
+            if (d2 > 0.0f) {
+                float dist = sqrtf(d2);
+                float rem = dist - travel;
+                if (rem < 0.0f) rem = 0.0f;
+                if (rem > maxDist) rem = maxDist;
+                float frac = (dist - rem) / dist;
+                gx = gx0 + dx * frac;
+                gy = gy0 + dy * frac;
+            }
+
+            outMesh->vertices[idx++] = (DKWarpVertex){ lx, ly, gx, gy };
+        }
+    }
+    return true;
+}
