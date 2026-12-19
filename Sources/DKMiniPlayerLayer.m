@@ -407,7 +407,7 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     NSString *artist = snapshot.artist ?: @"";
     CGFloat fontSize = (self.lastTitleFontSize > 1.0) ? self.lastTitleFontSize : 11.5;
 
-    NSFont *titleFont = [NSFont systemFontOfSize:fontSize weight:NSFontWeightBold];
+    NSFont *titleFont = [NSFont systemFontOfSize:fontSize weight:NSFontWeightMedium];
     NSColor *titleColor = self.darkAppearance
         ? [NSColor colorWithWhite:1.0 alpha:0.94]
         : [NSColor colorWithWhite:0.06 alpha:0.90];
@@ -460,11 +460,11 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     CGFloat sc = MAX(2.0, self.backingScale);
 
     if (needAll) {
-        CGImageRef prevCG = DKCreateSymbolCGImage(@"backward.end.fill", clampedPt * 0.90, NSFontWeightBold, primaryTint, sc);
+        CGImageRef prevCG = DKCreateSymbolCGImage(@"backward.fill", clampedPt * 0.90, NSFontWeightMedium, secondaryTint, sc);
         self.prevIconLayer.contents = (__bridge_transfer id)prevCG;
         self.prevIconLayer.contentsScale = sc;
 
-        CGImageRef nextCG = DKCreateSymbolCGImage(@"forward.end.fill", clampedPt * 0.90, NSFontWeightBold, primaryTint, sc);
+        CGImageRef nextCG = DKCreateSymbolCGImage(@"forward.fill", clampedPt * 0.90, NSFontWeightMedium, secondaryTint, sc);
         self.nextIconLayer.contents = (__bridge_transfer id)nextCG;
         self.nextIconLayer.contentsScale = sc;
     }
