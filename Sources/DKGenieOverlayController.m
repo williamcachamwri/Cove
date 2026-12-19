@@ -187,5 +187,64 @@ static NSString *const kDKGenieMetalShaderSource =
     return NULL;
 }
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _activeAnims = [NSMutableArray array];
+        [self setupMetal];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self cancelAll];
+}
+
+- (void)setupMetal {
+    self.device = MTLCreateSystemDefaultDevice();
+    if (!self.device) return;
+
+    self.commandQueue = [self.device newCommandQueue];
+    NSError *err = nil;
+    id<MTLLibrary> lib = [self.device newLibraryWithSource:kDKGenieMetalShaderSource options:nil error:&err];
+    if (!lib) return;
+
+    id<MTLFunction> vfn = [lib newFunctionWithName:@"dk_genie_vertex"];
+    id<MTLFunction> ffn = [lib newFunctionWithName:@"dk_genie_fragment"];
+    if (!vfn || !ffn) return;
+
+    MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = vfn;
+    desc.fragmentFunction = ffn;
+    desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    desc.colorAttachments[0].blendingEnabled = YES;
+    desc.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+    desc.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
+    desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+    desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+    desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+
+    self.pipelineState = [self.device newRenderPipelineStateWithDescriptor:desc error:&err];
+
+    MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+    sd.minFilter = MTLSamplerMinMagFilterLinear;
+    sd.magFilter = MTLSamplerMinMagFilterLinear;
+    sd.mipFilter = MTLSamplerMipFilterLinear;
+    sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
+    sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+    sd.maxAnisotropy = 8;
+    self.samplerState = [self.device newSamplerStateWithDescriptor:sd];
+
+    // Triple-buffered shared GPU vertex ring (24576 vertices/frame for 2-pass shadow + 12-col tessellation)
+    NSUInteger bufBytes = 4096;
+    NSMutableArray<id<MTLBuffer>> *ring = [NSMutableArray arrayWithCapacity:3];
+    for (int i = 0; i < 3; ++i) {
+        id<MTLBuffer> b = [self.device newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
+        if (b) [ring addObject:b];
+    }
+    self.vertexRing = ring;
+}
+
 
 @end
