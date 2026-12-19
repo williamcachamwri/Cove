@@ -365,13 +365,13 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         c0 = tint ? [tint colorWithAlphaComponent:0.18] : [NSColor colorWithWhite:1.0 alpha:0.05];
         c1 = tint ? [tint colorWithAlphaComponent:0.06] : [NSColor colorWithWhite:1.0 alpha:0.02];
         c2 = [NSColor colorWithWhite:0.0 alpha:0.0];
-        self.cardLayer.backgroundColor = [NSColor colorWithWhite:0.06 alpha:0.26].CGColor;
+        self.cardLayer.backgroundColor = [NSColor colorWithWhite:0.05 alpha:0.34].CGColor;
         self.cardLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.17].CGColor;
         self.artworkContainer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
         self.artworkContainer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.06].CGColor;
         self.progressTrackLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
         self.progressFillLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.86].CGColor;
-        self.timeLabelLayer.foregroundColor = [NSColor colorWithWhite:1.0 alpha:0.48].CGColor;
+        self.timeLabelLayer.foregroundColor = [NSColor colorWithWhite:1.0 alpha:0.58].CGColor;
     } else {
         NSColor *tint = dom ?: sec;
         c0 = tint ? [tint colorWithAlphaComponent:0.11] : [NSColor colorWithWhite:0.0 alpha:0.02];
