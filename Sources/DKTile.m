@@ -384,3 +384,235 @@
 
 @end
 
+#pragma mark - DKTile
+
+@implementation DKTile
+
+- (instancetype)initWithKind:(DKTileKind)kind {
+    self = [super init];
+    if (self) {
+        _identifier = NSUUID.UUID.UUIDString;
+        _kind = kind;
+        _label = @"";
+        _progress = -2.0f;
+        _showAs = DKStackShowAsAutomatic;
+        _displayAs = DKStackDisplayAsStack;
+        _sortBy = DKStackSortByDateAdded;
+        _layer = [[DKTileLayer alloc] init];
+
+        float initialScale = 1.0f;
+        if (kind == DKTileKindSeparator || kind == DKTileKindRecentSeparator) {
+            initialScale = DK_SEPARATOR_SCALE; // exact 0.45f
+            _layer.isSeparator = YES;
+        } else if (kind == DKTileKindSpacer) {
+            _layer.isSpacer = YES;
+        }
+
+        DKFloatAnimInit(&_scaleAnim, initialScale, DKAnimCurveCosine);
+        DKFloatAnimInit(&_blendAnim, 1.0f, DKAnimCurveCosine);
+        DKFloatAnimInit(&_squeezeAnim, 1.0f, DKAnimCurveCosine);
+        DKFloatAnimInit(&_positionUnitAnim, 0.0f, DKAnimCurveCosine);
+        DKFloatAnimInit(&_pressScaleAnim, 1.0f, DKAnimCurveCosine);
+        DKFloatRectAnimInit(&_rectAnim, (DKFloatRect){0, 0, 0, 0}, DKAnimCurveCosine);
+    }
+    return self;
+}
+
++ (instancetype)tileFromRecord:(DKTileRecord *)record {
+    DKTile *t = [[DKTile alloc] initWithKind:record.kind];
+    t.identifier = record.identifier ?: NSUUID.UUID.UUIDString;
+    t.path = record.path;
+    t.bundleIdentifier = record.bundleIdentifier;
+    t.label = record.label ?: @"";
+    t.urlString = record.urlString;
+    t.showAs = record.showAs;
+    t.displayAs = record.displayAs;
+    t.sortBy = record.sortBy;
+    t.smallSpacer = record.smallSpacer;
+    t.pinned = record.pinned;
+    if (record.kind == DKTileKindSpacer && record.smallSpacer) {
+        DKFloatAnimSetImmediate(&t->_scaleAnim, 0.5f);
+    }
+    return t;
+}
+
+- (DKTileRecord *)toRecord {
+    DKTileRecord *r = [[DKTileRecord alloc] init];
+    r.identifier = self.identifier;
+    r.kind = self.kind;
+    r.path = self.path;
+    r.bundleIdentifier = self.bundleIdentifier;
+    r.label = self.label;
+    r.urlString = self.urlString;
+    r.showAs = self.showAs;
+    r.displayAs = self.displayAs;
+    r.sortBy = self.sortBy;
+    r.smallSpacer = self.smallSpacer;
+    r.pinned = self.pinned;
+    return r;
+}
+
+- (void)setStatusLabel:(nullable NSString *)statusLabel {
+    _statusLabel = [statusLabel copy];
+    self.layer.statusLabelLayer.text = statusLabel;
+}
+
+- (void)setProgress:(float)progress {
+    _progress = progress;
+    self.layer.progressLayer.progress = progress;
+}
+
+#pragma mark - Bounce Lifecycle (0x10002d9f4)
+
+- (void)startLaunchBounceAtMs:(double)nowMs {
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        return;
+    }
+    self.bounceMode = DKBounceModeLaunch;
+    self.bounceStartMs = nowMs;
+    self.bounceMaxDurationMs = DK_LAUNCH_BOUNCE_MAX_MS; // exact 120000ms (0x10008e15c)
+    self.bounceStopRequested = NO;
+    self.launching = YES;
+}
+
+- (void)startAttentionBounceCritical:(BOOL)critical atMs:(double)nowMs {
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        return;
+    }
+    self.bounceMode = critical ? DKBounceModeCritical : DKBounceModeInformational;
+    self.bounceStartMs = nowMs;
+    self.bounceMaxDurationMs = critical ? DK_LAUNCH_BOUNCE_MAX_MS : 1038.0;
+    self.bounceStopRequested = !critical;
+}
+
+- (void)requestStopBounceAtMs:(double)nowMs {
+    self.launching = NO;
+    if (self.bounceMode == DKBounceModeNone) {
+        return;
+    }
+    if (self.bounceMode == DKBounceModeLaunch) {
+        // Exact 0x10002db48..0x10002db7c: snap maxDuration to end of current full 700ms cycle
+        // so the icon lands smoothly at bottom instead of teleporting!
+        double fullPeriod = 2.0 * (double)DK_LAUNCH_BOUNCE_HALF_MS;
+        double elapsed = fmax(0.0, nowMs - self.bounceStartMs);
+        double completedCycles = trunc(elapsed / fullPeriod);
+        self.bounceMaxDurationMs = (completedCycles + 1.0) * fullPeriod;
+        self.bounceStopRequested = YES;
+    } else {
+        self.bounceStopRequested = YES;
+    }
+}
+
+- (void)cancelBounceImmediately {
+    self.bounceMode = DKBounceModeNone;
+    self.bounceHeight = 0.0f;
+    self.bounceStopRequested = NO;
+    self.launching = NO;
+}
+
+- (BOOL)updateBounceAtMs:(double)nowMs {
+    if (self.bounceMode == DKBounceModeNone) {
+        self.bounceHeight = 0.0f;
+        return NO;
+    }
+    double elapsed = nowMs - self.bounceStartMs;
+    if (elapsed < 0.0) elapsed = 0.0;
+
+    if (self.bounceMode == DKBounceModeLaunch) {
+        if (elapsed >= self.bounceMaxDurationMs) {
+            self.bounceMode = DKBounceModeNone;
+            self.bounceHeight = 0.0f;
+            self.bounceStopRequested = NO;
+            self.launching = NO;
+            return NO;
+        }
+        self.bounceHeight = DKBounceEvaluateLaunch(elapsed, DK_LAUNCH_BOUNCE_HALF_MS);
+        return YES;
+    }
+
+    // Attention / notification bounce (0x10002dc3c..0x10002dda8)
+    bool inRest = false;
+    float h = DKBounceEvaluateAttention(elapsed, 2000.0, &inRest);
+    if (inRest && (self.bounceStopRequested || elapsed >= self.bounceMaxDurationMs)) {
+        self.bounceMode = DKBounceModeNone;
+        self.bounceHeight = 0.0f;
+        self.bounceStopRequested = NO;
+        return NO;
+    }
+    self.bounceHeight = h;
+    return YES;
+}
+
+#pragma mark - Press Scale (0x10002e544 / 0x10002e600)
+
+- (void)beginPressScaleAtMs:(double)nowMs {
+    if (self.kind == DKTileKindSeparator || self.kind == DKTileKindRecentSeparator || self.kind == DKTileKindSpacer) {
+        return;
+    }
+    DKFloatAnimAnimateTo(&_pressScaleAnim, DK_PRESS_SCALE_TARGET, nowMs, DK_PRESS_SCALE_DURATION_MS);
+}
+
+- (void)endPressScaleAtMs:(double)nowMs {
+    DKFloatAnimAnimateTo(&_pressScaleAnim, 1.0f, nowMs, DK_PRESS_SCALE_DURATION_MS);
+}
+
+- (void)animatePositionUnitTo:(float)unit atMs:(double)nowMs durationMs:(double)durationMs {
+    DKFloatAnimAnimateTo(&_positionUnitAnim, unit, nowMs, durationMs);
+}
+
+- (void)setPositionUnitImmediate:(float)unit {
+    DKFloatAnimSetImmediate(&_positionUnitAnim, unit);
+}
+
+- (void)setScaleImmediate:(float)scale {
+    DKFloatAnimSetImmediate(&_scaleAnim, scale);
+}
+
+- (void)setSqueezeImmediate:(float)squeeze {
+    DKFloatAnimSetImmediate(&_squeezeAnim, squeeze);
+}
+
+- (void)animateSqueezeTo:(float)squeeze atMs:(double)nowMs durationMs:(double)durationMs {
+    DKFloatAnimAnimateTo(&_squeezeAnim, squeeze, nowMs, durationMs);
+}
+
+- (void)setHiddenForMinimizeAnimation:(BOOL)hiddenForMinimizeAnimation {
+    _hiddenForMinimizeAnimation = hiddenForMinimizeAnimation;
+    self.layer.imageLayer.opacity = hiddenForMinimizeAnimation ? 0.0f : 1.0f;
+}
+
+- (BOOL)tickAnimationsAtMs:(double)nowMs {
+    BOOL active = NO;
+    if (!DKFloatAnimUpdate(&_scaleAnim, nowMs)) active = YES;
+    if (!DKFloatAnimUpdate(&_blendAnim, nowMs)) active = YES;
+    if (!DKFloatAnimUpdate(&_squeezeAnim, nowMs)) active = YES;
+    if (!DKFloatAnimUpdate(&_positionUnitAnim, nowMs)) active = YES;
+    if (!DKFloatAnimUpdate(&_pressScaleAnim, nowMs)) active = YES;
+    if (!DKFloatRectAnimUpdate(&_rectAnim, nowMs)) active = YES;
+    if ([self updateBounceAtMs:nowMs]) active = YES;
+    return active;
+}
+
+- (BOOL)isDraggable {
+    return self.kind != DKTileKindSeparator &&
+           self.kind != DKTileKindRecentSeparator &&
+           self.kind != DKTileKindTrash &&
+           !self.isFinder;
+}
+
+- (BOOL)isRemovable {
+    return self.kind != DKTileKindSeparator &&
+           self.kind != DKTileKindRecentSeparator &&
+           self.kind != DKTileKindTrash &&
+           !self.isFinder;
+}
+
+- (BOOL)acceptsFileDrop {
+    return self.kind == DKTileKindApplication ||
+           self.kind == DKTileKindRecentApp ||
+           self.kind == DKTileKindFolder ||
+           self.kind == DKTileKindTrash;
+}
+
+
+@end
