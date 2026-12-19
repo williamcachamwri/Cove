@@ -627,5 +627,175 @@ static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float 
     return count;
 }
 
+- (void)renderTick {
+    if (self.activeAnims.count == 0) {
+        [self stopDisplayLoop];
+        [self.overlayWindow orderOut:nil];
+        return;
+    }
+
+    double now = CACurrentMediaTime();
+    NSMutableArray<DKGenieActiveAnim *> *toRemove = nil;
+    NSMutableArray<DKGenieActiveAnim *> *newlyPresented = nil;
+
+    id<CAMetalDrawable> drawable = [self.metalLayer nextDrawable];
+    if (!drawable) return;
+
+    MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+    rpd.colorAttachments[0].texture = drawable.texture;
+    rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+
+    id<MTLCommandBuffer> cb = [self.commandQueue commandBuffer];
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
+    [enc setRenderPipelineState:self.pipelineState];
+    [enc setFragmentSamplerState:self.samplerState atIndex:0];
+
+    id<MTLBuffer> ringBuf = (self.vertexRing.count > 0) ? self.vertexRing[self.vertexRingIndex % self.vertexRing.count] : nil;
+    self.vertexRingIndex = (self.vertexRingIndex + 1) % MAX((NSUInteger)1, self.vertexRing.count);
+    NSUInteger ringCapVerts = ringBuf ? (ringBuf.length / sizeof(DKGenieGPUVertex)) : 0;
+    DKGenieGPUVertex *ringPtr = ringBuf ? (DKGenieGPUVertex *)ringBuf.contents : NULL;
+    NSUInteger ringCursor = 0;
+
+    if (ringPtr && ringCapVerts > 0) {
+        for (DKGenieActiveAnim *anim in self.activeAnims) {
+            double raw = (now - anim.startTimeSec) / anim.durationSec;
+            BOOL done = (raw >= 1.0);
+            if (raw < 0.0) raw = 0.0;
+            if (raw > 1.0) raw = 1.0;
+
+            float progress = anim.minimizing ? (float)raw : (float)(1.0 - raw);
+            if (anim.onProgress) {
+                anim.onProgress(progress);
+            }
+
+            CGRect dstQ = anim.dstRectProvider();
+            if (dstQ.size.width < 2.0 || dstQ.size.height < 2.0) {
+                dstQ = CGRectMake(NSMidX(self.overlayQuartzRect) - 24.0,
+                                  CGRectGetMaxY(self.overlayQuartzRect) - 56.0,
+                                  48.0, 48.0);
+            }
+
+            DKMinimizeDirection dir = DKMinimizeDirectionForDockOrientation(anim.orientation, anim.srcRectQuartz, dstQ);
+            DKWarpMesh mesh;
+            BOOL ok = NO;
+            if (anim.effect == DKMinimizeEffectScale) {
+                ok = DKComputeScaleMesh(anim.srcRectQuartz, dstQ, progress, &mesh);
+            } else if (anim.effect == DKMinimizeEffectSuck) {
+                ok = DKComputeSuckMesh(anim.srcRectQuartz, dstQ, progress, &mesh);
+            } else {
+                ok = DKComputeGenieMesh(anim.srcRectQuartz, dstQ, dir, progress, &mesh);
+            }
+
+            if (ok && ringCursor < ringCapVerts) {
+                // Pass 1: Soft floating macOS elevation drop shadow (fades gently into Dock)
+                float shadowStrength = (1.0f - progress) * (1.0f - progress) * 0.44f;
+                if (shadowStrength > 0.01f) {
+                    float pad = 26.0f * (1.0f - 0.6f * progress);
+                    float shiftY = 12.0f * (1.0f - progress);
+                    NSUInteger sc = [DKGenieOverlayController emitTrianglesForMesh:&mesh
+                                                                           srcRect:anim.srcRectQuartz
+                                                                            canvas:self.overlayQuartzRect
+                                                                             alpha:shadowStrength
+                                                                          isShadow:YES
+                                                                         shadowPad:pad
+                                                                      shadowShiftY:shiftY
+                                                                         outBuffer:(ringPtr + ringCursor)
+                                                                          capacity:(ringCapVerts - ringCursor)];
+                    if (sc > 0) {
+                        [enc setFragmentTexture:anim.texture atIndex:0];
+                        [enc setVertexBuffer:ringBuf offset:(ringCursor * sizeof(DKGenieGPUVertex)) atIndex:0];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:sc];
+                        ringCursor += sc;
+                    }
+                }
+
+                // Pass 2: Crisp warped Retina window texture with seamless end-of-travel crossfade
+                float alpha = 1.0f;
+                if (anim.minimizing) {
+                    if (progress > 0.88f) {
+                        alpha = 1.0f - ((progress - 0.88f) / 0.12f) * 0.35f;
+                    }
+                } else if (anim.fadeOutAtEnd && raw < 0.14) {
+                    float f = (float)(raw / 0.14);
+                    alpha = f * f * (3.0f - 2.0f * f);
+                }
+                if (ringCursor < ringCapVerts) {
+                    NSUInteger vc = [DKGenieOverlayController emitTrianglesForMesh:&mesh
+                                                                           srcRect:anim.srcRectQuartz
+                                                                            canvas:self.overlayQuartzRect
+                                                                             alpha:alpha
+                                                                          isShadow:NO
+                                                                         shadowPad:0.0f
+                                                                      shadowShiftY:0.0f
+                                                                         outBuffer:(ringPtr + ringCursor)
+                                                                          capacity:(ringCapVerts - ringCursor)];
+                    if (vc > 0) {
+                        [enc setFragmentTexture:anim.texture atIndex:0];
+                        [enc setVertexBuffer:ringBuf offset:(ringCursor * sizeof(DKGenieGPUVertex)) atIndex:0];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vc];
+                        ringCursor += vc;
+                    }
+                }
+            }
+
+            if (!anim.firstFrameFired) {
+                anim.firstFrameFired = YES;
+                if (anim.onFirstFrame) {
+                    if (!newlyPresented) newlyPresented = [NSMutableArray array];
+                    [newlyPresented addObject:anim];
+                }
+            }
+
+            if (done) {
+                if (!anim.completionFired) {
+                    anim.completionFired = YES;
+                    anim.finishedAtSec = now;
+                    if (anim.completion) {
+                        anim.completion();
+                    }
+                }
+                // For un-minimize, hold the settled frame for 24ms (2 vsyncs) so the real window
+                // finishes ordering in underneath with zero blink before dismissing the overlay.
+                double holdSec = 0.0;
+                if ((now - anim.finishedAtSec) >= holdSec) {
+                    if (!toRemove) toRemove = [NSMutableArray array];
+                    [toRemove addObject:anim];
+                }
+            }
+        }
+    }
+
+    [enc endEncoding];
+    [cb presentDrawable:drawable];
+    if (newlyPresented.count > 0) {
+        NSArray<DKGenieActiveAnim *> *cbs = [newlyPresented copy];
+        [cb addScheduledHandler:^(id<MTLCommandBuffer> _Nonnull buf) {
+            (void)buf;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                for (DKGenieActiveAnim *a in cbs) {
+                    if (a.onFirstFrame) {
+                        void (^fn)(void) = a.onFirstFrame;
+                        a.onFirstFrame = nil;
+                        fn();
+                    }
+                }
+            });
+        }];
+    }
+    [cb commit];
+
+    if (toRemove.count > 0) {
+        for (DKGenieActiveAnim *a in toRemove) {
+            [self.activeAnims removeObject:a];
+        }
+        if (self.activeAnims.count == 0) {
+            [self stopDisplayLoop];
+            [self.overlayWindow orderOut:nil];
+        }
+    }
+}
+
 
 @end
