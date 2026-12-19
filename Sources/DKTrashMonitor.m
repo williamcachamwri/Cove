@@ -159,4 +159,31 @@
     }
 }
 
++ (NSImage *)trashIconForFull:(BOOL)full darkAppearance:(BOOL)dark {
+    // Load system Dock.app runtime assets (never bundled inside DockClone)
+    NSString *resDir = @"/System/Library/CoreServices/Dock.app/Contents/Resources";
+    NSString *base = full ? @"s-trashfull" : @"s-trashempty";
+    NSArray<NSString *> *candidates = dark
+        ? @[ [NSString stringWithFormat:@"%@-dark@2x.png", base],
+             [NSString stringWithFormat:@"%@-dark.png", base],
+             [NSString stringWithFormat:@"%@@2x.png", base],
+             [NSString stringWithFormat:@"%@.png", base] ]
+        : @[ [NSString stringWithFormat:@"%@@2x.png", base],
+             [NSString stringWithFormat:@"%@.png", base] ];
+
+    for (NSString *file in candidates) {
+        NSString *fullPath = [resDir stringByAppendingPathComponent:file];
+        if ([NSFileManager.defaultManager fileExistsAtPath:fullPath]) {
+            NSImage *img = [[NSImage alloc] initWithContentsOfFile:fullPath];
+            if (img && img.size.width > 0) {
+                return img;
+            }
+        }
+    }
+
+    NSImageName fallbackName = full ? NSImageNameTrashFull : NSImageNameTrashEmpty;
+    NSImage *fallback = [NSImage imageNamed:fallbackName];
+    return fallback ?: [[NSImage alloc] initWithSize:NSMakeSize(128, 128)];
+}
+
 @end
