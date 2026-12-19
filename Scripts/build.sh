@@ -14,6 +14,7 @@ esac
 out="build/$mode"
 app="$out/DockClone.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/obj"
+rm -f "$out/GeometryTests" "$out/ModelAndActionsTests" "$out/GlassAndTileTests"
 
 common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror -ISources "${flags[@]}")
 c_flags=(-std=c11 "${common_flags[@]}")
