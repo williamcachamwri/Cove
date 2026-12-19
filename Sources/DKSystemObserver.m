@@ -255,5 +255,293 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
     return NO;
 }
 
+- (void)pollOnceOnQueue {
+    self.pollTick++;
+    pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
+    pid_t frontPID = self.frontmostPID;
+    BOOL axTrusted = AXIsProcessTrusted();
+
+    // Snapshot running regular applications
+    NSArray<NSRunningApplication *> *runningApps = NSWorkspace.sharedWorkspace.runningApplications;
+    NSMutableDictionary<NSNumber *, NSRunningApplication *> *regularByPID = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSRunningApplication *> *regularByBundleID = [NSMutableDictionary dictionary];
+    pid_t dockPID = 0;
+
+    for (NSRunningApplication *app in runningApps) {
+        if (app.isTerminated) continue;
+        if ([app.bundleIdentifier isEqualToString:@"com.apple.dock"]) {
+            dockPID = app.processIdentifier;
+        }
+        if (app.activationPolicy == NSApplicationActivationPolicyRegular &&
+            app.processIdentifier != selfPID) {
+            regularByPID[@(app.processIdentifier)] = app;
+            if (app.bundleIdentifier.length > 0) {
+                regularByBundleID[app.bundleIdentifier] = app;
+            }
+        }
+    }
+
+    NSMutableDictionary<NSString *, NSString *> *badgesByBID = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *badgesByTitle = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSNumber *> *modalCountByPID = [NSMutableDictionary dictionary];
+    NSMutableSet<NSString *> *dockBouncingBIDs = [NSMutableSet set];
+
+    // 1. Inspect com.apple.dock AX list for live AXStatusLabel badges + active bounce mirroring
+    if (axTrusted && dockPID > 0) {
+        AXUIElementRef dockApp = AXUIElementCreateApplication(dockPID);
+        AXUIElementSetMessagingTimeout(dockApp, 0.25f);
+        CFTypeRef childrenVal = NULL;
+        if (AXUIElementCopyAttributeValue(dockApp, kAXChildrenAttribute, &childrenVal) == kAXErrorSuccess && childrenVal) {
+            if (CFGetTypeID(childrenVal) == CFArrayGetTypeID()) {
+                CFArrayRef children = (CFArrayRef)childrenVal;
+                CFIndex count = CFArrayGetCount(children);
+                for (CFIndex i = 0; i < count; ++i) {
+                    AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children, i);
+                    NSString *role = DKCopyAXStringAttribute(child, kAXRoleAttribute);
+                    if (![role isEqualToString:(__bridge NSString *)kAXListRole]) continue;
+
+                    // Get Dock list bounding box so we skip bounce-mirroring while mouse is over Apple's Dock
+                    CGPoint listPos = CGPointZero;
+                    CGSize listSz = CGSizeZero;
+                    BOOL haveListBounds = DKCopyAXPointAttribute(child, kAXPositionAttribute, &listPos) &&
+                                          DKCopyAXSizeAttribute(child, kAXSizeAttribute, &listSz);
+                    BOOL isHorizontalDock = (listSz.width >= listSz.height);
+
+                    CFTypeRef itemsVal = NULL;
+                    if (AXUIElementCopyAttributeValue(child, kAXChildrenAttribute, &itemsVal) == kAXErrorSuccess && itemsVal) {
+                        if (CFGetTypeID(itemsVal) == CFArrayGetTypeID()) {
+                            CFArrayRef items = (CFArrayRef)itemsVal;
+                            CFIndex itemCount = CFArrayGetCount(items);
+
+                            // Collect positions to compute baseline axis median (for bounce detection)
+                            NSMutableArray<NSNumber *> *crossCoords = [NSMutableArray arrayWithCapacity:(NSUInteger)itemCount];
+                            NSMutableArray<NSDictionary *> *itemMeta = [NSMutableArray arrayWithCapacity:(NSUInteger)itemCount];
+
+                            for (CFIndex j = 0; j < itemCount; ++j) {
+                                AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(items, j);
+                                NSString *subrole = DKCopyAXStringAttribute(item, kAXSubroleAttribute);
+                                if (![subrole isEqualToString:@"AXApplicationDockItem"]) continue;
+
+                                NSString *title = DKCopyAXStringAttribute(item, kAXTitleAttribute);
+                                NSURL *url = DKCopyAXURLAttribute(item, kAXURLAttribute);
+                                NSString *bid = DKBundleIDFromURL(url);
+                                NSString *status = DKCopyAXStringAttribute(item, CFSTR("AXStatusLabel"));
+                                if (status.length > 0) {
+                                    if (bid.length > 0) badgesByBID[bid] = status;
+                                    if (title.length > 0) badgesByTitle[title] = status;
+                                }
+
+                                CGPoint pt = CGPointZero;
+                                if (haveListBounds && DKCopyAXPointAttribute(item, kAXPositionAttribute, &pt)) {
+                                    CGFloat cross = isHorizontalDock ? pt.y : pt.x;
+                                    [crossCoords addObject:@(cross)];
+                                    if (bid.length > 0) {
+                                        [itemMeta addObject:@{ @"bid": bid, @"cross": @(cross) }];
+                                    }
+                                }
+                            }
+
+                            // Detect single tile jumping off the Dock baseline (real macOS requestUserAttention bounce!)
+                            if (crossCoords.count >= 5) {
+                                NSArray<NSNumber *> *sorted = [crossCoords sortedArrayUsingSelector:@selector(compare:)];
+                                double median = sorted[sorted.count / 2].doubleValue;
+                                // Ensure baseline is calm (not magnified/animating all tiles at once)
+                                NSUInteger displacedCount = 0;
+                                NSMutableArray<NSString *> *outliers = [NSMutableArray array];
+                                for (NSDictionary *m in itemMeta) {
+                                    double diff = fabs([m[@"cross"] doubleValue] - median);
+                                    if (diff >= 5.0) {
+                                        displacedCount++;
+                                        [outliers addObject:m[@"bid"]];
+                                    }
+                                }
+                                if (displacedCount > 0 && displacedCount <= 2) {
+                                    for (NSString *bid in outliers) {
+                                        NSRunningApplication *app = regularByBundleID[bid];
+                                        if (app && app.processIdentifier != frontPID) {
+                                            [dockBouncingBIDs addObject:bid];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        CFRelease(itemsVal);
+                    }
+                    break;
+                }
+            }
+            CFRelease(childrenVal);
+        }
+        CFRelease(dockApp);
+    }
+
+    // 1b. Zero-permission fallback for System Settings badge count (AttentionPrefBundleIDs)
+    //     so System Settings shows its red badge (e.g. "1") even before Accessibility is granted.
+    if (badgesByBID[@"com.apple.systempreferences"] == nil) {
+        CFPropertyListRef prefVal = CFPreferencesCopyAppValue(CFSTR("AttentionPrefBundleIDs"), CFSTR("com.apple.systempreferences"));
+        if (prefVal) {
+            if (CFGetTypeID(prefVal) == CFDictionaryGetTypeID()) {
+                NSDictionary *dict = (__bridge NSDictionary *)prefVal;
+                NSInteger total = 0;
+                for (id v in dict.allValues) {
+                    if ([v isKindOfClass:[NSNumber class]]) {
+                        total += [v integerValue];
+                    }
+                }
+                if (total > 0) {
+                    badgesByBID[@"com.apple.systempreferences"] = [NSString stringWithFormat:@"%ld", (long)total];
+                }
+            }
+            CFRelease(prefVal);
+        }
+    }
+
+    // 2. CGWindowList modal alert detector (catches NSModalPanelWindowLevel 8..20 alerts on background apps)
+    CFArrayRef winInfoList = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    if (winInfoList) {
+        NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)winInfoList;
+        for (NSDictionary *w in wins) {
+            NSNumber *pidNum = w[(id)kCGWindowOwnerPID];
+            if (!pidNum) continue;
+            pid_t pid = (pid_t)pidNum.intValue;
+            if (pid == frontPID || pid == selfPID) continue;
+            NSRunningApplication *app = regularByPID[pidNum];
+            if (!app || [app.bundleIdentifier isEqualToString:@"com.apple.finder"]) continue;
+
+            NSInteger layer = [w[(id)kCGWindowLayer] integerValue];
+            double alpha = [w[(id)kCGWindowAlpha] doubleValue];
+            NSDictionary *boundsDict = w[(id)kCGWindowBounds];
+            CGRect bounds = CGRectZero;
+            if (boundsDict) {
+                CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &bounds);
+            }
+            if (layer >= 8 && layer <= 20 && alpha > 0.5 && bounds.size.width >= 140.0 && bounds.size.height >= 80.0) {
+                NSInteger prev = [modalCountByPID[pidNum] integerValue];
+                modalCountByPID[pidNum] = @(prev + 1);
+            }
+        }
+        CFRelease(winInfoList);
+    }
+
+    // 3. AXUIElement modal/sheet detector on background apps (catches layer-0 AXModal/AXSheet alerts
+    //    such as Hopper's "Demo period has expired" alert!). Checked every 2nd tick (~900ms) for ultra-low CPU.
+    if (axTrusted && (self.pollTick % 2 == 1)) {
+        for (NSNumber *pidNum in regularByPID) {
+            pid_t pid = (pid_t)pidNum.intValue;
+            if (pid == frontPID) continue;
+            NSRunningApplication *app = regularByPID[pidNum];
+            if ([app.bundleIdentifier isEqualToString:@"com.apple.finder"]) continue;
+            if ([modalCountByPID[pidNum] integerValue] > 0) continue; // already detected by CGWindowList
+
+            AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+            AXUIElementSetMessagingTimeout(appEl, 0.12f);
+            CFTypeRef winsVal = NULL;
+            if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
+                if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
+                    CFArrayRef axWins = (CFArrayRef)winsVal;
+                    CFIndex wCount = MIN(CFArrayGetCount(axWins), (CFIndex)6);
+                    NSInteger modals = 0;
+                    for (CFIndex i = 0; i < wCount; ++i) {
+                        AXUIElementRef wEl = (AXUIElementRef)CFArrayGetValueAtIndex(axWins, i);
+                        if ([self windowElementHasModalOrSheet:wEl]) {
+                            modals++;
+                        }
+                    }
+                    if (modals > 0) {
+                        modalCountByPID[pidNum] = @(modals);
+                    }
+                }
+                CFRelease(winsVal);
+            }
+            CFRelease(appEl);
+        }
+    } else if (self.pollTick % 2 == 0) {
+        // Carry over active non-frontmost attention PIDs between AX ticks so bounce doesn't flicker off
+        for (NSNumber *pidNum in self.lastAttentionPIDs) {
+            pid_t pid = (pid_t)pidNum.intValue;
+            if (pid != frontPID && regularByPID[pidNum] != nil && modalCountByPID[pidNum] == nil) {
+                modalCountByPID[pidNum] = @1;
+            }
+        }
+    }
+
+    // Reconcile attention set with acknowledgment state
+    NSMutableSet<NSNumber *> *nextAttnPIDs = [NSMutableSet set];
+    NSMutableSet<NSString *> *nextAttnBIDs = [NSMutableSet set];
+
+    // Clear acknowledgment once an app has zero modals left so a future modal bounces again
+    for (NSNumber *ackPID in [self.acknowledgedModalCountByPID.allKeys copy]) {
+        NSInteger curCount = [modalCountByPID[ackPID] integerValue];
+        NSInteger ackVal = [self.acknowledgedModalCountByPID[ackPID] integerValue];
+        if (curCount == 0 && ackPID.intValue != frontPID) {
+            [self.acknowledgedModalCountByPID removeObjectForKey:ackPID];
+        } else if (ackVal == -1 && curCount > 0) {
+            // Snapshot modal count right after user switched to that app
+            self.acknowledgedModalCountByPID[ackPID] = @(curCount);
+        }
+    }
+
+    for (NSNumber *pidNum in modalCountByPID) {
+        pid_t pid = (pid_t)pidNum.intValue;
+        if (pid == frontPID) continue;
+        NSInteger curCount = [modalCountByPID[pidNum] integerValue];
+        NSNumber *ackNum = self.acknowledgedModalCountByPID[pidNum];
+        if (ackNum && ackNum.integerValue >= curCount) {
+            continue; // user already acknowledged this exact modal
+        }
+        [nextAttnPIDs addObject:pidNum];
+        NSRunningApplication *app = regularByPID[pidNum];
+        if (app.bundleIdentifier.length > 0) {
+            [nextAttnBIDs addObject:app.bundleIdentifier];
+        }
+    }
+
+    // Merge real macOS Dock bounce mirroring with 2.6s hold across damped bounce rest intervals
+    CFAbsoluteTime nowAbs = CFAbsoluteTimeGetCurrent();
+    for (NSString *bid in dockBouncingBIDs) {
+        self.lastDockBounceTimeByBID[bid] = @(nowAbs);
+    }
+    for (NSString *bid in [self.lastDockBounceTimeByBID.allKeys copy]) {
+        NSRunningApplication *app = regularByBundleID[bid];
+        double ts = [self.lastDockBounceTimeByBID[bid] doubleValue];
+        if (!app || app.processIdentifier == frontPID || (nowAbs - ts) > 2.6) {
+            [self.lastDockBounceTimeByBID removeObjectForKey:bid];
+            continue;
+        }
+        [nextAttnBIDs addObject:bid];
+        [nextAttnPIDs addObject:@(app.processIdentifier)];
+    }
+
+    // Dispatch badge updates only on diff
+    if (![badgesByBID isEqualToDictionary:self.lastBadgesByBundleID] ||
+        ![badgesByTitle isEqualToDictionary:self.lastBadgesByTitle]) {
+        self.lastBadgesByBundleID = [badgesByBID copy];
+        self.lastBadgesByTitle = [badgesByTitle copy];
+        NSDictionary<NSString *, NSString *> *bidCopy = self.lastBadgesByBundleID;
+        NSDictionary<NSString *, NSString *> *titleCopy = self.lastBadgesByTitle;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(systemObserver:didUpdateBadgesByBundleID:byTitle:)]) {
+                [self.delegate systemObserver:self didUpdateBadgesByBundleID:bidCopy byTitle:titleCopy];
+            }
+        });
+    }
+
+    // Dispatch attention updates only on diff
+    if (![nextAttnPIDs isEqualToSet:self.lastAttentionPIDs] ||
+        ![nextAttnBIDs isEqualToSet:self.lastAttentionBundleIDs]) {
+        self.lastAttentionPIDs = [nextAttnPIDs copy];
+        self.lastAttentionBundleIDs = [nextAttnBIDs copy];
+        NSSet<NSString *> *bidsCopy = self.lastAttentionBundleIDs;
+        NSSet<NSNumber *> *pidsCopy = self.lastAttentionPIDs;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(systemObserver:didUpdateAttentionBundleIDs:attentionPIDs:)]) {
+                [self.delegate systemObserver:self didUpdateAttentionBundleIDs:bidsCopy attentionPIDs:pidsCopy];
+            }
+        });
+    }
+}
 
 @end
