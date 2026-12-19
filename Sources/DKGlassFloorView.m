@@ -1,0 +1,300 @@
+#import "DKGlassFloorView.h"
+#import <AppKit/NSGlassEffectView.h>
+#import <math.h>
+
+#pragma mark - Safe CABackdropLayer glassBackground & CASDFKeyFillHighlightEffect Optics Tuning
+
+// Reads macOS 27's global Liquid Glass diffusion preference (mirrors Dock.app @ 0x1001e561c..0x1001e56dc:
+// defaults to 0.5 if unset; 0.0 when "Clear" Liquid Glass is active in System Settings).
+static CGFloat DKSystemGlassTintAmount(void) {
+    id val = [NSUserDefaults.standardUserDefaults objectForKey:@"NSGlassTintAmount"];
+    if ([val respondsToSelector:@selector(doubleValue)]) {
+        double d = [val doubleValue];
+        if (d < 0.0) d = 0.0;
+        if (d > 1.0) d = 1.0;
+        return (CGFloat)d;
+    }
+    return 0.0;
+}
+
+static BOOL DKTuneBackdropLayer(CALayer *layer, BOOL darkAppearance, DKGlassStyle style) {
+    if (![NSStringFromClass(layer.class) isEqualToString:@"CABackdropLayer"]) {
+        return NO;
+    }
+    NSArray *filters = layer.filters;
+    for (NSUInteger i = 0; i < filters.count; ++i) {
+        NSObject *filter = filters[i];
+        if (![filter respondsToSelector:NSSelectorFromString(@"type")] ||
+            ![filter respondsToSelector:NSSelectorFromString(@"inputKeys")] ||
+            ![[filter valueForKey:@"type"] isEqual:@"glassBackground"]) {
+            continue;
+        }
+        NSArray *keys = [filter valueForKey:@"inputKeys"];
+        CGFloat minDim = MIN(CGRectGetWidth(layer.bounds), CGRectGetHeight(layer.bounds));
+        CGFloat tintAmount = DKSystemGlassTintAmount();
+        BOOL clearGlass = (tintAmount <= 0.05);
+        NSDictionary<NSString *, id> *optics = nil;
+
+        if (style == DKGlassStyleTooltipPill) {
+            // Calibrated 1:1 against macOS 27.2.1 ECCartoucheGlassLayerController
+            // (DesignLibrary.GlassMaterialProvider.Configuration.cartouchePopover + NSGlassTintAmount):
+            // Pure zero-blur refracting Liquid Glass in Clear mode, soft luminous lift, ZERO black shadow stroke.
+            CGFloat depth = MAX(24.0, MIN(48.0, minDim > 1.0 ? minDim : 28.0));
+            CGFloat blurR = clearGlass ? 0.0 : (tintAmount * 4.5);
+            CGFloat blurOp = clearGlass ? 0.0 : MIN(1.0, tintAmount * 1.2);
+            CGColorRef fillColor = darkAppearance
+                ? [NSColor colorWithSRGBRed:0.76 green:0.84 blue:0.97 alpha:0.12].CGColor
+                : [NSColor colorWithSRGBRed:0.97 green:0.98 blue:1.00 alpha:0.34].CGColor;
+            optics = @{
+                @"inputBlurRadius": @(blurR),
+                @"inputBlurOpacity0": @(blurOp),
+                @"inputBlurOpacity1": @(blurOp),
+                @"inputBlurOpacity2": @(blurOp),
+                @"inputBlurOpacity3": @(blurOp),
+                @"inputBlurFillBlurRadius": @(clearGlass ? 0.0 : (tintAmount * 6.0)),
+                @"inputBlurFillDarkenOpacity": @(clearGlass ? 0.0 : (darkAppearance ? tintAmount * 0.45 : 0.0)),
+                @"inputBlurFillLightenOpacity": @0.0,
+                @"inputInnerRefractionAmount": @(-depth * 0.92),
+                @"inputInnerRefractionHeight": @(depth * 0.41),
+                @"inputRefractionOpacity": @0.90,
+                @"inputFaceColorMatrixWhite": @(darkAppearance ? 0.96 : 1.00),
+                @"inputFaceColorMatrixBlack": @(darkAppearance ? 0.08 : 0.24),
+                @"inputFaceColorMatrixSaturation": @1.14,
+                @"inputFaceColorMatrixMaxLuma": @(darkAppearance ? 0.96 : 1.00),
+                @"inputFaceColorMatrixFillColor": (__bridge id)fillColor,
+                @"inputShadowAmount": @0.0,
+                @"inputShadowHeight": @0.0,
+                @"inputShadowOpacity": @0.0,
+                @"inputRingShadowOpacity": @0.0,
+                @"inputKeyFillHighlightAmount": @0.42,
+                @"inputKeyFillHighlightHeight": @0.55,
+                @"inputKeyFillHighlightColorBias": @0.28,
+                @"inputKeyFillHighlightAngle": @1.5707963,
+                @"inputKeyFillHighlightEffectOffset": @0.0,
+            };
+        } else {
+            // Calibrated 1:1 against macOS 27.2.1 ModernFloorLayer
+            // (DesignLibrary.GlassMaterialProvider.Configuration.dock + NSGlassTintAmount):
+            // Pure zero-blur crystal-clear Liquid Glass refraction + subtle dark/light glass tint + ZERO black stroke.
+            CGFloat depth = MAX(42.0, MIN(84.0, minDim > 1.0 ? minDim : 58.0));
+            CGFloat blurR = clearGlass ? 0.0 : (tintAmount * 5.2);
+            CGFloat blurOp = clearGlass ? 0.0 : MIN(1.0, tintAmount * 1.2);
+            CGColorRef fillColor = darkAppearance
+                ? [NSColor colorWithSRGBRed:0.03 green:0.04 blue:0.07 alpha:0.24].CGColor
+                : [NSColor colorWithSRGBRed:0.96 green:0.98 blue:1.00 alpha:0.28].CGColor;
+            optics = @{
+                @"inputBlurRadius": @(blurR),
+                @"inputBlurOpacity0": @(blurOp),
+                @"inputBlurOpacity1": @(blurOp),
+                @"inputBlurOpacity2": @(blurOp),
+                @"inputBlurOpacity3": @(blurOp),
+                @"inputBlurFillBlurRadius": @(clearGlass ? 0.0 : (tintAmount * 5.0)),
+                @"inputBlurFillDarkenOpacity": @(clearGlass ? 0.0 : (darkAppearance ? tintAmount * 0.35 : 0.0)),
+                @"inputBlurFillLightenOpacity": @0.0,
+                @"inputInnerRefractionAmount": @(-depth * 0.72),
+                @"inputInnerRefractionHeight": @(depth * 0.30),
+                @"inputRefractionOpacity": @0.90,
+                @"inputFaceColorMatrixWhite": @(darkAppearance ? 0.85 : 0.98),
+                @"inputFaceColorMatrixBlack": @(darkAppearance ? 0.02 : 0.14),
+                @"inputFaceColorMatrixSaturation": @(darkAppearance ? 1.26 : 1.15),
+                @"inputFaceColorMatrixMaxLuma": @(darkAppearance ? 0.88 : 0.98),
+                @"inputFaceColorMatrixFillColor": (__bridge id)fillColor,
+                @"inputShadowAmount": @0.0,
+                @"inputShadowHeight": @0.0,
+                @"inputShadowOpacity": @0.0,
+                @"inputRingShadowOpacity": @0.0,
+                @"inputKeyFillHighlightAmount": @0.45,
+                @"inputKeyFillHighlightHeight": @0.60,
+                @"inputKeyFillHighlightColorBias": @0.30,
+                @"inputKeyFillHighlightAngle": @1.5707963,
+                @"inputKeyFillHighlightEffectOffset": @0.0,
+            };
+        }
+
+        NSObject *copy = [filter mutableCopy];
+        if (!copy) {
+            return NO;
+        }
+        BOOL appliedAny = NO;
+        for (NSString *key in optics) {
+            if ([keys containsObject:key]) {
+                [copy setValue:optics[key] forKey:key];
+                appliedAny = YES;
+            }
+        }
+        if (appliedAny) {
+            NSMutableArray *replaced = [filters mutableCopy];
+            replaced[i] = copy;
+            layer.filters = replaced;
+        }
+        if ([layer respondsToSelector:NSSelectorFromString(@"scale")] &&
+            [layer respondsToSelector:NSSelectorFromString(@"setScale:")] &&
+            [[layer valueForKey:@"scale"] doubleValue] < 0.999) {
+            [layer setValue:@1.0 forKey:@"scale"];
+        }
+        return appliedAny;
+    }
+    return NO;
+}
+
+// Drives native CoreAnimation CASDFKeyFillHighlightEffect via layer key-paths
+// (exact mechanism used by Dock.app @ 0x1000c1a80 "effect.diffuseAmountScale" / "effect.diffuseSpreadScale")
+// so the outer rim is a soft luminous glass sheen with zero harsh black border.
+static void DKTuneSDFHighlightLayer(CALayer *layer, BOOL darkAppearance, DKGlassStyle style) {
+    if (![NSStringFromClass(layer.class) isEqualToString:@"CASDFLayer"] ||
+        ![layer respondsToSelector:NSSelectorFromString(@"effect")]) {
+        return;
+    }
+    id eff = [layer valueForKey:@"effect"];
+    if (!eff || ![NSStringFromClass([eff class]) isEqualToString:@"CASDFKeyFillHighlightEffect"]) {
+        return;
+    }
+    BOOL isTip = (style == DKGlassStyleTooltipPill);
+    layer.opacity = isTip
+        ? (darkAppearance ? 0.52f : 0.58f)
+        : (darkAppearance ? 0.56f : 0.62f);
+
+    CGFloat keyAlpha = darkAppearance ? (isTip ? 0.56 : 0.54) : 0.72;
+    CGFloat fillAlpha = darkAppearance ? (isTip ? 0.36 : 0.34) : 0.48;
+    CGColorRef kc = [NSColor colorWithWhite:1.0 alpha:keyAlpha].CGColor;
+    CGColorRef fc = [NSColor colorWithWhite:1.0 alpha:fillAlpha].CGColor;
+
+    [layer setValue:(__bridge id)kc forKeyPath:@"effect.keyColor"];
+    [layer setValue:(__bridge id)fc forKeyPath:@"effect.fillColor"];
+    [layer setValue:@1.0 forKeyPath:@"effect.keyHeight"];
+    [layer setValue:@1.0 forKeyPath:@"effect.fillHeight"];
+    [layer setValue:@(isTip ? 0.38 : 0.42) forKeyPath:@"effect.keyAmount"];
+    [layer setValue:@(isTip ? 0.28 : 0.32) forKeyPath:@"effect.fillAmount"];
+    [layer setValue:@0.80 forKeyPath:@"effect.curvature"];
+    [layer setValue:@0.785398 forKeyPath:@"effect.keyAngle"];
+    [layer setValue:@3.926991 forKeyPath:@"effect.fillAngle"];
+    [layer setValue:@1.90 forKeyPath:@"effect.keySpread"];
+    [layer setValue:@1.90 forKeyPath:@"effect.fillSpread"];
+    [layer setValue:@4.0 forKeyPath:@"effect.diffuseHeightScale"];
+    [layer setValue:@0.18 forKeyPath:@"effect.diffuseAmountScale"];
+}
+
+static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassStyle style) {
+    if (!layer) return NO;
+    BOOL tuned = DKTuneBackdropLayer(layer, darkAppearance, style);
+    DKTuneSDFHighlightLayer(layer, darkAppearance, style);
+    for (CALayer *child in layer.sublayers) {
+        if (DKVisitGlassLayerTree(child, darkAppearance, style)) {
+            tuned = YES;
+        }
+    }
+    return tuned;
+}
+
+#pragma mark - DKGlassFloorView
+
+@interface DKGlassFloorView ()
+@property (nonatomic, strong, nullable) NSGlassEffectView *glassView;
+@property (nonatomic, strong, nullable) NSVisualEffectView *fallbackView;
+@property (nonatomic, strong) CAGradientLayer *rimGradientLayer;
+@property (nonatomic, strong) CAShapeLayer *rimMaskLayer;
+@property (nonatomic, assign, readwrite) BOOL usesNativeGlassEffectView;
+@property (nonatomic, assign, readwrite) BOOL opticsTuned;
+@property (nonatomic, assign) BOOL refreshQueued;
+@end
+
+@implementation DKGlassFloorView
+
++ (BOOL)tuneGlassOpticsInLayerTree:(nullable CALayer *)rootLayer {
+    NSAppearance *app = NSApp.effectiveAppearance;
+    BOOL dark = [[app bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
+                 isEqualToString:NSAppearanceNameDarkAqua];
+    return [self tuneGlassOpticsInLayerTree:rootLayer darkAppearance:dark style:DKGlassStyleDockFloor];
+}
+
++ (BOOL)tuneGlassOpticsInLayerTree:(nullable CALayer *)rootLayer darkAppearance:(BOOL)darkAppearance {
+    return [self tuneGlassOpticsInLayerTree:rootLayer darkAppearance:darkAppearance style:DKGlassStyleDockFloor];
+}
+
++ (BOOL)tuneGlassOpticsInLayerTree:(nullable CALayer *)rootLayer darkAppearance:(BOOL)darkAppearance style:(DKGlassStyle)style {
+    NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+    if (!rootLayer ||
+        ws.accessibilityDisplayShouldReduceTransparency ||
+        ws.accessibilityDisplayShouldIncreaseContrast ||
+        NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 27) {
+        return NO;
+    }
+    BOOL result = NO;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    @try {
+        result = DKVisitGlassLayerTree(rootLayer, darkAppearance, style);
+    } @catch (NSException *ex) {
+        (void)ex;
+    } @finally {
+        [CATransaction commit];
+    }
+    return result;
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        self.layer.masksToBounds = NO;
+        _cornerRadius = 22.0;
+        _glassStyle = DKGlassStyleDockFloor;
+
+        if (@available(macOS 26.0, *)) {
+            NSGlassEffectView *gv = [[NSGlassEffectView alloc] initWithFrame:self.bounds];
+            gv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            gv.style = NSGlassEffectViewStyleClear;
+            gv.cornerRadius = _cornerRadius;
+            if (@available(macOS 27.0, *)) {
+                gv.effectIsInteractive = NO;
+            }
+            [self addSubview:gv];
+            _glassView = gv;
+            _usesNativeGlassEffectView = YES;
+        } else {
+            NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:self.bounds];
+            vev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            vev.material = NSVisualEffectMaterialHUDWindow;
+            vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+            vev.state = NSVisualEffectStateActive;
+            vev.wantsLayer = YES;
+            vev.layer.cornerRadius = _cornerRadius;
+            vev.layer.cornerCurve = kCACornerCurveContinuous;
+            vev.layer.masksToBounds = YES;
+            [self addSubview:vev];
+            _fallbackView = vev;
+            _usesNativeGlassEffectView = NO;
+        }
+
+        // Only draw a manual rim on pre-macOS-26 NSVisualEffectView fallback (NSGlassEffectView
+        // already renders its own native Liquid Glass specular edge; a raw sublayer under it
+        // gets refracted as a double halo).
+        _rimGradientLayer = [CAGradientLayer layer];
+        _rimGradientLayer.startPoint = CGPointMake(0.5, 1.0);
+        _rimGradientLayer.endPoint = CGPointMake(0.5, 0.0);
+        _rimGradientLayer.hidden = _usesNativeGlassEffectView;
+        _rimGradientLayer.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null };
+
+        _rimMaskLayer = [CAShapeLayer layer];
+        _rimMaskLayer.fillColor = nil;
+        _rimMaskLayer.strokeColor = NSColor.whiteColor.CGColor;
+        _rimMaskLayer.actions = @{ @"path": NSNull.null, @"lineWidth": NSNull.null };
+        _rimGradientLayer.mask = _rimMaskLayer;
+
+        [self.layer addSublayer:_rimGradientLayer];
+        [self updateRimColors];
+    }
+    return self;
+}
+
+- (BOOL)isOpaque {
+    return NO;
+}
+
+- (nullable NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
+}
+
+
+@end
