@@ -1004,8 +1004,8 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
 
         // 3. Architectural hairline scrub bar aligned strictly under the right content column
         CGFloat progH = (self.hoveredRegion == DKMiniPlayerHitProgressBar || self.pressedRegion == DKMiniPlayerHitProgressBar) ? 3.0 : 2.0;
-        CGFloat progY = 2.0;
-        CGRect progFrame = CGRectMake(round(cardRadius * 0.55), progY, MAX(12.0, fullW - 2.0 * round(cardRadius * 0.55)), progH);
+        CGFloat progY = artInset;
+        CGRect progFrame = CGRectMake(contentX, progY, MAX(12.0, contentRight - contentX), progH);
         self.progressTrackFrameLocal = progFrame;
         self.progressTrackLayer.frame = progFrame;
         self.progressTrackLayer.cornerRadius = progH * 0.5;
