@@ -247,6 +247,21 @@ int main(int argc, const char *argv[]) {
 
             // 7. Verify Minimized Window Tile (DOCKWindowTile), non-dimming invariants,
             //    aspect-fitted thumbnail rect, and 2-pass Metal Genie offscreen render!
+            assert(prefs.showHidden == NO);
+            DKTile *finderTile = model.finderTile;
+            assert(finderTile != nil);
+            assert(finderTile.layer.dimmedForHiddenApp == NO);
+            [model setPID:12345 hiddenByMinimize:YES];
+            finderTile.processPID = 12345;
+            [model setPID:12345 hiddenByMinimize:YES];
+            assert(finderTile.layer.dimmedForHiddenApp == NO);
+            [model setPID:12345 hiddenByMinimize:NO];
+
+            CGRect wideNorm = [DKTile minimizedThumbnailNormalizedRectForSourceSize:CGSizeMake(1600, 900)];
+            assert(wideNorm.size.width > wideNorm.size.height);
+            assert(wideNorm.origin.x >= 0.0 && wideNorm.origin.y >= 0.0);
+            assert(CGRectGetMaxX(wideNorm) <= 1.0 && CGRectGetMaxY(wideNorm) <= 1.0);
+
             DKTile *minTile = [model addOrUpdateMinimizedWindowTileWithWindowID:99991
                                                                        ownerPID:1
                                                                bundleIdentifier:@"com.apple.finder"
