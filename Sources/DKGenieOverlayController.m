@@ -59,7 +59,7 @@ static NSString *const kDKGenieMetalShaderSource =
      "    float2 p = (in.uv - 0.5) * in.winSize;\n"
      "    if (in.isShadow > 0.5) {\n"
      "        // Soft macOS 27 elevation shadow hugging the warped rounded window\n"
-     "        float shadowRadius = min(10.0, min(halfSz.x, halfSz.y) * 0.25);\n"
+     "        float shadowRadius = min(14.0, min(halfSz.x, halfSz.y) * 0.25);\n"
      "        float sd = dk_rrect_sdf(p, halfSz, shadowRadius);\n"
      "        float blur = 26.0;\n"
      "        float mask = 1.0 - smoothstep(-5.0, blur, sd);\n"
