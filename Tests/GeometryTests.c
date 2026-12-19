@@ -42,9 +42,40 @@ static void testAnimatedProperty(void) {
     assertNear(ra.now.x1, 250.0, 1e-4, "rect end x1");
 }
 
+static void testExactInsetsAndCornerRadius(void) {
+    // Verify 0x100078598 modern Liquid Glass breakpoints
+    DKFloorInsets hi = DKComputeInsetsAndTileSize(128.0f, true);
+    assertNear(hi.tileInset, 3.0, 1e-5, "inset >127");
+    assertNear(hi.distanceBottom, 10.0, 1e-5, "bottom >127");
+    assertNear(hi.distanceSides, 9.0, 1e-5, "sides >127");
+    assertNear(hi.distanceTop, 6.0, 1e-5, "top >127");
+    assertNear(hi.effectiveTileSize, 134.0, 1e-5, "eff >127");
+
+    DKFloorInsets mid = DKComputeInsetsAndTileSize(54.0f, true);
+    assertNear(mid.tileInset, 2.0, 1e-5, "inset 54");
+    assertNear(mid.distanceBottom, 10.0, 1e-5, "bottom 54");
+    assertNear(mid.distanceSides, 8.0, 1e-5, "sides 54");
+    assertNear(mid.distanceTop, 6.0, 1e-5, "top 54");
+    assertNear(mid.effectiveTileSize, 58.0, 1e-5, "eff 54");
+
+    DKFloorInsets sm = DKComputeInsetsAndTileSize(36.0f, true);
+    assertNear(sm.tileInset, 1.0, 1e-5, "inset 36");
+    assertNear(sm.distanceBottom, 7.0, 1e-5, "bottom 36");
+    assertNear(sm.distanceSides, 3.0, 1e-5, "sides 36");
+    assertNear(sm.distanceTop, 5.0, 1e-5, "top 36");
+
+    // Verify 0x1000ea2b4 corner radius breakpoints
+    assertNear(DKModernFloorCornerRadius(130.0f), 48.0, 1e-5, "cr >127");
+    assertNear(DKModernFloorCornerRadius(70.0f), 28.0, 1e-5, "cr >63");
+    assertNear(DKModernFloorCornerRadius(54.0f), 22.0, 1e-5, "cr >47");
+    assertNear(DKModernFloorCornerRadius(36.0f), 15.0, 1e-5, "cr >31");
+    assertNear(DKModernFloorCornerRadius(24.0f), 12.0, 1e-5, "cr <=31");
+}
+
 
 int main(void) {
     testAnimatedProperty();
+    testExactInsetsAndCornerRadius();
     printf("GeometryTests: ALL PASSED\n");
     return 0;
 }
