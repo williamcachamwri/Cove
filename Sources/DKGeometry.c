@@ -385,3 +385,67 @@ void DKLayoutSolve(
     outResult->floorFrame = floorFrame;
     outResult->windowFrame = winFrame;
 }
+
+float DKBounceEvaluateLaunch(double elapsedMs, float halfPeriodMs) {
+    // Exact disassembly of -[Tile updateBouncing] @ 0x10002dbc0..0x10002dc0c
+    if (elapsedMs < 0.0 || halfPeriodMs <= 0.0f) {
+        return 0.0f;
+    }
+    double period = 2.0 * (double)halfPeriodMs;
+    double rem = fmod(elapsedMs + (double)halfPeriodMs, period);
+    float t = (float)rem;
+    float x = (t > halfPeriodMs) ? (2.0f * halfPeriodMs - t) : t;
+    float h = 1.0f - (x * x) / (halfPeriodMs * halfPeriodMs);
+    return (h < 0.0f) ? 0.0f : h;
+}
+
+float DKBounceEvaluateAttention(double elapsedMs, double cyclePeriodMs, bool *outInRest) {
+    // Exact disassembly of -[Tile updateBouncing] @ 0x10002dc3c..0x10002dda8
+    // 3 damped parabolic bounces:
+    //   1: 500ms @ amplitude 1.0
+    //   2: 326ms @ amplitude 0.5
+    //   3: 212ms @ amplitude 0.25
+    // followed by rest until cyclePeriodMs (default ~2000ms)
+    if (outInRest) *outInRest = false;
+    if (elapsedMs < 0.0) {
+        return 0.0f;
+    }
+    double period = (cyclePeriodMs >= 1038.0) ? cyclePeriodMs : 2000.0;
+    float s = (float)fmod(elapsedMs, period);
+
+    float dur = 0.0f;
+    double amp = 0.0;
+    if (s <= 500.0f) {
+        dur = 500.0f;
+        amp = 1.0;
+    } else if ((s -= 500.0f) <= 326.0f) {
+        dur = 326.0f;
+        amp = 0.5;
+    } else if ((s -= 326.0f) <= 212.0f) {
+        dur = 212.0f;
+        amp = 0.25;
+    } else {
+        if (outInRest) *outInRest = true;
+        return 0.0f;
+    }
+
+    float halfDur = 0.5f * dur;
+    float shifted = fmodf(s + halfDur, dur);
+    float x = (shifted > halfDur) ? (dur - shifted) : shifted;
+    double h = (1.0 - ((double)x * (double)x) / ((double)halfDur * (double)halfDur)) * amp;
+    return (h < 0.0) ? 0.0f : (float)h;
+}
+
+float DKBounceLiftPoints(float bounceHeight, float tileSize, bool notifyBounce, float autoHideNow, float autoHideOffset) {
+    // Exact disassembly of -[Tile updateRect] @ 0x100012138..0x1000122c0
+    if (bounceHeight <= 0.0f) {
+        return 0.0f;
+    }
+    if (!notifyBounce) {
+        float amp = 6.0f + 0.2f * (tileSize - 8.0f);
+        return bounceHeight * (amp * (1.0f - autoHideNow));
+    } else {
+        float amp = 1.0f + tileSize;
+        return bounceHeight * (autoHideOffset + amp * (1.0f - autoHideNow));
+    }
+}
