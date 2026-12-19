@@ -637,5 +637,78 @@
     return NO;
 }
 
+#pragma mark - Icon Loading (Calendar, Trash, Stack Fan Thumbnail, App/File)
+
+- (nullable NSImage *)renderStackPreviewForFolder:(NSString *)folderPath {
+    NSError *err = nil;
+    NSArray<NSURL *> *urls = [NSFileManager.defaultManager
+        contentsOfDirectoryAtURL:[NSURL fileURLWithPath:folderPath]
+      includingPropertiesForKeys:@[NSURLCreationDateKey, NSURLContentModificationDateKey, NSURLAddedToDirectoryDateKey, NSURLIsHiddenKey]
+                         options:NSDirectoryEnumerationSkipsHiddenFiles
+                           error:&err];
+    if (err || urls.count == 0) {
+        return [NSWorkspace.sharedWorkspace iconForFile:folderPath];
+    }
+
+    // Sort matching tile.sortBy
+    NSArray<NSURL *> *sorted = [urls sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+        switch (self.sortBy) {
+            case DKStackSortByName:
+                return [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
+            case DKStackSortByDateCreated: {
+                NSDate *da = nil, *db = nil;
+                [a getResourceValue:&da forKey:NSURLCreationDateKey error:nil];
+                [b getResourceValue:&db forKey:NSURLCreationDateKey error:nil];
+                return [db compare:da ?: NSDate.distantPast];
+            }
+            case DKStackSortByDateModified: {
+                NSDate *da = nil, *db = nil;
+                [a getResourceValue:&da forKey:NSURLContentModificationDateKey error:nil];
+                [b getResourceValue:&db forKey:NSURLContentModificationDateKey error:nil];
+                return [db compare:da ?: NSDate.distantPast];
+            }
+            case DKStackSortByDateAdded: {
+                NSDate *da = nil, *db = nil;
+                [a getResourceValue:&da forKey:NSURLAddedToDirectoryDateKey error:nil];
+                [b getResourceValue:&db forKey:NSURLAddedToDirectoryDateKey error:nil];
+                return [db compare:da ?: NSDate.distantPast];
+            }
+            case DKStackSortByKind:
+                return [a.pathExtension localizedCaseInsensitiveCompare:b.pathExtension];
+        }
+        return NSOrderedSame;
+    }];
+
+    NSUInteger count = MIN((NSUInteger)3, sorted.count);
+    NSMutableArray<NSImage *> *icons = [NSMutableArray arrayWithCapacity:count];
+    for (NSUInteger i = 0; i < count; ++i) {
+        NSImage *ic = [NSWorkspace.sharedWorkspace iconForFile:sorted[i].path];
+        if (ic) [icons addObject:ic];
+    }
+    if (icons.count == 0) {
+        return [NSWorkspace.sharedWorkspace iconForFile:folderPath];
+    }
+
+    return [NSImage imageWithSize:NSMakeSize(256, 256) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+        // Draw back-to-front slightly fanned stack preview (matching DOCKFolderTile stack display)
+        const CGFloat angles[3] = { 0.0, -7.5, 7.5 };
+        const CGFloat yOffs[3]  = { 0.0, 10.0, 18.0 };
+        const CGFloat scales[3] = { 0.86, 0.80, 0.75 };
+        for (NSInteger i = (NSInteger)icons.count - 1; i >= 0; --i) {
+            NSImage *ic = icons[(NSUInteger)i];
+            CGFloat sz = dst.size.width * scales[i];
+            [NSGraphicsContext saveGraphicsState];
+            NSAffineTransform *xf = [NSAffineTransform transform];
+            [xf translateXBy:dst.size.width * 0.5 yBy:dst.size.height * 0.48 + yOffs[i]];
+            [xf rotateByDegrees:angles[i]];
+            [xf translateXBy:-sz * 0.5 yBy:-sz * 0.5];
+            [xf concat];
+            [ic drawInRect:NSMakeRect(0, 0, sz, sz) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        return YES;
+    }];
+}
+
 
 @end
