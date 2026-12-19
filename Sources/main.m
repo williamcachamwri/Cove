@@ -44,14 +44,29 @@
                 return;
             }
         }
+    }
+
+    self.preferences = [[DKPreferences alloc] initWithDomain:DKPreferencesDomain];
+    [self.preferences load];
+
+    self.model = [[DKDockModel alloc] initWithPreferences:self.preferences trashMonitor:nil observeSystem:YES];
+    self.controller = [[DKDockBarController alloc] initWithModel:self.model];
+    [self.controller start];
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    (void)notification;
+    [self.controller stop];
+}
 
 @end
 
-int main(int argc, const char *argv[]) {
-    (void)argc; (void)argv;
+int main(int argc, const char * argv[]) {
+    (void)argc;
+    (void)argv;
     @autoreleasepool {
         NSApplication *app = [NSApplication sharedApplication];
-        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        app.activationPolicy = NSApplicationActivationPolicyAccessory;
         DKAppDelegate *delegate = [[DKAppDelegate alloc] init];
         app.delegate = delegate;
         [app run];
