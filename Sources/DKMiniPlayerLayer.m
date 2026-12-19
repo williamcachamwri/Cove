@@ -522,5 +522,256 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     self.symbolsBuilt = YES;
 }
 
+#pragma mark - Snapshot & Smooth Directional Track Transitions
+
+- (nullable CGImageRef)resolvedArtworkCGImageForSnapshot:(nullable DKNowPlayingSnapshot *)snapshot {
+    if (snapshot.artworkImage) {
+        return DKCreateCrispArtworkCGImage(snapshot.artworkImage, 256.0);
+    }
+    NSString *bid = snapshot.preferredBundleIdentifier;
+    if (bid.length > 0) {
+        NSURL *appURL = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:bid];
+        if (appURL) {
+            NSImage *appIcon = [NSWorkspace.sharedWorkspace iconForFile:appURL.path];
+            if (appIcon) {
+                return DKCreateCrispArtworkCGImage(appIcon, 256.0);
+            }
+        }
+    }
+    NSColor *tint = self.darkAppearance
+        ? [NSColor colorWithWhite:1.0 alpha:0.72]
+        : [NSColor colorWithWhite:0.15 alpha:0.65];
+    return DKCreateSymbolCGImage(@"music.note", 20.0, NSFontWeightMedium, tint, MAX(2.0, self.backingScale));
+}
+
+- (void)applySnapshot:(nullable DKNowPlayingSnapshot *)snapshot
+         trackChanged:(BOOL)trackChanged
+            direction:(NSInteger)direction
+             animated:(BOOL)animated {
+    DKNowPlayingSnapshot *prev = self.snapshot;
+    BOOL wasPlaying = prev.playing;
+    BOOL wasFavorite = prev.favorite;
+    NSString *prevTitle = prev.displayTitle ?: @"";
+    NSString *prevArtist = prev.artist ?: @"";
+    id prevArtContents = self.artworkLayer.contents;
+
+    self.snapshot = [snapshot copy];
+    if (!snapshot) return;
+
+    NSString *newTitle = snapshot.displayTitle;
+    NSString *newArtist = snapshot.artist ?: @"";
+    BOOL playingChanged = (prev != nil && wasPlaying != snapshot.playing);
+    BOOL favoriteChanged = (prev != nil && wasFavorite != snapshot.favorite);
+    NSInteger dir = (direction < 0) ? -1 : 1;
+
+    CGFloat iconPt = (self.lastIconPointSize > 1.0) ? self.lastIconPointSize : 12.0;
+    [self rebuildControlSymbolsForPointSize:iconPt
+                                    playing:snapshot.playing
+                                   favorite:snapshot.favorite
+                          animatedPlayMorph:(animated && playingChanged)
+                          animatedLikeMorph:(animated && favoriteChanged && !trackChanged)];
+
+    // Calm pause scrim (0px movement -> zero jitter)
+    float targetScrim = snapshot.playing ? 0.0f : (self.darkAppearance ? 0.10f : 0.04f);
+    if (animated && playingChanged) {
+        CABasicAnimation *scrimAnim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        scrimAnim.duration = 0.22;
+        scrimAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [self.pauseCalmScrimLayer addAnimation:scrimAnim forKey:@"pauseScrim"];
+    }
+    self.pauseCalmScrimLayer.opacity = targetScrim;
+
+    BOOL artUpdated = (prev == nil || trackChanged ||
+                       (snapshot.artworkData.length > 0 && ![snapshot.artworkData isEqualToData:prev.artworkData]));
+    if (artUpdated) {
+        [self updateAppearanceColorsAnimated:(animated && self.revealProgress > 0.25)];
+
+        CGImageRef newArtCG = [self resolvedArtworkCGImageForSnapshot:snapshot];
+        if (animated && trackChanged && prevArtContents && self.revealProgress > 0.25) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            self.outgoingArtworkLayer.contents = prevArtContents;
+            self.outgoingArtworkLayer.opacity = 1.0f;
+            self.outgoingArtworkLayer.transform = CATransform3DIdentity;
+            [CATransaction commit];
+
+            CAMediaTimingFunction *easeOut = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
+
+            CABasicAnimation *outSlide = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+            outSlide.fromValue = @0.0;
+            outSlide.toValue = @((double)(-dir * 10.0));
+            outSlide.duration = 0.26;
+            outSlide.timingFunction = easeOut;
+
+            CABasicAnimation *outFade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            outFade.fromValue = @1.0;
+            outFade.toValue = @0.0;
+            outFade.duration = 0.24;
+            outFade.timingFunction = easeOut;
+
+            CAAnimationGroup *outGrp = [CAAnimationGroup animation];
+            outGrp.animations = @[outSlide, outFade];
+            outGrp.duration = 0.26;
+            self.outgoingArtworkLayer.opacity = 0.0f;
+            [self.outgoingArtworkLayer addAnimation:outGrp forKey:@"trackOutArt"];
+
+            self.artworkLayer.contents = (__bridge_transfer id)newArtCG;
+
+            CASpringAnimation *inSlide = [CASpringAnimation animationWithKeyPath:@"transform.translation.x"];
+            inSlide.mass = 1.0;
+            inSlide.stiffness = 280.0;
+            inSlide.damping = 30.0;
+            inSlide.fromValue = @((double)(dir * 12.0));
+            inSlide.toValue = @0.0;
+            inSlide.duration = inSlide.settlingDuration;
+
+            CABasicAnimation *inFade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            inFade.fromValue = @0.0;
+            inFade.toValue = @1.0;
+            inFade.duration = 0.22;
+            inFade.timingFunction = easeOut;
+
+            [self.artworkLayer addAnimation:inSlide forKey:@"trackInSlide"];
+            [self.artworkLayer addAnimation:inFade forKey:@"trackInFade"];
+        } else {
+            self.artworkLayer.contents = (__bridge_transfer id)newArtCG;
+        }
+    }
+
+    BOOL textChanged = (![newTitle isEqualToString:prevTitle] || ![newArtist isEqualToString:prevArtist] || trackChanged);
+    if (textChanged) {
+        if (animated && trackChanged && prevTitle.length > 0 && self.revealProgress > 0.25) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            self.outgoingTitleLayer.string = self.titlePrimaryLayer.string;
+            self.outgoingTitleLayer.frame = CGRectOffset(self.titlePrimaryLayer.frame, -self.marqueeOffset, 0);
+            self.outgoingTitleLayer.opacity = 1.0f;
+            [CATransaction commit];
+
+            CAMediaTimingFunction *easeOut = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
+
+            CABasicAnimation *tOutSlide = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+            tOutSlide.fromValue = @0.0;
+            tOutSlide.toValue = @((double)(-dir * 14.0));
+            tOutSlide.duration = 0.22;
+            tOutSlide.timingFunction = easeOut;
+
+            CABasicAnimation *tOutFade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            tOutFade.fromValue = @1.0;
+            tOutFade.toValue = @0.0;
+            tOutFade.duration = 0.20;
+            tOutFade.timingFunction = easeOut;
+
+            CAAnimationGroup *tOutGrp = [CAAnimationGroup animation];
+            tOutGrp.animations = @[tOutSlide, tOutFade];
+            tOutGrp.duration = 0.22;
+            self.outgoingTitleLayer.opacity = 0.0f;
+            [self.outgoingTitleLayer addAnimation:tOutGrp forKey:@"trackOutTitle"];
+
+            CASpringAnimation *tInSlide = [CASpringAnimation animationWithKeyPath:@"transform.translation.x"];
+            tInSlide.mass = 0.95;
+            tInSlide.stiffness = 280.0;
+            tInSlide.damping = 30.0;
+            tInSlide.fromValue = @((double)(dir * 16.0));
+            tInSlide.toValue = @0.0;
+            tInSlide.duration = tInSlide.settlingDuration;
+
+            CABasicAnimation *tInFade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            tInFade.fromValue = @0.0;
+            tInFade.toValue = @1.0;
+            tInFade.duration = 0.22;
+            tInFade.timingFunction = easeOut;
+
+            [self.titleTrackLayer addAnimation:tInSlide forKey:@"trackInTitleSlide"];
+            [self.titleTrackLayer addAnimation:tInFade forKey:@"trackInTitleFade"];
+        }
+
+        self.marqueeOffset = 0.0;
+        self.marqueePauseRemaining = 1.6;
+        [self recomputeTitleMetrics];
+    }
+
+    self.lastFormattedSecond = -1;
+    [self updateLivePlaybackProgressAndTimestamp];
+}
+
+#pragma mark - Restrained Hover & Press Button Feedback
+
+- (void)setHoveredRegion:(DKMiniPlayerHitRegion)hoveredRegion {
+    if (_hoveredRegion == hoveredRegion) return;
+    _hoveredRegion = hoveredRegion;
+    [self updateButtonVisualStates];
+}
+
+- (void)setPressedRegion:(DKMiniPlayerHitRegion)pressedRegion {
+    if (_pressedRegion == pressedRegion) return;
+    _pressedRegion = pressedRegion;
+    [self updateButtonVisualStates];
+}
+
+- (void)updateButtonVisualStates {
+    CALayer *bgs[4] = { self.prevBgLayer, self.playBgLayer, self.nextBgLayer, self.likeBgLayer };
+    CALayer *ics[4] = { self.prevIconLayer, self.playIconLayer, self.nextIconLayer, self.likeIconLayer };
+    DKMiniPlayerHitRegion regs[4] = { DKMiniPlayerHitPrevious, DKMiniPlayerHitPlayPause, DKMiniPlayerHitNext, DKMiniPlayerHitLike };
+
+    CGFloat hoverAlpha = self.darkAppearance ? 0.12 : 0.08;
+    CGFloat pressAlpha = self.darkAppearance ? 0.20 : 0.14;
+    CGFloat baseWhite  = self.darkAppearance ? 1.0  : 0.0;
+
+    for (int i = 0; i < 4; ++i) {
+        BOOL isHover = (self.hoveredRegion == regs[i]);
+        BOOL isPress = (self.pressedRegion == regs[i]);
+        CGFloat bgAlpha = isPress ? pressAlpha : (isHover ? hoverAlpha : 0.0);
+        bgs[i].backgroundColor = [NSColor colorWithWhite:baseWhite alpha:bgAlpha].CGColor;
+        CGFloat sc = isPress ? 0.90 : (isHover ? 1.04 : 1.0);
+        ics[i].transform = CATransform3DMakeScale(sc, sc, 1.0);
+    }
+
+    if (!CGRectIsEmpty(self.progressTrackFrameLocal)) {
+        BOOL progHover = (self.hoveredRegion == DKMiniPlayerHitProgressBar || self.pressedRegion == DKMiniPlayerHitProgressBar);
+        CGRect r = self.progressTrackFrameLocal;
+        CGFloat h = progHover ? 3.0 : 2.0;
+        r.size.height = h;
+        self.progressTrackLayer.frame = r;
+        self.progressTrackLayer.cornerRadius = h * 0.5;
+        CGRect pf = self.progressFillLayer.frame;
+        pf.size.height = h;
+        self.progressFillLayer.frame = pf;
+        self.progressFillLayer.cornerRadius = h * 0.5;
+    }
+}
+
+#pragma mark - Reveal Progress (Staggered Depth + Width)
+
+- (void)setRevealProgress:(CGFloat)revealProgress {
+    _revealProgress = DKClampCG(revealProgress, 0.0, 1.0);
+    [self applyRevealVisuals];
+}
+
+- (void)applyRevealVisuals {
+    CGFloat p = self.revealProgress;
+    if (p <= 0.002) {
+        self.opacity = 0.0f;
+        self.hidden = YES;
+        return;
+    }
+    self.hidden = NO;
+    CGFloat cardAlpha = self.closingTransition
+        ? DKSmoothstep(0.05, 0.50, p)
+        : DKSmoothstep(0.02, 0.36, p);
+    CGFloat contentAlpha = self.closingTransition
+        ? DKSmoothstep(0.30, 0.80, p)
+        : DKSmoothstep(0.14, 0.58, p);
+
+    CGFloat contentScale = 0.90 + 0.10 * p;
+    CGFloat liftY = (1.0 - p) * -2.0;
+
+    self.opacity = (float)cardAlpha;
+    self.contentRootLayer.opacity = (float)contentAlpha;
+    CATransform3D t = CATransform3DMakeTranslation(0.0, liftY, 0.0);
+    t = CATransform3DScale(t, contentScale, contentScale, 1.0);
+    self.contentRootLayer.transform = t;
+}
+
 
 @end
