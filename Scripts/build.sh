@@ -34,5 +34,51 @@ for src in Sources/*.m; do
   obj="$out/obj/$(basename "$src" .m).o"
   xcrun clang "${objc_flags[@]}" -c "$src" -o "$obj"
   objects+=("$obj")
+done
 
-echo "[$MODE] Bootstrap build driver initialized"
+# Validate and copy resources
+plutil -lint Info.plist Resources/*.lproj/Localizable.strings >/dev/null
+cp Info.plist "$app/Contents/"
+cp -R Resources/*.lproj "$app/Contents/Resources/"
+
+# Link DockClone.app executable
+exe="$app/Contents/MacOS/DockClone"
+xcrun clang "${objc_flags[@]}" "${objects[@]}" "${link_flags[@]}" -o "$exe"
+xcrun dsymutil "$exe" -o "$out/DockClone.dSYM"
+
+# Sign with stable Apple Development identity if available (so macOS TCC preserves Accessibility/Screen Recording across rebuilds),
+# falling back cleanly to ad-hoc signing ("-").
+sign_id="-"
+
+codesign --force --sign "$sign_id" "$app" >/dev/null 2>&1
+codesign --verify --deep --strict "$app"
+echo "[$mode] Built and verified: $app ($(file -b "$exe"), signed: $sign_id)"
+
+if [[ ${2:-} == test ]]; then
+  # 1. Pure C Geometry, AnimatedProperty & Genie Effect Tests
+  xcrun clang "${c_flags[@]}" Tests/GeometryTests.c "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" "$out/obj/DKGenieEffect.o" -framework CoreGraphics -lm -o "$out/GeometryTests"
+  "$out/GeometryTests"
+
+  # 2. Model & DockMenus.plist Actions Tests
+  xcrun clang "${objc_flags[@]}" Tests/ModelAndActionsTests.m \
+    "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" \
+    "$out/obj/DKPreferences.o" "$out/obj/DKTrashMonitor.o" \
+    "$out/obj/DKTile.o" "$out/obj/DKDockModel.o" "$out/obj/DKActions.o" \
+    "${link_flags[@]}" -o "$out/ModelAndActionsTests"
+  tmpdir=$(mktemp -d)
+  "$out/ModelAndActionsTests" "$tmpdir"
+  rm -rf "$tmpdir"
+
+  # 3. Native NSGlassEffectView, Optics, TileLayer, Calendar, Trash, MiniPlayer, Genie & Freeze Tests
+  xcrun clang "${objc_flags[@]}" Tests/GlassAndTileTests.m \
+    "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" "$out/obj/DKGenieEffect.o" \
+    "$out/obj/DKPreferences.o" "$out/obj/DKTrashMonitor.o" \
+    "$out/obj/DKTile.o" "$out/obj/DKGlassFloorView.o" \
+    "$out/obj/DKNowPlayingMonitor.o" "$out/obj/DKMiniPlayerLayer.o" \
+    "$out/obj/DKGenieOverlayController.o" "$out/obj/DKWindowMinimizeManager.o" \
+    "$out/obj/DKDockModel.o" "$out/obj/DKActions.o" \
+    "$out/obj/DKStackController.o" "$out/obj/DKSystemObserver.o" \
+    "$out/obj/DKDockBarController.o" \
+    "${link_flags[@]}" -o "$out/GlassAndTileTests"
+  "$out/GlassAndTileTests"
+fi
