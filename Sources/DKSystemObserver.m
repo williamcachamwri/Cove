@@ -211,5 +211,49 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
     });
 }
 
+#pragma mark - Poll Worker (Runs Strictly on pollQueue)
+
+- (BOOL)windowElementHasModalOrSheet:(AXUIElementRef)winEl {
+    if (DKCopyAXBoolAttribute(winEl, CFSTR("AXModal"))) {
+        return YES;
+    }
+    NSString *subrole = DKCopyAXStringAttribute(winEl, kAXSubroleAttribute);
+    if ([subrole isEqualToString:(__bridge NSString *)kAXSystemDialogSubrole] ||
+        [subrole isEqualToString:@"AXSheet"]) {
+        return YES;
+    }
+    if ([subrole isEqualToString:(__bridge NSString *)kAXDialogSubrole]) {
+        // Distinguish real alert/prompt dialogs from tiny helper popovers
+        CGSize sz = CGSizeZero;
+        if (DKCopyAXSizeAttribute(winEl, kAXSizeAttribute, &sz) && sz.width >= 180.0 && sz.height >= 90.0) {
+            // Confirm it carries an alert/dialog default or cancel button
+            CFTypeRef defBtn = NULL;
+            if (AXUIElementCopyAttributeValue(winEl, kAXDefaultButtonAttribute, &defBtn) == kAXErrorSuccess && defBtn) {
+                CFRelease(defBtn);
+                return YES;
+            }
+        }
+    }
+
+    // Check immediate children for an attached AXSheet (e.g. NSAlert beginSheetModalForWindow)
+    CFTypeRef kidsVal = NULL;
+    if (AXUIElementCopyAttributeValue(winEl, kAXChildrenAttribute, &kidsVal) == kAXErrorSuccess && kidsVal) {
+        if (CFGetTypeID(kidsVal) == CFArrayGetTypeID()) {
+            CFArrayRef kids = (CFArrayRef)kidsVal;
+            CFIndex n = MIN(CFArrayGetCount(kids), (CFIndex)12);
+            for (CFIndex i = 0; i < n; ++i) {
+                AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(kids, i);
+                NSString *role = DKCopyAXStringAttribute(child, kAXRoleAttribute);
+                if ([role isEqualToString:(__bridge NSString *)kAXSheetRole]) {
+                    CFRelease(kidsVal);
+                    return YES;
+                }
+            }
+        }
+        CFRelease(kidsVal);
+    }
+    return NO;
+}
+
 
 @end
