@@ -296,5 +296,125 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     return nil;
 }
 
+- (void)setCornerRadius:(CGFloat)cornerRadius {
+    if (fabs(_cornerRadius - cornerRadius) < 0.01) return;
+    _cornerRadius = cornerRadius;
+    if (self.glassView) {
+        self.glassView.cornerRadius = cornerRadius;
+    } else if (self.fallbackView.layer) {
+        self.fallbackView.layer.cornerRadius = cornerRadius;
+    }
+    [self updateRimGeometry];
+    [self scheduleOpticsRefresh];
+}
+
+- (void)setDarkAppearance:(BOOL)darkAppearance {
+    if (_darkAppearance == darkAppearance) return;
+    _darkAppearance = darkAppearance;
+    [self updateRimColors];
+    [self scheduleOpticsRefresh];
+}
+
+- (void)updateRimColors {
+    if (self.usesNativeGlassEffectView) {
+        self.rimGradientLayer.hidden = YES;
+        return;
+    }
+    self.rimGradientLayer.hidden = NO;
+    BOOL highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    if (highContrast) {
+        CGColorRef c = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.55].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.45].CGColor;
+        self.rimGradientLayer.colors = @[(__bridge id)c, (__bridge id)c];
+        self.rimGradientLayer.locations = @[@0.0, @1.0];
+        return;
+    }
+
+    CGFloat topAlpha = self.darkAppearance ? 0.24 : 0.30;
+    CGFloat midAlpha = self.darkAppearance ? 0.06 : 0.05;
+    CGFloat botAlpha = self.darkAppearance ? 0.12 : 0.14;
+    self.rimGradientLayer.colors = @[
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:topAlpha].CGColor,
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:midAlpha].CGColor,
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:midAlpha * 0.7].CGColor,
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:botAlpha].CGColor,
+    ];
+    self.rimGradientLayer.locations = @[@0.0, @0.22, @0.80, @1.0];
+}
+
+- (void)updateRimGeometry {
+    CGRect b = self.bounds;
+    if (b.size.width <= 2 || b.size.height <= 2) return;
+    CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
+    CGFloat lw = 1.5 / scale;
+    self.rimGradientLayer.frame = b;
+    self.rimGradientLayer.contentsScale = scale;
+    self.rimMaskLayer.lineWidth = lw;
+    CGFloat clampedR = MIN(self.cornerRadius, MIN(b.size.width, b.size.height) * 0.5);
+    CGRect inset = CGRectInset(b, lw * 0.5, lw * 0.5);
+    CGPathRef p = CGPathCreateWithRoundedRect(inset, clampedR, clampedR, NULL);
+    self.rimMaskLayer.path = p;
+    CGPathRelease(p);
+}
+
+- (void)layout {
+    [super layout];
+    if (self.glassView) {
+        self.glassView.frame = self.bounds;
+    } else if (self.fallbackView) {
+        self.fallbackView.frame = self.bounds;
+    }
+    [self updateRimGeometry];
+    [self scheduleOpticsRefresh];
+}
+
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    [self updateRimGeometry];
+    [self scheduleOpticsRefresh];
+    if (self.window) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            [weakSelf refreshOptics];
+        });
+    }
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
+                 isEqualToString:NSAppearanceNameDarkAqua];
+    self.darkAppearance = dark;
+    [self scheduleOpticsRefresh];
+}
+
+- (void)scheduleOpticsRefresh {
+    if (!self.window || self.refreshQueued) return;
+    self.refreshQueued = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.refreshQueued = NO;
+        [strongSelf refreshOptics];
+    });
+}
+
+- (void)setGlassStyle:(DKGlassStyle)glassStyle {
+    if (_glassStyle == glassStyle) return;
+    _glassStyle = glassStyle;
+    [self scheduleOpticsRefresh];
+}
+
+- (void)refreshOptics {
+    if (!self.window || !self.glassView.layer) {
+        self.opticsTuned = NO;
+        return;
+    }
+    BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
+                 isEqualToString:NSAppearanceNameDarkAqua];
+    self.opticsTuned = [DKGlassFloorView tuneGlassOpticsInLayerTree:self.glassView.layer darkAppearance:dark style:self.glassStyle];
+}
 
 @end
