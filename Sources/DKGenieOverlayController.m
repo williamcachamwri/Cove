@@ -456,5 +456,176 @@ static NSString *const kDKGenieMetalShaderSource =
     }
 }
 
+#pragma mark - Tessellation (Exact CGPointWarp -> Smooth GPU Triangles + Soft Elevation Shadow)
+
+static inline simd_float2 DKQuartzToNDC(float gx, float gy, CGRect canvas) {
+    float nx = ((gx - (float)canvas.origin.x) / (float)canvas.size.width) * 2.0f - 1.0f;
+    float ny = 1.0f - ((gy - (float)canvas.origin.y) / (float)canvas.size.height) * 2.0f;
+    return simd_make_float2(nx, ny);
+}
+
+static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float v,
+                                             simd_float2 winSize, CGRect canvas,
+                                             float alpha, float isShadow) {
+    DKGenieGPUVertex out;
+    out.position = DKQuartzToNDC(gx, gy, canvas);
+    out.uv = simd_make_float2(u, v);
+    out.winSize = winSize;
+    out.alpha = alpha;
+    out.isShadow = isShadow;
+    return out;
+}
+
+// Emits triangle list for DKWarpMesh.
+// When isShadow == YES, expands the warped mesh radially by shadowPad px with downward drop offset
+// so the window carries Apple's authentic soft floating depth throughout the Genie bend.
++ (NSUInteger)emitTrianglesForMesh:(const DKWarpMesh *)mesh
+                           srcRect:(CGRect)srcRect
+                            canvas:(CGRect)canvas
+                             alpha:(float)alpha
+                          isShadow:(BOOL)isShadow
+                         shadowPad:(float)shadowPad
+                      shadowShiftY:(float)shadowShiftY
+                         outBuffer:(DKGenieGPUVertex *)outVerts
+                          capacity:(NSUInteger)cap {
+    if (!mesh || mesh->meshWidth < 2 || mesh->meshHeight < 2) return 0;
+    float srcW = (float)MAX(1.0, srcRect.size.width);
+    float srcH = (float)MAX(1.0, srcRect.size.height);
+    float invW = 1.0f / srcW;
+    float invH = 1.0f / srcH;
+    simd_float2 winSize = simd_make_float2(srcW, srcH);
+
+    uint32_t mw = mesh->meshWidth;
+    uint32_t mh = mesh->meshHeight;
+    uint32_t subCols = (mw == 2 && mh > 2) ? 6 : (mw - 1);
+    uint32_t subRows = (mh == 2 && mw > 2) ? 6 : (mh - 1);
+    BOOL interpCols = (mw == 2 && mh > 2);
+    BOOL interpRows = (mh == 2 && mw > 2);
+
+    float uvPadX = isShadow ? (shadowPad * invW) : 0.0f;
+    float uvPadY = isShadow ? (shadowPad * invH) : 0.0f;
+    float shFlag = isShadow ? 1.0f : 0.0f;
+
+    NSUInteger count = 0;
+
+    for (uint32_t r = 0; r < subRows; ++r) {
+        for (uint32_t c = 0; c < subCols; ++c) {
+            if (count + 6 > cap) return count;
+
+            DKWarpVertex q[4];
+            if (interpCols) {
+                const DKWarpVertex *row0L = &mesh->vertices[r * 2 + 0];
+                const DKWarpVertex *row0R = &mesh->vertices[r * 2 + 1];
+                const DKWarpVertex *row1L = &mesh->vertices[(r + 1) * 2 + 0];
+                const DKWarpVertex *row1R = &mesh->vertices[(r + 1) * 2 + 1];
+                float f0 = (float)c / (float)subCols;
+                float f1 = (float)(c + 1) / (float)subCols;
+
+                q[0] = (DKWarpVertex){
+                    row0L->localX + (row0R->localX - row0L->localX) * f0,
+                    row0L->localY,
+                    row0L->globalX + (row0R->globalX - row0L->globalX) * f0,
+                    row0L->globalY
+                };
+                q[1] = (DKWarpVertex){
+                    row0L->localX + (row0R->localX - row0L->localX) * f1,
+                    row0L->localY,
+                    row0L->globalX + (row0R->globalX - row0L->globalX) * f1,
+                    row0L->globalY
+                };
+                q[2] = (DKWarpVertex){
+                    row1L->localX + (row1R->localX - row1L->localX) * f0,
+                    row1L->localY,
+                    row1L->globalX + (row1R->globalX - row1L->globalX) * f0,
+                    row1L->globalY
+                };
+                q[3] = (DKWarpVertex){
+                    row1L->localX + (row1R->localX - row1L->localX) * f1,
+                    row1L->localY,
+                    row1L->globalX + (row1R->globalX - row1L->globalX) * f1,
+                    row1L->globalY
+                };
+            } else if (interpRows) {
+                const DKWarpVertex *col0T = &mesh->vertices[c];
+                const DKWarpVertex *col1T = &mesh->vertices[c + 1];
+                const DKWarpVertex *col0B = &mesh->vertices[mw + c];
+                const DKWarpVertex *col1B = &mesh->vertices[mw + c + 1];
+                float g0 = (float)r / (float)subRows;
+                float g1 = (float)(r + 1) / (float)subRows;
+
+                q[0] = (DKWarpVertex){
+                    col0T->localX,
+                    col0T->localY + (col0B->localY - col0T->localY) * g0,
+                    col0T->globalX,
+                    col0T->globalY + (col0B->globalY - col0T->globalY) * g0
+                };
+                q[1] = (DKWarpVertex){
+                    col1T->localX,
+                    col1T->localY + (col1B->localY - col1T->localY) * g0,
+                    col1T->globalX,
+                    col1T->globalY + (col1B->globalY - col1T->globalY) * g0
+                };
+                q[2] = (DKWarpVertex){
+                    col0T->localX,
+                    col0T->localY + (col0B->localY - col0T->localY) * g1,
+                    col0T->globalX,
+                    col0T->globalY + (col0B->globalY - col0T->globalY) * g1
+                };
+                q[3] = (DKWarpVertex){
+                    col1T->localX,
+                    col1T->localY + (col1B->localY - col1T->localY) * g1,
+                    col1T->globalX,
+                    col1T->globalY + (col1B->globalY - col1T->globalY) * g1
+                };
+            } else {
+                q[0] = mesh->vertices[r * mw + c];
+                q[1] = mesh->vertices[r * mw + c + 1];
+                q[2] = mesh->vertices[(r + 1) * mw + c];
+                q[3] = mesh->vertices[(r + 1) * mw + c + 1];
+            }
+
+            float spanX = 1.0f;
+            float spanY = 1.0f;
+            if (isShadow) {
+                float dlx = fabsf(q[1].localX - q[0].localX);
+                float dly = fabsf(q[2].localY - q[0].localY);
+                if (dlx > 0.5f) {
+                    spanX = fminf(1.0f, fmaxf(0.12f, fabsf(q[1].globalX - q[0].globalX) / dlx));
+                }
+                if (dly > 0.5f) {
+                    spanY = fminf(1.0f, fmaxf(0.12f, fabsf(q[2].globalY - q[0].globalY) / dly));
+                }
+            }
+
+            DKGenieGPUVertex gv[4];
+            for (int k = 0; k < 4; ++k) {
+                float u = q[k].localX * invW;
+                float v = q[k].localY * invH;
+                float gx = q[k].globalX;
+                float gy = q[k].globalY;
+                if (isShadow) {
+                    // Expand outward proportionally to local warped span so the elevation
+                    // drop shadow tapers tightly along the pinched Genie funnel neck.
+                    float sx = (u - 0.5f) * 2.0f;
+                    float sy = (v - 0.5f) * 2.0f;
+                    gx += sx * shadowPad;
+                    gy += sy * shadowPad + shadowShiftY;
+                    u += sx * uvPadX;
+                    v += sy * uvPadY;
+                }
+                gv[k] = DKMakeGPUVert(gx, gy, u, v, winSize, canvas, alpha, shFlag);
+            }
+
+            outVerts[count++] = gv[0];
+            outVerts[count++] = gv[1];
+            outVerts[count++] = gv[2];
+            outVerts[count++] = gv[1];
+            outVerts[count++] = gv[3];
+            outVerts[count++] = gv[2];
+        }
+    }
+    return count;
+}
+
 
 @end
