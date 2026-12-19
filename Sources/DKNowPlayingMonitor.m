@@ -674,5 +674,158 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     });
 }
 
+#pragma mark - Playback Commands
+
+- (void)sendCommand:(DKMediaCommand)command {
+    // Remember directional intent so incoming track switch animates smoothly left vs right
+    NSInteger dir = 0;
+    if (command == DKMediaCommandNextTrack) dir = 1;
+    else if (command == DKMediaCommandPreviousTrack) dir = -1;
+
+    if (dir != 0) {
+        dispatch_async(self.workerQueue, ^{
+            self.pendingTrackDirection = dir;
+            self.pendingDirectionTime = CACurrentMediaTime();
+        });
+    }
+
+    // Optimistically flip play/pause state AND synchronize workerQueue lock window to eliminate pause jitter
+    if ((command == DKMediaCommandTogglePlayPause || command == DKMediaCommandPlay || command == DKMediaCommandPause) &&
+        self.currentSnapshot) {
+        DKNowPlayingSnapshot *opt = [self.currentSnapshot copy];
+        double liveElapsed = [opt interpolatedElapsedTime];
+        BOOL nextPlay = (command == DKMediaCommandTogglePlayPause) ? !opt.playing : (command == DKMediaCommandPlay);
+        opt.playing = nextPlay;
+        opt.elapsedTime = liveElapsed;
+        opt.playbackRate = nextPlay ? 1.0 : 0.0;
+        opt.refreshedAt = CFAbsoluteTimeGetCurrent();
+        self.currentSnapshot = opt;
+
+        DKNowPlayingSnapshot *workerCopy = [opt copy];
+        dispatch_async(self.workerQueue, ^{
+            self.optimisticPlayingValue = nextPlay;
+            self.optimisticPlayLockUntil = CACurrentMediaTime() + 0.55;
+            if (self.internalSnapshot) {
+                self.internalSnapshot.playing = nextPlay;
+                self.internalSnapshot.elapsedTime = workerCopy.elapsedTime;
+                self.internalSnapshot.playbackRate = workerCopy.playbackRate;
+                self.internalSnapshot.refreshedAt = workerCopy.refreshedAt;
+            }
+        });
+
+        if ([self.delegate respondsToSelector:@selector(nowPlayingMonitor:didUpdateSnapshot:trackChanged:direction:)]) {
+            [self.delegate nowPlayingMonitor:self didUpdateSnapshot:opt trackChanged:NO direction:1];
+        }
+    }
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.commandQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+
+        // 1. Direct MediaRemote.framework call (sub-millisecond)
+        if (s.directSendCommandFn && s.directSendCommandFn((int32_t)command, NULL)) {
+            return;
+        }
+
+        // 2. MediaRemoteAdapter perl bridge (`send <cmd>`)
+        NSArray<NSString *> *args = [s adapterArgumentsForSubcommand:@[
+            @"send", [NSString stringWithFormat:@"%ld", (long)command]
+        ]];
+        if (args) {
+            NSTask *t = [[NSTask alloc] init];
+            t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/perl"];
+            t.arguments = args;
+            t.standardOutput = [NSPipe pipe];
+            t.standardError = [NSPipe pipe];
+            if ([t launchAndReturnError:nil]) {
+                [t waitUntilExit];
+                if (t.terminationStatus == 0) {
+                    return;
+                }
+            }
+        }
+
+        // 3. Fallback: synthetic HID media key if event posting is already permitted
+        [s postMediaKeyFallbackIfPermitted:command];
+    });
+}
+
+- (void)seekToSeconds:(double)seconds {
+    if (!isfinite(seconds) || seconds < 0.0) return;
+    DKNowPlayingSnapshot *cur = self.currentSnapshot;
+    if (cur && cur.duration > 0.0 && seconds > cur.duration) {
+        seconds = cur.duration;
+    }
+    if (cur) {
+        DKNowPlayingSnapshot *opt = [cur copy];
+        opt.elapsedTime = seconds;
+        opt.refreshedAt = CFAbsoluteTimeGetCurrent();
+        self.currentSnapshot = opt;
+        if ([self.delegate respondsToSelector:@selector(nowPlayingMonitor:didUpdateSnapshot:trackChanged:direction:)]) {
+            [self.delegate nowPlayingMonitor:self didUpdateSnapshot:opt trackChanged:NO direction:1];
+        }
+    }
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.commandQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (s.directSetElapsedTimeFn) {
+            s.directSetElapsedTimeFn(seconds);
+            return;
+        }
+        int64_t micros = (int64_t)llround(seconds * 1000000.0);
+        NSArray<NSString *> *args = [s adapterArgumentsForSubcommand:@[
+            @"seek", [NSString stringWithFormat:@"%lld", (long long)micros]
+        ]];
+        if (args) {
+            NSTask *t = [[NSTask alloc] init];
+            t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/perl"];
+            t.arguments = args;
+            t.standardOutput = [NSPipe pipe];
+            t.standardError = [NSPipe pipe];
+            if ([t launchAndReturnError:nil]) {
+                [t waitUntilExit];
+            }
+        }
+    });
+}
+
+- (void)postMediaKeyFallbackIfPermitted:(DKMediaCommand)command {
+    if (!CGPreflightPostEventAccess()) return;
+    int32_t keyCode = -1;
+    if (command == DKMediaCommandTogglePlayPause || command == DKMediaCommandPlay || command == DKMediaCommandPause) {
+        keyCode = 16; // NX_KEYTYPE_PLAY
+    } else if (command == DKMediaCommandNextTrack) {
+        keyCode = 17; // NX_KEYTYPE_NEXT
+    } else if (command == DKMediaCommandPreviousTrack) {
+        keyCode = 18; // NX_KEYTYPE_PREVIOUS
+    }
+    if (keyCode < 0) return;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (int step = 0; step < 2; ++step) {
+            BOOL down = (step == 0);
+            NSEventModifierFlags flags = down ? 0xA00 : 0xB00;
+            int32_t keyState = down ? 0xA : 0xB;
+            NSInteger data1 = (NSInteger)((keyCode << 16) | (keyState << 8));
+            NSEvent *ev = [NSEvent otherEventWithType:NSEventTypeSystemDefined
+                                             location:NSZeroPoint
+                                        modifierFlags:flags
+                                            timestamp:NSProcessInfo.processInfo.systemUptime
+                                         windowNumber:0
+                                              context:nil
+                                              subtype:8
+                                                data1:data1
+                                                data2:-1];
+            CGEventRef cg = ev.CGEvent;
+            if (cg) {
+                CGEventPost(kCGHIDEventTap, cg);
+            }
+        }
+    });
+}
+
 
 @end
