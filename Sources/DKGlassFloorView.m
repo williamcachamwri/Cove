@@ -520,7 +520,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     }
 
     // Exact ECCartoucheGlassLayerController capsule geometry: 28pt single-line pill (radius 14pt)
-    CGFloat padX = 8.0;
+    CGFloat padX = 14.0;
     CGFloat padY = hasSub ? 6.0 : 5.0;
     CGFloat w = ceil(textW + 2.0 * padX);
     CGFloat h = MAX(28.0, ceil(textH + subH + 2.0 * padY));
