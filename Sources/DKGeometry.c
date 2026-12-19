@@ -66,3 +66,42 @@ float DKModernFloorCornerRadius(float tileSize) {
         return 22.0f;
     } else if (tileSize > 31.0f) {
         return 15.0f;
+    }
+    return 12.0f;
+}
+
+double DKFisheyeDurationMs(float targetTileSize, float tileSize, float currentFish, bool dragging) {
+    // Exact disassembly of 0x10005bf08..0x10005bf9c
+    if (dragging) {
+        return (double)DK_MOVE_SPEED_MS;
+    }
+    double delta = fabs((double)targetTileSize - (double)(tileSize + currentFish));
+    return floor(log(1.0 + 0.5 * delta) * (double)DK_FISH_SPEED_MS + 1.0);
+}
+
+double DKAutoHideDurationMs(float currentOffset, float targetOffset, float autoHideSpeed) {
+    // Exact disassembly of -[DockBar startAutoShow] (0x10005c0f8) & -[DockBar startAutoHide] (0x10005c364)
+    double delta = fabs((double)currentOffset - (double)targetOffset);
+    double speed = (autoHideSpeed > 0.0f) ? (double)autoHideSpeed : 60.0;
+    return floor(log(1.0 + 0.5 * delta) + 1.0) * speed;
+}
+
+float DKAutoHideOffset(const DKFloorInsets *insets, float tileSize, float autoHideNow) {
+    // Exact disassembly of 0x100077ef4..0x100077f64
+    double total = (double)insets->distanceTop + (double)tileSize + (double)insets->distanceBottom + 10.0;
+    return (float)(total * (double)autoHideNow);
+}
+
+float DKComputeRealScale(float tileSize, float largeSize, float fishSize, float fishNow, bool magnificationOn) {
+    // Exact disassembly of 0x100011a08..0x100011ad0
+    if (!magnificationOn || largeSize <= tileSize || fishSize <= 0.0f || fishNow <= 0.0f) {
+        return 0.0f;
+    }
+    double halfDelta = 0.5 * (double)(largeSize - tileSize);
+    double arg = (0.5 * (double)tileSize * M_PI) / (2.0 * (double)fishSize);
+    double denom = sin(arg);
+    if (fabs(denom) < 1e-9) {
+        return 0.0f;
+    }
+    return (float)((halfDelta / denom) * (double)fishNow);
+}
