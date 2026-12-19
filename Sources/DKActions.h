@@ -1,0 +1,48 @@
+#import <AppKit/AppKit.h>
+#import "DKTypes.h"
+#import "DKTile.h"
+#import "DKDockModel.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+@class DKActions;
+
+@protocol DKActionsDelegate <NSObject>
+@optional
+- (void)actions:(DKActions *)actions didRequestBounceForTile:(DKTile *)tile;
+- (void)actions:(DKActions *)actions didRequestStopBounceForTile:(DKTile *)tile;
+- (void)actions:(DKActions *)actions didRequestShowFolderStack:(DKTile *)tile;
+- (void)actions:(DKActions *)actions didRequestMinimizeWindowForTile:(DKTile *)tile;
+- (BOOL)actions:(DKActions *)actions didRequestRestoreMinimizedWindowForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
+- (BOOL)actions:(DKActions *)actions didRequestRestoreHiddenAppForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
+- (void)actionsDidChangeDockPreferences:(DKActions *)actions;
+- (void)actionsDidRequestQuitApp:(DKActions *)actions;
+@end
+
+// Mirrors DockMenus.plist (ev_89cc609d...) command IDs 1000..10000 and all tile click/drop/menu actions.
+@interface DKActions : NSObject
+
+@property (nonatomic, strong, readonly) DKDockModel *model;
+@property (nonatomic, weak, nullable) id<DKActionsDelegate> delegate;
+
+- (instancetype)initWithModel:(DKDockModel *)model;
+
+// Builds exact context menu matching DockMenus.plist templates & command tags (with Option-key dynamic alternates)
+- (NSMenu *)contextMenuForTile:(DKTile *)tile;
+- (NSMenu *)dockSettingsMenu;
+
+// Primary click action (Cmd+Click reveals in Finder, regular click activates/launches/opens folder stack/opens trash)
+- (void)performPrimaryActionForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
+
+// File drop action onto a tile (app: open files with app; folder: move/open; trash: confirm & trash)
+- (BOOL)handleFileDrop:(NSArray<NSURL *> *)fileURLs ontoTile:(DKTile *)tile confirmTrash:(BOOL)confirmTrash;
+
+// Execute any DKMenuCommand tag directly (also used by unit tests)
+- (BOOL)executeCommand:(DKMenuCommand)command forTile:(nullable DKTile *)tile;
+
+// Folder enumeration sorted by DKStackSortBy (shared by Stack Fan/Grid/List & tests)
++ (NSArray<NSURL *> *)sortedContentsOfFolderAtPath:(NSString *)path sortBy:(DKStackSortBy)sortBy;
+
+@end
+
+NS_ASSUME_NONNULL_END
