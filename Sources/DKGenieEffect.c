@@ -353,3 +353,39 @@ bool DKComputeGenieMesh(CGRect srcRectQuartz,
     return true;
 }
 
+// Exact Dock.app Scale effect (0x100036b40): 2x2 cosine-eased linear interpolation
+bool DKComputeScaleMesh(CGRect srcRectQuartz,
+                        CGRect dstRectQuartz,
+                        float progress,
+                        DKWarpMesh *outMesh) {
+    if (!outMesh) return false;
+    memset(outMesh, 0, sizeof(*outMesh));
+
+    if (srcRectQuartz.size.width < 1.0 || srcRectQuartz.size.height < 1.0) {
+        return false;
+    }
+
+    double t = dk_clamp_d((double)progress, 0.0, 1.0);
+    double u = 0.5 - 0.5 * cos(M_PI * t);
+
+    float x0 = (float)(srcRectQuartz.origin.x + (dstRectQuartz.origin.x - srcRectQuartz.origin.x) * u);
+    float y0 = (float)(srcRectQuartz.origin.y + (dstRectQuartz.origin.y - srcRectQuartz.origin.y) * u);
+    float x1 = (float)((srcRectQuartz.origin.x + srcRectQuartz.size.width) +
+                       ((dstRectQuartz.origin.x + dstRectQuartz.size.width) -
+                        (srcRectQuartz.origin.x + srcRectQuartz.size.width)) * u);
+    float y1 = (float)((srcRectQuartz.origin.y + srcRectQuartz.size.height) +
+                       ((dstRectQuartz.origin.y + dstRectQuartz.size.height) -
+                        (srcRectQuartz.origin.y + srcRectQuartz.size.height)) * u);
+
+    float w = (float)srcRectQuartz.size.width;
+    float h = (float)srcRectQuartz.size.height;
+
+    outMesh->meshWidth = 2;
+    outMesh->meshHeight = 2;
+    outMesh->vertices[0] = (DKWarpVertex){ 0.0f, 0.0f, x0, y0 };
+    outMesh->vertices[1] = (DKWarpVertex){ w,    0.0f, x1, y0 };
+    outMesh->vertices[2] = (DKWarpVertex){ 0.0f, h,    x0, y1 };
+    outMesh->vertices[3] = (DKWarpVertex){ w,    h,    x1, y1 };
+    return true;
+}
+
