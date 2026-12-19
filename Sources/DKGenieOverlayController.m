@@ -497,8 +497,8 @@ static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float 
 
     uint32_t mw = mesh->meshWidth;
     uint32_t mh = mesh->meshHeight;
-    uint32_t subCols = (mw == 2 && mh > 2) ? 6 : (mw - 1);
-    uint32_t subRows = (mh == 2 && mw > 2) ? 6 : (mh - 1);
+    uint32_t subCols = (mw == 2 && mh > 2) ? 12 : (mw - 1);
+    uint32_t subRows = (mh == 2 && mw > 2) ? 12 : (mh - 1);
     BOOL interpCols = (mw == 2 && mh > 2);
     BOOL interpRows = (mh == 2 && mw > 2);
 
