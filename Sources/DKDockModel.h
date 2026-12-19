@@ -1,0 +1,81 @@
+#import <AppKit/AppKit.h>
+#import "DKTypes.h"
+#import "DKPreferences.h"
+#import "DKTile.h"
+#import "DKTrashMonitor.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+@class DKDockModel;
+
+@protocol DKDockModelDelegate <NSObject>
+@optional
+- (void)dockModelDidChangeTiles:(DKDockModel *)model animate:(BOOL)animate;
+- (void)dockModel:(DKDockModel *)model tileDidStartLaunching:(DKTile *)tile;
+- (void)dockModel:(DKDockModel *)model tileDidFinishLaunching:(DKTile *)tile;
+- (void)dockModelDidUpdateIcons:(DKDockModel *)model;
+@end
+
+// Mirrors DockBar's tile list management, ApplicationStateMonitor, DOCKRecentsController,
+// separator/recentSeparator invariants, Finder (index 0) and Trash (last index).
+@interface DKDockModel : NSObject
+
+@property (nonatomic, strong, readonly) DKPreferences *preferences;
+@property (nonatomic, strong, readonly) DKTrashMonitor *trashMonitor;
+@property (nonatomic, weak, nullable) id<DKDockModelDelegate> delegate;
+@property (nonatomic, assign) BOOL darkAppearance;
+
+// Unified ordered tiles array ready for DKLayoutSolve:
+// [Finder, pinnedApps..., (recentSeparator, recentApps...)?, mainSeparator, persistentOthers..., minimizedWindows..., Trash]
+@property (nonatomic, copy, readonly) NSArray<DKTile *> *allTiles;
+@property (nonatomic, strong, readonly) DKTile *finderTile;
+@property (nonatomic, strong, readonly) DKTile *mainSeparatorTile;
+@property (nonatomic, strong, readonly, nullable) DKTile *recentSeparatorTile;
+@property (nonatomic, strong, readonly) DKTile *trashTile;
+@property (nonatomic, assign, readonly) BOOL observeSystem;
+
+- (instancetype)initWithPreferences:(DKPreferences *)preferences
+                       trashMonitor:(nullable DKTrashMonitor *)trashMonitor
+                     observeSystem:(BOOL)observeSystem;
+
+- (void)start;
+- (void)stop;
+- (void)rebuildFromPreferences;
+- (void)syncRunningApplications;
+- (void)refreshAllIcons;
+
+// Mutations (automatically persist to preferences & notify delegate)
+- (BOOL)pinTile:(DKTile *)tile;
+- (BOOL)removeTile:(DKTile *)tile;
+- (BOOL)moveTile:(DKTile *)tile toOverallIndex:(NSUInteger)targetIndex;
+- (nullable DKTile *)addFileURL:(NSURL *)url atOverallIndex:(NSUInteger)targetIndex;
+- (DKTile *)addSpacerSmall:(BOOL)small inOthersSection:(BOOL)inOthers;
+
+// Minimized window tiles (DOCKWindowTile) between others/mainSeparator and Trash
+- (DKTile *)addOrUpdateMinimizedWindowTileWithWindowID:(uint32_t)windowID
+                                              ownerPID:(pid_t)ownerPID
+                                      bundleIdentifier:(NSString *)bundleID
+                                                 title:(NSString *)title
+                                             thumbnail:(nullable NSImage *)thumbnail
+                                               appIcon:(nullable NSImage *)appIcon
+                                  hiddenWhileAnimating:(BOOL)hidden
+                                              animated:(BOOL)animated;
+- (void)setMinimizedWindowTileHidden:(BOOL)hidden forWindowID:(uint32_t)windowID;
+- (BOOL)removeMinimizedWindowTileWithWindowID:(uint32_t)windowID animated:(BOOL)animated;
+- (nullable DKTile *)minimizedWindowTileForWindowID:(uint32_t)windowID;
+
+// Lookup helpers
+- (nullable DKTile *)tileWithIdentifier:(NSString *)identifier;
+- (nullable DKTile *)tileForBundleIdentifier:(NSString *)bundleID;
+- (nullable DKTile *)tileForPID:(pid_t)pid;
+- (NSUInteger)indexOfTile:(DKTile *)tile;
+- (BOOL)tileIsInAppsSection:(DKTile *)tile;
+- (BOOL)tileIsInOthersSection:(DKTile *)tile;
+
+// Section bounds in allTiles
+- (NSRange)appsSectionRange;
+- (NSRange)othersSectionRange;
+
+@end
+
+NS_ASSUME_NONNULL_END
