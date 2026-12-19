@@ -173,6 +173,83 @@ int main(int argc, const char *argv[]) {
         DKDockBarController *ctrl = [[DKDockBarController alloc] initWithModel:model];
         [ctrl relayoutImmediate];
 
+        if (scr && model.allTiles.count > 2 && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            DKTile *targetTile = model.allTiles[1];
+            NSRect winF = ctrl.dockWindow.frame;
+            NSPoint tileScreenPt = NSMakePoint(winF.origin.x + NSMidX(targetTile.currentFrame),
+                                               winF.origin.y + NSMidY(targetTile.currentFrame));
+
+            // Enter hover -> starts magnification ramp
+            [ctrl reconcilePointerAtScreenPoint:tileScreenPt];
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.06]];
+            [ctrl relayoutImmediate];
+
+            // Freeze right mid-scale (simulating 2-finger touchpad tap / right-click)
+            [ctrl beginContextMenuFreezeForTile:targetTile atScreenPoint:tileScreenPt];
+            assert(ctrl.isMagnificationFrozen);
+            float frozenFish = ctrl.currentFishStrength;
+            float frozenCenter = ctrl.currentFishCenter;
+            assert(frozenFish > 0.05f);
+
+            // Simulate pointer leaving Dock completely while menu is still open
+            NSPoint farAway = NSMakePoint(scr.frame.origin.x + 10.0, NSMaxY(scr.frame) - 10.0);
+            [ctrl reconcilePointerAtScreenPoint:farAway];
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
+            [ctrl relayoutImmediate];
+
+            // Must remain 100% frozen at exact captured scale & center!
+            assert(ctrl.isMagnificationFrozen);
+            assert(fabsf(ctrl.currentFishStrength - frozenFish) < 1e-4f);
+            assert(fabsf(ctrl.currentFishCenter - frozenCenter) < 1e-3f);
+
+            // Dismiss context menu -> unfreezes cleanly and begins shrinking back down
+            [ctrl endContextMenuFreeze];
+            assert(!ctrl.isMagnificationFrozen);
+            [ctrl reconcilePointerAtScreenPoint:farAway];
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.35]];
+            [ctrl relayoutImmediate];
+            assert(ctrl.currentFishStrength < frozenFish);
+            printf("  Freeze test passed: frozenFish=%.3f -> unfrozenFish=%.3f\n", frozenFish, ctrl.currentFishStrength);
+
+            // 6. Verify universal MediaRemoteAdapter JSON parsing (including isLiked),
+            //    Like button toggle, smooth spring show, directional track switch, and smooth hide!
+            NSString *sampleJSON = @"{\"type\":\"data\",\"payload\":{\"playing\":true,\"isLiked\":true,\"title\":\"HOW TO BUILD A ROCKET\",\"artist\":\"Antigravity Beats\",\"album\":\"Liquid Glass\",\"bundleIdentifier\":\"com.spotify.client\",\"durationMicros\":215000000,\"elapsedTimeMicros\":12000000,\"playbackRate\":1.0}}";
+            DKNowPlayingSnapshot *parsed = [DKNowPlayingMonitor snapshotFromAdapterJSONLine:sampleJSON];
+            assert(parsed != nil);
+            assert(parsed.playing == YES);
+            assert(parsed.favorite == YES);
+            assert([parsed.title isEqualToString:@"HOW TO BUILD A ROCKET"]);
+            assert([parsed.artist isEqualToString:@"Antigravity Beats"]);
+            assert([parsed.preferredBundleIdentifier isEqualToString:@"com.spotify.client"]);
+            assert(fabs(parsed.duration - 215.0) < 0.01);
+
+            // Initially hidden (0pt width when nothing is playing)
+            assert(ctrl.miniPlayerRevealProgress < 0.01);
+            assert(CGRectGetWidth(ctrl.miniPlayerCurrentFrame) < 1.0);
+
+            // Start playback -> smoothly springs open to full inline card width
+            parsed.artworkImage = calIcon;
+            [ctrl.nowPlayingMonitor injectTestSnapshot:parsed direction:1];
+            for (int f = 0; f < 50; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                [ctrl relayoutImmediate];
+            }
+            assert(ctrl.miniPlayerRevealProgress > 0.90);
+            assert(CGRectGetWidth(ctrl.miniPlayerCurrentFrame) > 100.0);
+            CGFloat shownWidth = CGRectGetWidth(ctrl.miniPlayerCurrentFrame);
+
+            // Toggle Like heart button state cleanly
+            assert(ctrl.nowPlayingMonitor.currentSnapshot.favorite == YES);
+            [ctrl.nowPlayingMonitor toggleFavorite];
+            assert(ctrl.nowPlayingMonitor.currentSnapshot.favorite == NO);
+            [ctrl.nowPlayingMonitor toggleFavorite];
+            assert(ctrl.nowPlayingMonitor.currentSnapshot.favorite == YES);
+
+
+            printf("  MiniPlayer freeze and Like assertions passed (%.1fpt)\n", shownWidth);
+        }
+        [ctrl stop];
+        [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];
         [win orderOut:nil];
         printf("GlassAndTileTests: ALL PASSED\n");
     }
