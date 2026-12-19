@@ -827,5 +827,124 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     });
 }
 
+- (void)refreshFavoriteStateFromAppForSnapshotOnWorker:(DKNowPlayingSnapshot *)snap {
+    NSString *bid = snap.preferredBundleIdentifier;
+    if (![bid isEqualToString:@"com.apple.Music"]) return;
+    NSArray<NSRunningApplication *> *allApps = NSWorkspace.sharedWorkspace.runningApplications;
+    (void)allApps;
+    if ([NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.Music"].count == 0) return;
+
+    NSString *trackKey = [snap.trackIdentityKey copy];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.commandQueue, ^{
+        NSString *src = @"tell application \"Music\"\n"
+                         "  try\n"
+                         "    return favorited of current track\n"
+                         "  on error\n"
+                         "    try\n"
+                         "      return loved of current track\n"
+                         "    on error\n"
+                         "      return false\n"
+                         "    end try\n"
+                         "  end try\n"
+                         "end tell";
+        NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
+        NSDictionary *err = nil;
+        NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
+        if (!res || err) return;
+        BOOL isFav = res.booleanValue;
+
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        dispatch_async(s.workerQueue, ^{
+            if (!s.internalSnapshot || ![s.internalSnapshot.trackIdentityKey isEqualToString:trackKey]) return;
+            if (CACurrentMediaTime() < s.optimisticFavLockUntil) return;
+            if (s.internalSnapshot.favorite == isFav) return;
+            s.internalSnapshot.favorite = isFav;
+            DKNowPlayingSnapshot *pub = [s.internalSnapshot copy];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                s.currentSnapshot = pub;
+                if ([s.delegate respondsToSelector:@selector(nowPlayingMonitor:didUpdateSnapshot:trackChanged:direction:)]) {
+                    [s.delegate nowPlayingMonitor:s didUpdateSnapshot:pub trackChanged:NO direction:1];
+                }
+            });
+        });
+    });
+}
+
+- (void)toggleFavorite {
+    DKNowPlayingSnapshot *cur = self.currentSnapshot;
+    if (!cur) return;
+
+    BOOL nextFav = !cur.favorite;
+    DKNowPlayingSnapshot *opt = [cur copy];
+    opt.favorite = nextFav;
+    self.currentSnapshot = opt;
+
+    NSString *bid = opt.preferredBundleIdentifier;
+    dispatch_async(self.workerQueue, ^{
+        self.optimisticFavoriteValue = nextFav;
+        self.optimisticFavLockUntil = CACurrentMediaTime() + 1.2;
+        if (self.internalSnapshot) {
+            self.internalSnapshot.favorite = nextFav;
+        }
+    });
+
+    if ([self.delegate respondsToSelector:@selector(nowPlayingMonitor:didUpdateSnapshot:trackChanged:direction:)]) {
+        [self.delegate nowPlayingMonitor:self didUpdateSnapshot:opt trackChanged:NO direction:1];
+    }
+
+    // Dispatch to native player backend (Apple Music AppleScript / MediaRemote / YouTube Music local API)
+    dispatch_async(self.commandQueue, ^{
+        if ([bid isEqualToString:@"com.apple.Music"] &&
+            [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.Music"].count > 0) {
+            NSString *boolStr = nextFav ? @"true" : @"false";
+            NSString *src = [NSString stringWithFormat:
+                @"tell application \"Music\"\n"
+                 "  try\n"
+                 "    set favorited of current track to %@\n"
+                 "  on error\n"
+                 "    try\n"
+                 "      set loved of current track to %@\n"
+                 "    end try\n"
+                 "  end try\n"
+                 "end tell", boolStr, boolStr];
+            NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
+            NSDictionary *err = nil;
+            [script executeAndReturnError:&err];
+            return;
+        }
+        // Fallback: MediaRemote like/unlike command IDs (21 = kMRLikeTrack, 22 = kMRBanTrack) if supported
+        if (self.directSendCommandFn && nextFav) {
+            self.directSendCommandFn(21, NULL);
+        }
+    });
+}
+
+- (void)activateSourceApplication {
+    DKNowPlayingSnapshot *snap = self.currentSnapshot;
+    if (!snap) return;
+
+    if (snap.processIdentifier > 0) {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:snap.processIdentifier];
+        if (app && !app.isTerminated) {
+            [app activateWithOptions:0];
+            return;
+        }
+    }
+    NSString *bid = snap.preferredBundleIdentifier;
+    if (bid.length > 0) {
+        NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
+        if (apps.firstObject) {
+            [apps.firstObject activateWithOptions:0];
+            return;
+        }
+        NSURL *appURL = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:bid];
+        if (appURL) {
+            NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+            [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL configuration:cfg completionHandler:nil];
+        }
+    }
+}
 
 @end
