@@ -162,3 +162,216 @@
 
 @end
 
+#pragma mark - DKTileLayer
+
+@implementation DKTileLayer
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        self.masksToBounds = NO;
+        self.actions = @{
+            @"bounds": NSNull.null,
+            @"position": NSNull.null,
+            @"frame": NSNull.null,
+            @"opacity": NSNull.null,
+            @"sublayerTransform": NSNull.null,
+        };
+
+        _contentLayer = [CALayer layer];
+        _contentLayer.masksToBounds = NO;
+        _contentLayer.actions = @{
+            @"bounds": NSNull.null,
+            @"position": NSNull.null,
+            @"frame": NSNull.null,
+            @"opacity": NSNull.null,
+            @"sublayerTransform": NSNull.null,
+        };
+        [self addSublayer:_contentLayer];
+
+        _imageLayer = [CALayer layer];
+        _imageLayer.contentsGravity = kCAGravityResizeAspect;
+        _imageLayer.minificationFilter = kCAFilterTrilinear;
+        _imageLayer.magnificationFilter = kCAFilterLinear;
+        _imageLayer.contentsScale = 2.0;
+        _imageLayer.actions = @{
+            @"bounds": NSNull.null,
+            @"position": NSNull.null,
+            @"frame": NSNull.null,
+            @"contents": NSNull.null,
+            @"opacity": NSNull.null,
+        };
+        [_contentLayer addSublayer:_imageLayer];
+
+        _indicatorLayer = [[DKIndicatorLayer alloc] init];
+        _indicatorLayer.hidden = YES;
+        [self addSublayer:_indicatorLayer];
+
+        _progressLayer = [[DKProgressLayer alloc] init];
+        _progressLayer.hidden = YES;
+        [_contentLayer addSublayer:_progressLayer];
+
+        _statusLabelLayer = [[DKStatusLabelLayer alloc] init];
+        [_contentLayer addSublayer:_statusLabelLayer];
+
+        _separatorLineLayer = [CALayer layer];
+        _separatorLineLayer.hidden = YES;
+        _separatorLineLayer.actions = @{
+            @"bounds": NSNull.null,
+            @"position": NSNull.null,
+            @"frame": NSNull.null,
+            @"backgroundColor": NSNull.null,
+        };
+        [self addSublayer:_separatorLineLayer];
+    }
+    return self;
+}
+
+- (void)setIconImage:(nullable NSImage *)image {
+    if (!image) {
+        self.imageLayer.contents = nil;
+        return;
+    }
+    CGImageRef cg = [image CGImageForProposedRect:NULL context:nil hints:nil];
+    if (cg) {
+        self.imageLayer.contents = (__bridge id)cg;
+    } else {
+        self.imageLayer.contents = image;
+    }
+}
+
+- (void)setPressScale:(CGFloat)scale liftFraction:(CGFloat)liftFraction orientation:(DKOrientation)orientation {
+    // Exact 0x10007faf0: CATransform3DConcat(Scale(s, s, 1), Translation(tx, ty, 0))
+    if (fabs(scale - 1.0) < 1e-4 && fabs(liftFraction) < 1e-4) {
+        self.contentLayer.sublayerTransform = CATransform3DIdentity;
+        return;
+    }
+    CGRect b = self.bounds;
+    CGFloat tx = 0.0, ty = 0.0;
+    if (orientation == DKOrientationBottom) {
+        ty = liftFraction * b.size.height;
+    } else if (orientation == DKOrientationLeft) {
+        tx = liftFraction * b.size.width;
+    } else {
+        tx = -liftFraction * b.size.width;
+    }
+    CATransform3D sc = CATransform3DMakeScale(scale, scale, 1.0);
+    CATransform3D tr = CATransform3DMakeTranslation(tx, ty, 0.0);
+    self.contentLayer.sublayerTransform = CATransform3DConcat(sc, tr);
+}
+
+- (void)setPressedDimmed:(BOOL)pressed animated:(BOOL)animated {
+    _pressed = pressed;
+    float targetOpacity = pressed ? 0.72f : (self.dimmedForHiddenApp ? 0.52f : 1.0f);
+    if (animated && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        anim.fromValue = @(self.imageLayer.presentationLayer ? self.imageLayer.presentationLayer.opacity : self.imageLayer.opacity);
+        anim.toValue = @(targetOpacity);
+        anim.duration = pressed ? 0.04 : 0.085;
+        self.imageLayer.opacity = targetOpacity;
+        [self.imageLayer addAnimation:anim forKey:@"dkPressDim"];
+    } else {
+        [self.imageLayer removeAnimationForKey:@"dkPressDim"];
+        self.imageLayer.opacity = targetOpacity;
+    }
+}
+
+- (void)setDimmedForHiddenApp:(BOOL)dimmedForHiddenApp {
+    if (_dimmedForHiddenApp == dimmedForHiddenApp) return;
+    _dimmedForHiddenApp = dimmedForHiddenApp;
+    if (!self.pressed) {
+        self.imageLayer.opacity = dimmedForHiddenApp ? 0.52f : 1.0f;
+    }
+}
+
+- (void)layoutForTileRect:(CGRect)rect
+                tileInset:(CGFloat)inset
+             baseTileSize:(float)baseTileSize
+              orientation:(DKOrientation)orientation
+           darkAppearance:(BOOL)dark
+                    scale:(CGFloat)scale {
+    self.orientation = orientation;
+    self.contentsScale = scale;
+    self.frame = rect;
+
+    if (self.isSeparator) {
+        self.contentLayer.hidden = YES;
+        self.indicatorLayer.hidden = YES;
+        self.separatorLineLayer.hidden = NO;
+        self.separatorLineLayer.contentsScale = scale;
+        self.separatorLineLayer.backgroundColor = dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.24].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.20].CGColor;
+
+        CGFloat thickness = 1.0;
+        if (orientation == DKOrientationBottom) {
+            CGFloat lineH = MAX(14.0, rect.size.height * 0.74);
+            CGFloat x = round((rect.size.width - thickness) * 0.5);
+            CGFloat y = round((rect.size.height - lineH) * 0.5);
+            self.separatorLineLayer.frame = CGRectMake(x, y, thickness, lineH);
+        } else {
+            CGFloat lineW = MAX(14.0, rect.size.width * 0.74);
+            CGFloat x = round((rect.size.width - lineW) * 0.5);
+            CGFloat y = round((rect.size.height - thickness) * 0.5);
+            self.separatorLineLayer.frame = CGRectMake(x, y, lineW, thickness);
+        }
+        self.separatorLineLayer.cornerRadius = 0.5;
+        return;
+    }
+
+    self.separatorLineLayer.hidden = YES;
+    if (self.isSpacer) {
+        self.contentLayer.hidden = YES;
+        self.indicatorLayer.hidden = YES;
+        return;
+    }
+
+    self.contentLayer.hidden = NO;
+    CGRect localBounds = CGRectMake(0, 0, rect.size.width, rect.size.height);
+    self.contentLayer.frame = localBounds;
+
+    CGFloat iconInset = MIN(inset, MIN(rect.size.width, rect.size.height) * 0.15);
+    CGRect iconRect = CGRectInset(localBounds, iconInset, iconInset);
+    self.imageLayer.contentsScale = scale;
+    self.imageLayer.frame = iconRect;
+
+    // Running process indicator dot centered neatly inside the floor's bottom/side margin
+    // (distanceBottom is 7pt for <=47pt tiles, 10pt for >47pt tiles; keep dot well clear of the glass border)
+    self.indicatorLayer.hidden = !self.showsIndicator;
+    if (self.showsIndicator) {
+        [self.indicatorLayer updateIndicatorForTileSize:baseTileSize darkAppearance:dark activeFrontmost:self.activeFrontmost];
+        self.indicatorLayer.contentsScale = scale;
+        CGFloat dotOffset = (baseTileSize > 127.0f) ? 6.0 : ((baseTileSize > 47.0f) ? 6.5 : 4.5);
+        if (orientation == DKOrientationBottom) {
+            self.indicatorLayer.position = CGPointMake(rect.size.width * 0.5, -dotOffset);
+        } else if (orientation == DKOrientationLeft) {
+            self.indicatorLayer.position = CGPointMake(-dotOffset, rect.size.height * 0.5);
+        } else {
+            self.indicatorLayer.position = CGPointMake(rect.size.width + dotOffset, rect.size.height * 0.5);
+        }
+    }
+
+    // Progress bar capsule at lower edge of icon
+    if (!self.progressLayer.hidden) {
+        [self.progressLayer updateAppearanceDark:dark];
+        CGFloat pw = MAX(16.0, iconRect.size.width * 0.76);
+        CGFloat ph = MAX(4.0, round(iconRect.size.height * 0.11));
+        CGFloat px = iconRect.origin.x + (iconRect.size.width - pw) * 0.5;
+        CGFloat py = iconRect.origin.y + iconRect.size.height * 0.08;
+        self.progressLayer.frame = CGRectMake(px, py, pw, ph);
+        [self.progressLayer setNeedsLayout];
+    }
+
+    // Status label badge at top-right corner of icon
+    if (!self.statusLabelLayer.hidden) {
+        [self.statusLabelLayer layoutForTileSize:iconRect.size.width scale:scale];
+        CGSize bs = self.statusLabelLayer.bounds.size;
+        self.statusLabelLayer.position = CGPointMake(
+            CGRectGetMaxX(iconRect) - bs.width * 0.36,
+            CGRectGetMaxY(iconRect) - bs.height * 0.36
+        );
+    }
+}
+
+@end
+
