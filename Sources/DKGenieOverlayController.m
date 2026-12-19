@@ -797,5 +797,113 @@ static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float 
     }
 }
 
+#pragma mark - Offscreen Verification Helper
+
+- (nullable NSImage *)renderDebugFrameWithWindowImage:(CGImageRef)windowImage
+                                        srcRectQuartz:(CGRect)srcRectQuartz
+                                        dstRectQuartz:(CGRect)dstRectQuartz
+                                            direction:(DKMinimizeDirection)direction
+                                               effect:(DKMinimizeEffect)effect
+                                             progress:(float)progress
+                                           canvasRect:(CGRect)canvasQuartz
+                                                scale:(CGFloat)scale {
+    if (!self.device || !self.pipelineState || !windowImage) return nil;
+    id<MTLTexture> srcTex = [self textureFromCGImage:windowImage];
+    if (!srcTex) return nil;
+
+    NSUInteger pxW = (NSUInteger)MAX(1.0, round(canvasQuartz.size.width * scale));
+    NSUInteger pxH = (NSUInteger)MAX(1.0, round(canvasQuartz.size.height * scale));
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:pxW
+                                                                                 height:pxH
+                                                                              mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+    id<MTLTexture> outTex = [self.device newTextureWithDescriptor:td];
+    if (!outTex) return nil;
+
+    DKWarpMesh mesh;
+    BOOL ok = NO;
+    if (effect == DKMinimizeEffectScale) {
+        ok = DKComputeScaleMesh(srcRectQuartz, dstRectQuartz, progress, &mesh);
+    } else if (effect == DKMinimizeEffectSuck) {
+        ok = DKComputeSuckMesh(srcRectQuartz, dstRectQuartz, progress, &mesh);
+    } else {
+        ok = DKComputeGenieMesh(srcRectQuartz, dstRectQuartz, direction, progress, &mesh);
+    }
+    if (!ok) return nil;
+
+    MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+    rpd.colorAttachments[0].texture = outTex;
+    rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.05, 0.08, 0.16, 1.0);
+
+    id<MTLCommandBuffer> cb = [self.commandQueue commandBuffer];
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
+    [enc setRenderPipelineState:self.pipelineState];
+    [enc setFragmentSamplerState:self.samplerState atIndex:0];
+
+    enum { kMaxGPUVerts = 16384 };
+    id<MTLBuffer> tmpBuf = [self.device newBufferWithLength:(kMaxGPUVerts * sizeof(DKGenieGPUVertex))
+                                                    options:MTLResourceStorageModeShared];
+    if (tmpBuf) {
+        DKGenieGPUVertex *ptr = (DKGenieGPUVertex *)tmpBuf.contents;
+        NSUInteger cursor = 0;
+        float shadowStrength = (1.0f - progress) * (1.0f - progress) * 0.44f;
+        if (shadowStrength > 0.01f) {
+            NSUInteger sc = [DKGenieOverlayController emitTrianglesForMesh:&mesh
+                                                                   srcRect:srcRectQuartz
+                                                                    canvas:canvasQuartz
+                                                                     alpha:shadowStrength
+                                                                  isShadow:YES
+                                                                 shadowPad:(26.0f * (1.0f - 0.6f * progress))
+                                                              shadowShiftY:(12.0f * (1.0f - progress))
+                                                                 outBuffer:(ptr + cursor)
+                                                                  capacity:(kMaxGPUVerts - cursor)];
+            if (sc > 0) {
+                [enc setFragmentTexture:srcTex atIndex:0];
+                [enc setVertexBuffer:tmpBuf offset:(cursor * sizeof(DKGenieGPUVertex)) atIndex:0];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:sc];
+                cursor += sc;
+            }
+        }
+        NSUInteger vc = [DKGenieOverlayController emitTrianglesForMesh:&mesh
+                                                               srcRect:srcRectQuartz
+                                                                canvas:canvasQuartz
+                                                                 alpha:1.0f
+                                                              isShadow:NO
+                                                             shadowPad:0.0f
+                                                          shadowShiftY:0.0f
+                                                             outBuffer:(ptr + cursor)
+                                                              capacity:(kMaxGPUVerts - cursor)];
+        if (vc > 0) {
+            [enc setFragmentTexture:srcTex atIndex:0];
+            [enc setVertexBuffer:tmpBuf offset:(cursor * sizeof(DKGenieGPUVertex)) atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vc];
+        }
+    }
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+
+    size_t bpr = pxW * 4;
+    void *pixels = malloc(bpr * pxH);
+    if (!pixels) return nil;
+    [outTex getBytes:pixels bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, pxW, pxH) mipmapLevel:0];
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(pixels, pxW, pxH, 8, bpr, cs,
+                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    CGImageRef cg = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+    if (ctx) CGContextRelease(ctx);
+    free(pixels);
+
+    if (!cg) return nil;
+    NSImage *img = [[NSImage alloc] initWithCGImage:cg size:canvasQuartz.size];
+    CGImageRelease(cg);
+    return img;
+}
 
 @end
