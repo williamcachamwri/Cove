@@ -188,4 +188,84 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     self.persistentOthers = others;
 }
 
+- (void)save {
+    NSUserDefaults *d = self.defaults;
+    [d setBool:YES forKey:@"dk.initialized"];
+    [d setInteger:self.orientation forKey:@"orientation"];
+    [d setFloat:self.tileSize forKey:@"tilesize"];
+    [d setFloat:self.largeSize forKey:@"largesize"];
+    [d setBool:self.magnification forKey:@"magnification"];
+    [d setBool:self.autohide forKey:@"autohide"];
+    [d setFloat:self.autohideDelay forKey:@"autohide-delay"];
+    [d setFloat:self.autohideTimeModifier forKey:@"autohide-time-modifier"];
+    [d setInteger:self.minimizeEffect forKey:@"mineffect"];
+    [d setBool:self.launchAnimation forKey:@"launchanim"];
+    [d setBool:self.showProcessIndicators forKey:@"show-process-indicators"];
+    [d setBool:self.showRecents forKey:@"show-recents"];
+    [d setBool:self.showMiniPlayer forKey:@"show-mini-player"];
+    [d setBool:self.minimizeToApplication forKey:@"minimize-to-application"];
+    [d setBool:self.enablePressScale forKey:@"press-scale"];
+
+    NSMutableArray *apps = [NSMutableArray arrayWithCapacity:self.persistentApps.count];
+    for (DKTileRecord *r in self.persistentApps) {
+        [apps addObject:[r toDictionary]];
+    }
+    [d setObject:apps forKey:@"persistent-apps"];
+
+    NSMutableArray *others = [NSMutableArray arrayWithCapacity:self.persistentOthers.count];
+    for (DKTileRecord *r in self.persistentOthers) {
+        [others addObject:[r toDictionary]];
+    }
+    [d setObject:others forKey:@"persistent-others"];
+    [d synchronize];
+
+    [NSNotificationCenter.defaultCenter postNotificationName:DKPreferencesDidChangeNotification object:self];
+}
+
+- (void)populateFallbackDefaults {
+    // Matches default.plist from Dock.app (ev_ddfd55386d56856c...)
+    NSArray<NSString *> *paths = @[
+        @"/System/Applications/Apps.app",
+        @"/System/Cryptexes/App/System/Applications/Safari.app",
+        @"/System/Applications/Messages.app",
+        @"/System/Applications/Mail.app",
+        @"/System/Applications/Maps.app",
+        @"/System/Applications/Photos.app",
+        @"/System/Applications/Calendar.app",
+        @"/System/Applications/Notes.app",
+        @"/System/Applications/Music.app",
+        @"/System/Applications/App Store.app",
+        @"/System/Applications/System Settings.app",
+    ];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<DKTileRecord *> *apps = [NSMutableArray array];
+    for (NSString *p in paths) {
+        if (![fm fileExistsAtPath:p]) continue;
+        DKTileRecord *r = [[DKTileRecord alloc] init];
+        r.kind = DKTileKindApplication;
+        r.path = p;
+        NSBundle *b = [NSBundle bundleWithPath:p];
+        r.bundleIdentifier = b.bundleIdentifier;
+        r.label = [fm displayNameAtPath:p];
+        r.pinned = YES;
+        [apps addObject:r];
+    }
+    self.persistentApps = apps;
+
+    NSString *downloads = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+    NSMutableArray<DKTileRecord *> *others = [NSMutableArray array];
+    if ([fm fileExistsAtPath:downloads]) {
+        DKTileRecord *r = [[DKTileRecord alloc] init];
+        r.kind = DKTileKindFolder;
+        r.path = downloads;
+        r.label = [fm displayNameAtPath:downloads];
+        r.showAs = DKStackShowAsAutomatic;
+        r.displayAs = DKStackDisplayAsStack;
+        r.sortBy = DKStackSortByDateAdded;
+        r.pinned = YES;
+        [others addObject:r];
+    }
+    self.persistentOthers = others;
+}
+
 @end
