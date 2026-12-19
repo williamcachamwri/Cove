@@ -350,7 +350,7 @@
     if (self.showsIndicator) {
         [self.indicatorLayer updateIndicatorForTileSize:baseTileSize darkAppearance:dark activeFrontmost:self.activeFrontmost];
         self.indicatorLayer.contentsScale = scale;
-        CGFloat dotOffset = (baseTileSize > 127.0f) ? 6.0 : ((baseTileSize > 47.0f) ? 6.5 : 4.5);
+        CGFloat dotOffset = (baseTileSize > 127.0f) ? 4.0 : ((baseTileSize > 47.0f) ? 3.5 : 2.0);
         if (orientation == DKOrientationBottom) {
             self.indicatorLayer.position = CGPointMake(rect.size.width * 0.5, -dotOffset);
         } else if (orientation == DKOrientationLeft) {
