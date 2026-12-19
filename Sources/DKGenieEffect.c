@@ -126,3 +126,140 @@ static void dk_genie_subdivide(DKGenieSubdivCtx *ctx, double y0, double y1) {
     dk_genie_subdivide(ctx, ym, y1);
 }
 
+bool DKComputeGenieMesh(CGRect srcRectQuartz,
+                        CGRect dstRectQuartz,
+                        DKMinimizeDirection direction,
+                        float progress,
+                        DKWarpMesh *outMesh) {
+    if (!outMesh) return false;
+    memset(outMesh, 0, sizeof(*outMesh));
+
+    double srcX = srcRectQuartz.origin.x;
+    double srcY = srcRectQuartz.origin.y;
+    double srcW = srcRectQuartz.size.width;
+    double srcH = srcRectQuartz.size.height;
+
+    double dstX = dstRectQuartz.origin.x;
+    double dstY = dstRectQuartz.origin.y;
+    double dstW = dstRectQuartz.size.width;
+    double dstH = dstRectQuartz.size.height;
+
+    if (srcW < 1.0 || srcH < 1.0 || dstW < 1.0 || dstH < 1.0) {
+        return false;
+    }
+
+    double t = dk_clamp_d((double)progress, 0.0, 1.0);
+
+    // 1. Directional geometry decomposition (0x100069408..0x100069588)
+    double dx0 = 0.0;       // d17: leading-side lateral offset
+    double dx1 = 0.0;       // d18: trailing-side lateral offset
+    double overlap = 0.0;   // d19: overlap correction if window already crosses dock edge
+    double totalSpan = 0.0; // d11: signed longitudinal travel span
+    double startEdge = 0.0; // d20: starting coordinate of the far edge
+    double winSize = 0.0;   // d15: signed window span along motion axis
+    double destEdge = 0.0;  // d12: near dock tile boundary
+    double destFar = 0.0;   // d16: far dock tile boundary
+
+    switch (direction) {
+        case DKMinimizeDirectionBottom: {
+            destFar = dstY + dstH;
+            double srcBottom = srcY + srcH;
+            dx0 = dstX - srcX;
+            dx1 = (dstX + dstW) - (srcX + srcW);
+            double diff = dstY - srcBottom;
+            overlap = (diff > 0.0) ? 0.0 : diff;
+            totalSpan = (overlap < 0.0) ? srcH : (dstY - srcY);
+            destEdge = dstY;
+            startEdge = srcY;
+            winSize = srcH;
+            break;
+        }
+        case DKMinimizeDirectionTop: {
+            winSize = -srcH;
+            destEdge = dstY + dstH;
+            startEdge = srcY + srcH;
+            dx0 = dstX - srcX;
+            dx1 = (dstX + dstW) - (srcX + srcW);
+            double diff = destEdge - srcY;
+            overlap = (diff < 0.0) ? 0.0 : diff;
+            totalSpan = (overlap > 0.0) ? winSize : (destEdge - startEdge);
+            destFar = dstY;
+            break;
+        }
+        case DKMinimizeDirectionRight: {
+            destFar = dstX + dstW;
+            double srcRight = srcX + srcW;
+            dx0 = dstY - srcY;
+            dx1 = (dstY + dstH) - (srcY + srcH);
+            double diff = dstX - srcRight;
+            overlap = (diff > 0.0) ? 0.0 : diff;
+            totalSpan = (overlap < 0.0) ? srcW : (dstX - srcX);
+            destEdge = dstX;
+            startEdge = srcX;
+            winSize = srcW;
+            break;
+        }
+        case DKMinimizeDirectionLeft: {
+            winSize = -srcW;
+            destEdge = dstX + dstW;
+            startEdge = srcX + srcW;
+            dx0 = dstY - srcY;
+            dx1 = (dstY + dstH) - (srcY + srcH);
+            double diff = destEdge - srcX;
+            overlap = (diff < 0.0) ? 0.0 : diff;
+            totalSpan = (overlap > 0.0) ? winSize : (destEdge - startEdge);
+            destFar = dstX;
+            break;
+        }
+    }
+
+    // 2. Exact two-phase logarithmic schedule & acos phase overlap (0x1000695a0..0x1000696a8)
+    double lateralMag = fmax(fabs(2.0 * overlap), (fabs(dx0) + fabs(dx1)) * 0.125);
+    double pinchDur = (double)(int32_t)log(lateralMag * 0.5 + 1.0) * 50.0;
+
+    double travelMag = fabs(totalSpan);
+    if (travelMag < 1.0) travelMag = 1.0;
+    double slideDur = (double)(int32_t)log(travelMag * 0.5 + 1.0) * 50.0;
+    if (slideDur < 1.0) slideDur = 50.0;
+
+    double deltaLen = fabs(totalSpan - winSize);
+    double acosArg = dk_clamp_d(1.0 - 2.0 * (deltaLen / travelMag), -1.0, 1.0);
+    double leadTime = slideDur * (acos(acosArg) / M_PI);
+
+    double slideDelay = (pinchDur > leadTime) ? (pinchDur - leadTime) : 0.0;
+    double pinchSpan = (pinchDur > leadTime) ? pinchDur : leadTime;
+    if (pinchSpan < 1e-6) pinchSpan = 1.0;
+    double totalDur = slideDur + slideDelay;
+
+    double tau = totalDur * t;
+    double uPinch = dk_clamp_d(tau, 0.0, pinchSpan) / pinchSpan;
+    double uSlide = dk_clamp_d(tau - slideDelay, 0.0, slideDur) / slideDur;
+
+    double pinchEase = 0.5 - 0.5 * cos(M_PI * uPinch);
+    double slideEase = 0.5 - 0.5 * cos(M_PI * uSlide);
+
+    double curDx0 = dx0 * pinchEase;
+    double curDx1 = dx1 * pinchEase;
+    double curOverlap = overlap * pinchEase;
+    double slideDist = totalSpan * slideEase;
+
+    int32_t curveLenI = (int32_t)(totalSpan + 0.5);
+    if (curveLenI == 0) curveLenI = (totalSpan >= 0.0) ? 1 : -1;
+    double curveLen = (double)curveLenI;
+
+    double curveOrigin = startEdge + curOverlap;
+    double sliceStart = curveOrigin + slideDist;
+    double sliceEndRaw = sliceStart + winSize;
+
+    bool positiveDir = (direction == DKMinimizeDirectionBottom || direction == DKMinimizeDirectionRight);
+    double sliceEnd;
+    if (slideEase <= 0.0) {
+        sliceEnd = sliceEndRaw;
+    } else {
+        sliceEnd = positiveDir ? fmin(sliceEndRaw, destEdge) : fmax(sliceEndRaw, destEdge);
+    }
+
+
+    (void)sliceEnd; (void)destFar; (void)deltaLen; (void)curDx0; (void)curDx1;
+    return false;
+}
