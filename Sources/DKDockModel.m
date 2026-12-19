@@ -611,5 +611,122 @@ static const NSUInteger kMaxRecentApps = 3;
     }
 }
 
+- (DKTile *)addSpacerSmall:(BOOL)small inOthersSection:(BOOL)inOthers {
+    DKTile *sp = [[DKTile alloc] initWithKind:DKTileKindSpacer];
+    sp.smallSpacer = small;
+    sp.pinned = YES;
+    if (small) {
+        [sp setScaleImmediate:0.5f];
+    }
+    if (inOthers) {
+        [self.otherTiles addObject:sp];
+    } else {
+        [self.pinnedAppTiles addObject:sp];
+    }
+    [self persistLayout];
+    [self recomposeTilesAndNotifyAnimate:YES];
+    return sp;
+}
+
+#pragma mark - Minimized Window Tiles (DOCKWindowTile)
+
+- (nullable DKTile *)minimizedWindowTileForWindowID:(uint32_t)windowID {
+    if (windowID == 0) return nil;
+    for (DKTile *t in self.minimizedWindowTiles) {
+        if (t.windowID == windowID) return t;
+    }
+    return nil;
+}
+
+- (DKTile *)addOrUpdateMinimizedWindowTileWithWindowID:(uint32_t)windowID
+                                              ownerPID:(pid_t)ownerPID
+                                      bundleIdentifier:(NSString *)bundleID
+                                                 title:(NSString *)title
+                                             thumbnail:(nullable NSImage *)thumbnail
+                                               appIcon:(nullable NSImage *)appIcon
+                                  hiddenWhileAnimating:(BOOL)hidden
+                                              animated:(BOOL)animated {
+    DKTile *tile = [self minimizedWindowTileForWindowID:windowID];
+    BOOL isNew = (tile == nil);
+    if (!tile) {
+        tile = [[DKTile alloc] initWithKind:DKTileKindMinimizedWindow];
+        tile.identifier = [NSString stringWithFormat:@"dk.minwin.%u", windowID];
+        tile.windowID = windowID;
+        tile.pinned = NO;
+        [self.minimizedWindowTiles addObject:tile];
+    }
+
+    tile.windowOwnerPID = ownerPID;
+    tile.bundleIdentifier = bundleID;
+    tile.label = (title.length > 0) ? title : @"Window";
+    if (thumbnail) tile.windowThumbnail = thumbnail;
+    if (appIcon) tile.appBadgeIcon = appIcon;
+    tile.hiddenForMinimizeAnimation = hidden;
+    [tile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+
+    if (isNew) {
+        if (animated) {
+            double nowMs = CACurrentMediaTime() * 1000.0;
+            [tile setSqueezeImmediate:0.01f];
+            [tile animateSqueezeTo:1.0f atMs:nowMs durationMs:DK_MOVE_SPEED_MS];
+        } else {
+            [tile setSqueezeImmediate:1.0f];
+        }
+    }
+
+    [self recomposeTilesAndNotifyAnimate:animated];
+    return tile;
+}
+
+- (void)setMinimizedWindowTileHidden:(BOOL)hidden forWindowID:(uint32_t)windowID {
+    DKTile *tile = [self minimizedWindowTileForWindowID:windowID];
+    if (!tile) return;
+    tile.hiddenForMinimizeAnimation = hidden;
+    if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
+}
+
+- (BOOL)removeMinimizedWindowTileWithWindowID:(uint32_t)windowID animated:(BOOL)animated {
+    DKTile *tile = [self minimizedWindowTileForWindowID:windowID];
+    if (!tile) return NO;
+    [self.minimizedWindowTiles removeObject:tile];
+    [self recomposeTilesAndNotifyAnimate:animated];
+    return YES;
+}
+
+#pragma mark - Lookup Helpers
+
+- (nullable DKTile *)tileWithIdentifier:(NSString *)identifier {
+    for (DKTile *t in self.composedTiles) {
+        if ([t.identifier isEqualToString:identifier]) return t;
+    }
+    return nil;
+}
+
+- (nullable DKTile *)tileForBundleIdentifier:(NSString *)bundleID {
+    if (bundleID.length == 0) return nil;
+    DKTile *fallback = nil;
+    for (DKTile *t in self.composedTiles) {
+        if (![t.bundleIdentifier isEqualToString:bundleID]) continue;
+        if (t.kind == DKTileKindApplication || t.kind == DKTileKindRecentApp) {
+            return t;
+        }
+        if (!fallback) fallback = t;
+    }
+    return fallback;
+}
+
+- (nullable DKTile *)tileForPID:(pid_t)pid {
+    if (pid <= 0) return nil;
+    for (DKTile *t in self.composedTiles) {
+        if (t.processPID == pid) return t;
+    }
+    return nil;
+}
+
+- (NSUInteger)indexOfTile:(DKTile *)tile {
+    return [self.composedTiles indexOfObjectIdenticalTo:tile];
+}
 
 @end
