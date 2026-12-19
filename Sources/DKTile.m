@@ -614,5 +614,28 @@
            self.kind == DKTileKindTrash;
 }
 
+- (BOOL)suppressesLaunchBounce {
+    // Matches -[DOCKFileTile doAction:fromKeyboard:] @ 0x100015048..0x10001517c:
+    // Apps.app / Launchpad (tileType 3 -> sendLaunchAppsBrowsing), Mission Control (tileType 4),
+    // Finder (DOCKDesktopTile), and non-app tiles never bounce on click.
+    if (self.isFinder) return YES;
+    if (self.kind != DKTileKindApplication && self.kind != DKTileKindRecentApp) return YES;
+    NSString *bid = self.bundleIdentifier;
+    if ([bid isEqualToString:@"com.apple.apps.launcher"] ||
+        [bid isEqualToString:@"com.apple.launchpad.launcher"] ||
+        [bid isEqualToString:@"com.apple.exposelauncher"] ||
+        [bid isEqualToString:@"com.apple.finder"]) {
+        return YES;
+    }
+    NSString *p = self.path;
+    if (p.length > 0 &&
+        ([p isEqualToString:@"/System/Applications/Apps.app"] ||
+         [p isEqualToString:@"/System/Applications/Launchpad.app"] ||
+         [p isEqualToString:@"/System/Applications/Mission Control.app"])) {
+        return YES;
+    }
+    return NO;
+}
+
 
 @end
