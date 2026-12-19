@@ -162,3 +162,160 @@
 
 @end
 
+#pragma mark - DKStackController
+
+@interface DKStackController ()
+@property (nonatomic, assign, readwrite) BOOL expanded;
+@property (nonatomic, weak, readwrite, nullable) DKTile *activeTile;
+@property (nonatomic, strong, nullable) NSPanel *panel;
+@property (nonatomic, strong, nullable) id globalClickMonitor;
+@property (nonatomic, strong, nullable) id localKeyMonitor;
+@property (nonatomic, strong) NSMutableArray<NSString *> *drillStack;
+@property (nonatomic, assign) NSRect anchorRect;
+@property (nonatomic, assign) DKOrientation orientation;
+@property (nonatomic, strong, nullable) NSScreen *screen;
+@end
+
+@implementation DKStackController
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _drillStack = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self dismiss];
+}
+
+- (void)dismiss {
+    BOOL wasExpanded = self.expanded;
+    if (self.globalClickMonitor) {
+        [NSEvent removeMonitor:self.globalClickMonitor];
+        self.globalClickMonitor = nil;
+    }
+    if (self.localKeyMonitor) {
+        [NSEvent removeMonitor:self.localKeyMonitor];
+        self.localKeyMonitor = nil;
+    }
+    [self.panel orderOut:nil];
+    self.panel = nil;
+    [self.drillStack removeAllObjects];
+    self.activeTile = nil;
+    self.expanded = NO;
+    if (wasExpanded && self.onDismiss) {
+        self.onDismiss();
+    }
+}
+
+- (void)installDismissMonitors {
+    __weak typeof(self) weakSelf = self;
+    self.globalClickMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
+                                                                     handler:^(NSEvent *event) {
+        (void)event;
+        [weakSelf dismiss];
+    }];
+    self.localKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                                 handler:^NSEvent * _Nullable(NSEvent *event) {
+        if (event.keyCode == 53) { // Escape
+            [weakSelf dismiss];
+            return nil;
+        }
+        return event;
+    }];
+}
+
+- (void)toggleStackForTile:(DKTile *)tile
+          anchorScreenRect:(NSRect)tileScreenRect
+               orientation:(DKOrientation)orientation
+                    screen:(NSScreen *)screen {
+    if (self.expanded && self.activeTile == tile) {
+        [self dismiss];
+        return;
+    }
+    [self dismiss];
+    if (!tile || tile.path.length == 0) return;
+
+    self.activeTile = tile;
+    self.anchorRect = tileScreenRect;
+    self.orientation = orientation;
+    self.screen = screen;
+    [self.drillStack removeAllObjects];
+    [self.drillStack addObject:tile.path];
+
+    NSArray<NSURL *> *contents = [DKActions sortedContentsOfFolderAtPath:tile.path sortBy:tile.sortBy];
+    DKStackShowAs effectiveMode = tile.showAs;
+    if (effectiveMode == DKStackShowAsAutomatic) {
+        if (orientation == DKOrientationBottom && contents.count > 0 && contents.count <= 9) {
+            effectiveMode = DKStackShowAsFan;
+        } else {
+            effectiveMode = DKStackShowAsGrid;
+        }
+    }
+
+    if (effectiveMode == DKStackShowAsList) {
+        [self showListMenuForPath:tile.path sortBy:tile.sortBy anchorRect:tileScreenRect];
+    } else if (effectiveMode == DKStackShowAsFan && orientation == DKOrientationBottom) {
+        [self showFanPanelForPath:tile.path contents:contents anchorRect:tileScreenRect screen:screen];
+    } else {
+        [self showGridPanelForPath:tile.path contents:contents anchorRect:tileScreenRect orientation:orientation screen:screen];
+    }
+}
+
+#pragma mark - List Mode (Cascading NSMenu)
+
+- (NSMenu *)buildMenuForFolder:(NSString *)path sortBy:(DKStackSortBy)sortBy depth:(NSInteger)depth {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:path.lastPathComponent];
+    NSArray<NSURL *> *items = [DKActions sortedContentsOfFolderAtPath:path sortBy:sortBy];
+
+    NSUInteger limit = MIN((NSUInteger)60, items.count);
+    for (NSUInteger i = 0; i < limit; ++i) {
+        NSURL *url = items[i];
+        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:url.lastPathComponent
+                                                    action:@selector(openMenuItemURL:)
+                                             keyEquivalent:@""];
+        it.target = self;
+        it.representedObject = url;
+        NSImage *ic = [NSWorkspace.sharedWorkspace iconForFile:url.path];
+        ic.size = NSMakeSize(16, 16);
+        it.image = ic;
+
+        NSNumber *isDir = nil;
+        [url getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
+        if (isDir.boolValue && ![url.pathExtension.lowercaseString isEqualToString:@"app"] && depth < 3) {
+            it.submenu = [self buildMenuForFolder:url.path sortBy:sortBy depth:depth + 1];
+        }
+        [menu addItem:it];
+    }
+    if (items.count == 0) {
+        NSMenuItem *empty = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Empty Folder", nil) action:nil keyEquivalent:@""];
+        empty.enabled = NO;
+        [menu addItem:empty];
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *openFinder = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Open in Finder", nil)
+                                                        action:@selector(openMenuItemURL:)
+                                                 keyEquivalent:@""];
+    openFinder.target = self;
+    openFinder.representedObject = [NSURL fileURLWithPath:path];
+    [menu addItem:openFinder];
+    return menu;
+}
+
+- (void)openMenuItemURL:(NSMenuItem *)sender {
+    NSURL *url = sender.representedObject;
+    if ([url isKindOfClass:[NSURL class]]) {
+        [NSWorkspace.sharedWorkspace openURL:url];
+    }
+}
+
+- (void)showListMenuForPath:(NSString *)path sortBy:(DKStackSortBy)sortBy anchorRect:(NSRect)anchorRect {
+    NSMenu *menu = [self buildMenuForFolder:path sortBy:sortBy depth:0];
+    NSPoint pt = NSMakePoint(NSMinX(anchorRect), NSMaxY(anchorRect) + 8.0);
+    [menu popUpMenuPositioningItem:nil atLocation:pt inView:nil];
+}
+
+
+@end
