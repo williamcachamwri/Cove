@@ -1,0 +1,34 @@
+#import <AppKit/AppKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@class DKSystemObserver;
+
+@protocol DKSystemObserverDelegate <NSObject>
+@optional
+- (void)systemObserver:(DKSystemObserver *)observer
+    didUpdateBadgesByBundleID:(NSDictionary<NSString *, NSString *> *)badgesByBundleID
+                      byTitle:(NSDictionary<NSString *, NSString *> *)badgesByTitle;
+
+- (void)systemObserver:(DKSystemObserver *)observer
+    didUpdateAttentionBundleIDs:(NSSet<NSString *> *)attentionBundleIDs
+                 attentionPIDs:(NSSet<NSNumber *> *)attentionPIDs;
+@end
+
+// Pure Objective-C live system observer mirroring Dock.app's badge (ECStatusLabelDescription)
+// and user-attention / modal-alert bounce behavior using sanctioned macOS APIs:
+//   1. AXUIElement on com.apple.dock (AXStatusLabel badges & bounce mirroring)
+//   2. CGWindowListCopyWindowInfo (modal panels layer 8..20 on background apps)
+//   3. AXUIElement per background app (AXModal / AXDialog / AXSystemDialog / AXSheet)
+@interface DKSystemObserver : NSObject
+
+@property (nonatomic, weak, nullable) id<DKSystemObserverDelegate> delegate;
+@property (nonatomic, readonly, getter=isRunning) BOOL running;
+
+- (void)start;
+- (void)stop;
+- (void)acknowledgeAttentionForPID:(pid_t)pid bundleIdentifier:(nullable NSString *)bundleID;
+
+@end
+
+NS_ASSUME_NONNULL_END
