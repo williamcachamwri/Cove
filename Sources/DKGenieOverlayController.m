@@ -391,5 +391,70 @@ static NSString *const kDKGenieMetalShaderSource =
     }
 }
 
+- (void)playAnimationWithWindowImage:(CGImageRef)windowImage
+                       srcRectQuartz:(CGRect)srcRectQuartz
+                dstRectQuartzProvider:(CGRect (^)(void))dstRectProvider
+                         orientation:(DKOrientation)orientation
+                              effect:(DKMinimizeEffect)effect
+                          minimizing:(BOOL)minimizing
+                        fadeOutAtEnd:(BOOL)fadeOutAtEnd
+                          durationMs:(double)durationMs
+                        onFirstFrame:(nullable void (^)(void))onFirstFrame
+                          onProgress:(nullable void (^)(float progress))onProgress
+                          completion:(nullable void (^)(void))completion {
+    if (!self.device || !self.pipelineState || !windowImage || !dstRectProvider) {
+        if (onFirstFrame) onFirstFrame();
+        if (completion) completion();
+        return;
+    }
+
+    id<MTLTexture> tex = [self textureFromCGImage:windowImage];
+    if (!tex) {
+        if (onFirstFrame) onFirstFrame();
+        if (completion) completion();
+        return;
+    }
+
+    NSScreen *scr = [self screenCoveringQuartzRect:srcRectQuartz];
+    [self ensureOverlayWindowForScreen:scr];
+
+    DKGenieActiveAnim *anim = [[DKGenieActiveAnim alloc] init];
+    anim.texture = tex;
+    anim.srcRectQuartz = srcRectQuartz;
+    anim.dstRectProvider = dstRectProvider;
+    anim.orientation = orientation;
+    anim.effect = effect;
+    anim.minimizing = minimizing;
+    anim.fadeOutAtEnd = fadeOutAtEnd;
+    anim.startTimeSec = CACurrentMediaTime();
+    anim.durationSec = MAX(0.08, durationMs / 1000.0);
+    anim.onFirstFrame = onFirstFrame;
+    anim.onProgress = onProgress;
+    anim.completion = completion;
+
+    [self.activeAnims addObject:anim];
+    [self.overlayWindow orderFrontRegardless];
+    [self startDisplayLoop];
+    // Render Frame 0 synchronously so overlay already covers srcRect before onFirstFrame hides the real window
+    [self renderTick];
+}
+
+- (void)cancelAll {
+    [self stopDisplayLoop];
+    NSArray<DKGenieActiveAnim *> *remaining = [self.activeAnims copy];
+    [self.activeAnims removeAllObjects];
+    [self.overlayWindow orderOut:nil];
+    for (DKGenieActiveAnim *a in remaining) {
+        if (!a.firstFrameFired && a.onFirstFrame) {
+            a.firstFrameFired = YES;
+            a.onFirstFrame();
+        }
+        if (!a.completionFired && a.completion) {
+            a.completionFired = YES;
+            a.completion();
+        }
+    }
+}
+
 
 @end
