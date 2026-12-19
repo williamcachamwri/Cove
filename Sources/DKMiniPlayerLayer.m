@@ -191,7 +191,7 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         _cardLayer = [CALayer layer];
         _cardLayer.masksToBounds = YES;
         _cardLayer.cornerCurve = kCACornerCurveContinuous;
-        _cardLayer.borderWidth = 0.75;
+        _cardLayer.borderWidth = 0.5;
         _cardLayer.actions = noAnim;
         [self addSublayer:_cardLayer];
 
@@ -304,7 +304,7 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         // 8. Architectural hairline scrub bar (zero neon glow)
         _progressTrackLayer = [CALayer layer];
         _progressTrackLayer.cornerCurve = kCACornerCurveContinuous;
-        _progressTrackLayer.masksToBounds = NO;
+        _progressTrackLayer.masksToBounds = YES;
         _progressTrackLayer.actions = noAnim;
         [_contentRootLayer addSublayer:_progressTrackLayer];
 
@@ -362,16 +362,16 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     if (self.darkAppearance) {
         // Keep base whisper-translucent so real NSGlassEffectView optics remain visible underneath
         NSColor *tint = dom ?: sec;
-        c0 = tint ? [tint colorWithAlphaComponent:0.86] : [NSColor colorWithSRGBRed:0.14 green:0.15 blue:0.20 alpha:0.78];
-        c1 = tint ? [tint colorWithAlphaComponent:0.68] : [NSColor colorWithSRGBRed:0.20 green:0.21 blue:0.27 alpha:0.68];
+        c0 = tint ? [tint colorWithAlphaComponent:0.18] : [NSColor colorWithWhite:1.0 alpha:0.05];
+        c1 = tint ? [tint colorWithAlphaComponent:0.06] : [NSColor colorWithWhite:1.0 alpha:0.02];
         c2 = [NSColor colorWithWhite:0.0 alpha:0.0];
-        self.cardLayer.backgroundColor = [NSColor colorWithWhite:0.08 alpha:0.42].CGColor;
+        self.cardLayer.backgroundColor = [NSColor colorWithWhite:0.06 alpha:0.26].CGColor;
         self.cardLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.17].CGColor;
         self.artworkContainer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
         self.artworkContainer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.06].CGColor;
         self.progressTrackLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
         self.progressFillLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.86].CGColor;
-        self.timeLabelLayer.foregroundColor = [NSColor colorWithWhite:1.0 alpha:0.58].CGColor;
+        self.timeLabelLayer.foregroundColor = [NSColor colorWithWhite:1.0 alpha:0.48].CGColor;
     } else {
         NSColor *tint = dom ?: sec;
         c0 = tint ? [tint colorWithAlphaComponent:0.11] : [NSColor colorWithWhite:0.0 alpha:0.02];
