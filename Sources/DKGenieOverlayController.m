@@ -246,5 +246,62 @@ static NSString *const kDKGenieMetalShaderSource =
     self.vertexRing = ring;
 }
 
+- (nullable id<MTLTexture>)textureFromCGImage:(CGImageRef)image {
+    if (!self.device || !image) return nil;
+    size_t srcW = CGImageGetWidth(image);
+    size_t srcH = CGImageGetHeight(image);
+    if (srcW == 0 || srcH == 0) return nil;
+
+    size_t maxDim = 4096;
+    size_t w = srcW;
+    size_t h = srcH;
+    if (w > maxDim || h > maxDim) {
+        double ratio = (double)maxDim / (double)(w > h ? w : h);
+        w = (size_t)MAX(1.0, floor((double)w * ratio));
+        h = (size_t)MAX(1.0, floor((double)h * ratio));
+    }
+
+    size_t bytesPerRow = w * 4;
+    void *pixels = calloc(h, bytesPerRow);
+    if (!pixels) return nil;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(pixels, w, h, 8, bytesPerRow, cs,
+                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        free(pixels);
+        return nil;
+    }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), image);
+    CGContextRelease(ctx);
+
+    NSUInteger mipLevels = (NSUInteger)floor(log2((double)(w > h ? w : h))) + 1;
+    if (mipLevels < 1) mipLevels = 1;
+
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:w
+                                                                                 height:h
+                                                                              mipmapped:(mipLevels > 1)];
+    td.mipmapLevelCount = mipLevels;
+    td.usage = MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+
+    id<MTLTexture> tex = [self.device newTextureWithDescriptor:td];
+    if (tex) {
+        [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:pixels bytesPerRow:bytesPerRow];
+        if (mipLevels > 1 && self.commandQueue) {
+            id<MTLCommandBuffer> cb = [self.commandQueue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            [blit generateMipmapsForTexture:tex];
+            [blit endEncoding];
+            [cb commit];
+        }
+    }
+    free(pixels);
+    return tex;
+}
+
 
 @end
