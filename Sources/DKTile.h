@@ -1,0 +1,146 @@
+#import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import "DKTypes.h"
+#import "DKAnimatedProperty.h"
+#import "DKPreferences.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+// Mirrors DOCKIndicatorLayer (0x10000ab48)
+@interface DKIndicatorLayer : CALayer
+@property (nonatomic, assign) DKIndicatorTier tier;
+- (void)updateIndicatorForTileSize:(float)tileSize darkAppearance:(BOOL)dark activeFrontmost:(BOOL)activeFrontmost;
+@end
+
+// Mirrors DOCKProgressLayer (0x100048af8 / 0x100048c7c)
+@interface DKProgressLayer : CALayer
+@property (nonatomic, assign) float progress; // 0..1 or -2.0f hidden/empty sentinel
+@property (nonatomic, assign) BOOL isRTL;
+- (void)updateAppearanceDark:(BOOL)dark;
+@end
+
+// Mirrors ECStatusLabelLayer (notification badge pill)
+@interface DKStatusLabelLayer : CALayer
+@property (nonatomic, copy, nullable) NSString *text;
+- (void)layoutForTileSize:(CGFloat)tileSize scale:(CGFloat)scale;
+@end
+
+// Mirrors DOCKTileLayer (0x10007e348 / 0x10007faf0)
+@interface DKTileLayer : CALayer
+@property (nonatomic, strong, readonly) CALayer *contentLayer;
+@property (nonatomic, strong, readonly) CALayer *imageLayer;
+@property (nonatomic, strong, readonly) DKIndicatorLayer *indicatorLayer;
+@property (nonatomic, strong, readonly) DKProgressLayer *progressLayer;
+@property (nonatomic, strong, readonly) DKStatusLabelLayer *statusLabelLayer;
+@property (nonatomic, strong, readonly) CALayer *separatorLineLayer;
+
+@property (nonatomic, assign) BOOL showsIndicator;
+@property (nonatomic, assign) BOOL activeFrontmost;
+@property (nonatomic, assign) BOOL dimmedForHiddenApp;
+@property (nonatomic, assign) BOOL pressed;
+@property (nonatomic, assign) BOOL isSeparator;
+@property (nonatomic, assign) BOOL isSpacer;
+@property (nonatomic, assign) DKOrientation orientation;
+
+- (void)setIconImage:(nullable NSImage *)image;
+// Exact 0x10007faf0 press transform (scale + lift along orientation normal)
+- (void)setPressScale:(CGFloat)scale liftFraction:(CGFloat)liftFraction orientation:(DKOrientation)orientation;
+- (void)setPressedDimmed:(BOOL)pressed animated:(BOOL)animated;
+- (void)layoutForTileRect:(CGRect)rect tileInset:(CGFloat)inset baseTileSize:(float)baseTileSize orientation:(DKOrientation)orientation darkAppearance:(BOOL)dark scale:(CGFloat)scale;
+@end
+
+// Mirrors Tile & subclasses (DOCKFileTile, DOCKProcessTile, DOCKFolderTile, DOCKTrashTile, DOCKWindowTile, DOCKSeparatorTile)
+@interface DKTile : NSObject
+
+@property (nonatomic, copy) NSString *identifier;
+@property (nonatomic, assign) DKTileKind kind;
+@property (nonatomic, copy) NSString *label;
+@property (nonatomic, copy, nullable) NSString *secondaryLabel;
+@property (nonatomic, copy, nullable) NSString *path;
+@property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+@property (nonatomic, copy, nullable) NSString *urlString;
+
+// Running / process state
+@property (nonatomic, assign) pid_t processPID;
+@property (nonatomic, assign) BOOL running;
+@property (nonatomic, assign) BOOL activeFrontmost;
+@property (nonatomic, assign) BOOL hiddenApp;
+@property (nonatomic, assign) BOOL launching;
+@property (nonatomic, assign) BOOL pinned;
+@property (nonatomic, assign) BOOL isFinder;
+
+// Stack / folder preferences
+@property (nonatomic, assign) DKStackShowAs showAs;
+@property (nonatomic, assign) DKStackDisplayAs displayAs;
+@property (nonatomic, assign) DKStackSortBy sortBy;
+@property (nonatomic, assign) BOOL smallSpacer;
+
+// Minimized window metadata (for DKTileKindMinimizedWindow)
+@property (nonatomic, assign) uint32_t windowID;
+@property (nonatomic, assign) pid_t windowOwnerPID;
+@property (nonatomic, strong, nullable) NSImage *windowThumbnail;
+@property (nonatomic, strong, nullable) NSImage *appBadgeIcon;
+@property (nonatomic, assign) BOOL hiddenForMinimizeAnimation;
+
+// Status badge & progress
+@property (nonatomic, copy, nullable) NSString *statusLabel;
+@property (nonatomic, assign) float progress; // < 0 means hidden
+
+// Animated properties matching Apple's Tile ivars
+@property (nonatomic, assign) DKFloatAnim scaleAnim;
+@property (nonatomic, assign) DKFloatAnim blendAnim;
+@property (nonatomic, assign) DKFloatAnim squeezeAnim;
+@property (nonatomic, assign) DKFloatAnim positionUnitAnim;
+@property (nonatomic, assign) DKFloatAnim pressScaleAnim;
+@property (nonatomic, assign) DKFloatRectAnim rectAnim;
+
+// Bounce state matching Tile._bouncing / _bounceEnding / _bounceStop / _notifyBounce
+@property (nonatomic, assign) DKBounceMode bounceMode;
+@property (nonatomic, assign) double bounceStartMs;
+@property (nonatomic, assign) double bounceMaxDurationMs;
+@property (nonatomic, assign) BOOL bounceStopRequested;
+@property (nonatomic, assign) float bounceHeight; // 0..1
+
+// Computed layout frame (in host window coordinates)
+@property (nonatomic, assign) CGRect currentFrame;
+
+// Visual representation
+@property (nonatomic, strong, nullable) NSImage *icon;
+@property (nonatomic, strong, readonly) DKTileLayer *layer;
+
+- (instancetype)initWithKind:(DKTileKind)kind;
++ (instancetype)tileFromRecord:(DKTileRecord *)record;
+- (DKTileRecord *)toRecord;
+
+// Bounce lifecycle (exact 0x10002d9f4 semantics)
+- (void)startLaunchBounceAtMs:(double)nowMs;
+- (void)startAttentionBounceCritical:(BOOL)critical atMs:(double)nowMs;
+- (void)requestStopBounceAtMs:(double)nowMs;
+- (void)cancelBounceImmediately;
+// Returns YES while still bouncing
+- (BOOL)updateBounceAtMs:(double)nowMs;
+
+// Press scale (exact 0x10002e544 / 0x10002e600)
+- (void)beginPressScaleAtMs:(double)nowMs;
+- (void)endPressScaleAtMs:(double)nowMs;
+
+// Position & scale animation helpers
+- (void)animatePositionUnitTo:(float)unit atMs:(double)nowMs durationMs:(double)durationMs;
+- (void)setPositionUnitImmediate:(float)unit;
+- (void)setScaleImmediate:(float)scale;
+- (void)setSqueezeImmediate:(float)squeeze;
+- (void)animateSqueezeTo:(float)squeeze atMs:(double)nowMs durationMs:(double)durationMs;
+
+// Advances all active DKFloatAnim/DKFloatRectAnim + bounce; returns YES if still animating
+- (BOOL)tickAnimationsAtMs:(double)nowMs;
+
+// Helper predicates
+- (BOOL)isDraggable;
+- (BOOL)isRemovable;
+- (BOOL)acceptsFileDrop;
+- (BOOL)suppressesLaunchBounce;
+- (void)refreshIconForDarkAppearance:(BOOL)dark trashFull:(BOOL)trashFull;
+
+@end
+
+NS_ASSUME_NONNULL_END
