@@ -278,7 +278,17 @@ static void testExactGenieScaleAndSuckMeshes(void) {
         assert(isfinite(m.vertices[i].globalX) && isfinite(m.vertices[i].globalY));
     }
 
+    // Scale & Suck meshes
+    assert(DKComputeScaleMesh(srcB, dstB, 1.0f, &m));
+    assert(m.meshWidth == 2 && m.meshHeight == 2);
+    assertNear(m.vertices[0].globalX, 1150.0, 0.05, "scale t=1 x0");
+    assertNear(m.vertices[3].globalY, 936.0, 0.05, "scale t=1 y1");
 
+    assert(DKComputeSuckMesh(srcB, dstB, 0.5f, &m));
+    assert(m.meshWidth >= 2 && m.meshWidth <= 20 && m.meshHeight >= 2 && m.meshHeight <= 20);
+    assert(DKComputeSuckMesh(srcB, dstB, 1.0f, &m));
+    assertNear(m.vertices[0].globalX, 1150.0, 0.1, "suck t=1 x0");
+    assertNear(m.vertices[m.meshWidth * m.meshHeight - 1].globalY, 936.0, 0.1, "suck t=1 y1");
 }
 
 int main(void) {
