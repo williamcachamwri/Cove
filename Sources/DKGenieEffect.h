@@ -44,12 +44,19 @@ typedef struct {
 
 // Exact Dock.app per-effect duration table @ 0x10026603c (Genie=500ms, Scale=200ms, Suck=400ms)
 #define DK_MINIMIZE_EFFECT_DURATION_MS 500.0
+#define DK_SCALE_EFFECT_DURATION_MS    200.0
+#define DK_SUCK_EFFECT_DURATION_MS     400.0
 #define DK_GENIE_SHIFT_SLOWMO_FACTOR   10.0
 #define DK_GENIE_CTRL_SLOWMO_FACTOR    2.0
 
 // Exact Dock.app handleDockEventMinimizeWindow:context: (0x100090504..0x100090570)
 // Computes animation duration in milliseconds respecting Shift (10x) & Control (2x) modifiers.
 double DKResolveMinimizeDurationMs(bool shiftHeld, bool controlHeld, bool optionHeld, bool commandHeld);
+double DKResolveMinimizeDurationForEffectMs(DKMinimizeEffect effect,
+                                            bool shiftHeld,
+                                            bool controlHeld,
+                                            bool optionHeld,
+                                            bool commandHeld);
 
 // Exact Dock.app _handleMinimizeWindow:animate:duration: (0x100091f98..0x100091ff0)
 DKMinimizeDirection DKMinimizeDirectionForDockOrientation(DKOrientation orientation,
