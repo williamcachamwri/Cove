@@ -208,5 +208,140 @@ static const NSUInteger kMaxRecentApps = 3;
     [self.trashTile refreshIconForDarkAppearance:darkAppearance trashFull:self.trashMonitor.isTrashFull];
 }
 
+#pragma mark - Live NSWorkspace Process Tracking
+
+- (BOOL)shouldDisplayRunningApplication:(NSRunningApplication *)app {
+    if (!app || app.isTerminated) return NO;
+    if (app.activationPolicy != NSApplicationActivationPolicyRegular) return NO;
+    if ([app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) return NO;
+    return YES;
+}
+
+
+- (void)syncRunningApplications {
+    NSArray<NSRunningApplication *> *running = NSWorkspace.sharedWorkspace.runningApplications;
+
+    // Reset running flags on pinned apps
+    self.finderTile.running = YES;
+    self.finderTile.hiddenApp = NO;
+    self.finderTile.layer.dimmedForHiddenApp = NO;
+    for (DKTile *t in self.pinnedAppTiles) {
+        t.running = NO;
+        t.processPID = 0;
+        t.hiddenApp = NO;
+        t.layer.dimmedForHiddenApp = NO;
+    }
+
+    NSMutableDictionary<NSString *, DKTile *> *existingUnpinned = [NSMutableDictionary dictionary];
+    for (DKTile *t in self.runningUnpinnedTiles) {
+        if (t.bundleIdentifier) existingUnpinned[t.bundleIdentifier] = t;
+    }
+    NSMutableArray<DKTile *> *nextUnpinned = [NSMutableArray array];
+
+    for (NSRunningApplication *app in running) {
+        if (![self shouldDisplayRunningApplication:app]) continue;
+        NSString *bid = app.bundleIdentifier;
+        if ([bid isEqualToString:@"com.apple.finder"]) {
+            self.finderTile.processPID = app.processIdentifier;
+            self.finderTile.running = YES;
+            self.finderTile.hiddenApp = app.isHidden;
+            self.finderTile.layer.dimmedForHiddenApp = app.isHidden;
+            continue;
+        }
+
+        // Check pinned apps
+        DKTile *matched = nil;
+        for (DKTile *t in self.pinnedAppTiles) {
+            if ((bid.length > 0 && [t.bundleIdentifier isEqualToString:bid]) ||
+                (app.bundleURL.path.length > 0 && [t.path isEqualToString:app.bundleURL.path])) {
+                matched = t;
+                break;
+            }
+        }
+        if (matched) {
+            matched.running = YES;
+            matched.processPID = app.processIdentifier;
+            matched.hiddenApp = app.isHidden;
+            matched.layer.dimmedForHiddenApp = app.isHidden;
+            continue;
+        }
+
+        // Remove from recents if now actively running
+        if (bid.length > 0) {
+            [self removeRecentWithBundleID:bid];
+        }
+
+        DKTile *unpinned = bid ? existingUnpinned[bid] : nil;
+        if (!unpinned) {
+            unpinned = [[DKTile alloc] initWithKind:DKTileKindApplication];
+            unpinned.bundleIdentifier = bid;
+            unpinned.path = app.bundleURL.path;
+            unpinned.label = app.localizedName ?: (app.bundleURL.lastPathComponent.stringByDeletingPathExtension ?: @"App");
+            unpinned.pinned = NO;
+            [unpinned refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+        }
+        unpinned.running = YES;
+        unpinned.processPID = app.processIdentifier;
+        unpinned.hiddenApp = app.isHidden;
+        unpinned.layer.dimmedForHiddenApp = app.isHidden;
+        [nextUnpinned addObject:unpinned];
+    }
+
+    self.runningUnpinnedTiles = nextUnpinned;
+    [self applyFrontmostApplication:NSWorkspace.sharedWorkspace.frontmostApplication notify:NO];
+    [self recomposeTilesAndNotifyAnimate:YES];
+}
+
+- (void)applyFrontmostApplication:(nullable NSRunningApplication *)front notify:(BOOL)notify {
+    pid_t frontPID = front.processIdentifier;
+    NSString *frontBID = front.bundleIdentifier;
+    BOOL changed = NO;
+
+    NSArray<DKTile *> *candidates = self.composedTiles.count > 0 ? self.composedTiles : @[self.finderTile];
+    for (DKTile *t in candidates) {
+        if (t.kind != DKTileKindApplication) {
+            t.activeFrontmost = NO;
+            continue;
+        }
+        BOOL isFront = t.running &&
+            ((frontPID > 0 && t.processPID == frontPID) ||
+             (frontBID.length > 0 && [t.bundleIdentifier isEqualToString:frontBID]));
+        if (t.activeFrontmost != isFront) {
+            t.activeFrontmost = isFront;
+            t.layer.activeFrontmost = isFront;
+            changed = YES;
+        }
+    }
+    // Also update pinned + running unpinned arrays before recompose
+    for (DKTile *t in self.pinnedAppTiles) {
+        BOOL isFront = t.running &&
+            ((frontPID > 0 && t.processPID == frontPID) ||
+             (frontBID.length > 0 && [t.bundleIdentifier isEqualToString:frontBID]));
+        t.activeFrontmost = isFront;
+        t.layer.activeFrontmost = isFront;
+    }
+    for (DKTile *t in self.runningUnpinnedTiles) {
+        BOOL isFront = t.running &&
+            ((frontPID > 0 && t.processPID == frontPID) ||
+             (frontBID.length > 0 && [t.bundleIdentifier isEqualToString:frontBID]));
+        t.activeFrontmost = isFront;
+        t.layer.activeFrontmost = isFront;
+    }
+    BOOL finderFront = self.finderTile.running &&
+        ((frontPID > 0 && self.finderTile.processPID == frontPID) ||
+         [frontBID isEqualToString:@"com.apple.finder"]);
+    self.finderTile.activeFrontmost = finderFront;
+    self.finderTile.layer.activeFrontmost = finderFront;
+
+    if (notify && changed && [self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
+}
+
+- (void)workspaceDidActivate:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey] ?: NSWorkspace.sharedWorkspace.frontmostApplication;
+    [self applyFrontmostApplication:app notify:YES];
+}
+
 
 @end
