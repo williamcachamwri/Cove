@@ -328,5 +328,117 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     return menu;
 }
 
+#pragma mark - Primary Click & File Drops
+
+- (void)performPrimaryActionForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags {
+    if (!tile) return;
+
+    // Command-Click reveals app/file/folder in Finder (matching Dock behavior)
+    if ((flags & NSEventModifierFlagCommand) && tile.path.length > 0 && tile.kind != DKTileKindTrash) {
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:tile.path]]];
+        return;
+    }
+
+    if (tile.kind == DKTileKindFolder) {
+        if ([self.delegate respondsToSelector:@selector(actions:didRequestShowFolderStack:)]) {
+            [self.delegate actions:self didRequestShowFolderStack:tile];
+        } else if (tile.path.length > 0) {
+            [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:tile.path]];
+        }
+        return;
+    }
+
+    if (tile.kind == DKTileKindTrash) {
+        [self executeCommand:DKMenuCommandOpen forTile:tile];
+        return;
+    }
+
+    if (tile.kind == DKTileKindURL && tile.urlString.length > 0) {
+        NSURL *u = [NSURL URLWithString:tile.urlString];
+        if (u) [NSWorkspace.sharedWorkspace openURL:u];
+        return;
+    }
+
+    if (tile.kind == DKTileKindFile && tile.path.length > 0) {
+        [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:tile.path]];
+        return;
+    }
+
+    if (tile.kind == DKTileKindMinimizedWindow) {
+        if ([self.delegate respondsToSelector:@selector(actions:didRequestRestoreMinimizedWindowForTile:modifierFlags:)]) {
+            [self.delegate actions:self didRequestRestoreMinimizedWindowForTile:tile modifierFlags:flags];
+        }
+        return;
+    }
+
+    if (tile.kind == DKTileKindApplication || tile.kind == DKTileKindRecentApp) {
+        if ([self.delegate respondsToSelector:@selector(actions:didRequestRestoreHiddenAppForTile:modifierFlags:)] &&
+            [self.delegate actions:self didRequestRestoreHiddenAppForTile:tile modifierFlags:flags]) {
+            return;
+        }
+        [self openOrActivateApplicationTile:tile];
+    }
+}
+
+- (nullable NSRunningApplication *)runningAppForTile:(DKTile *)tile {
+    if (tile.processPID > 0) {
+        NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:tile.processPID];
+        if (a && !a.isTerminated) return a;
+    }
+    if (tile.bundleIdentifier.length > 0) {
+        NSArray<NSRunningApplication *> *list = [NSRunningApplication runningApplicationsWithBundleIdentifier:tile.bundleIdentifier];
+        if (list.count > 0) return list.firstObject;
+    }
+    return nil;
+}
+
+- (void)openOrActivateApplicationTile:(DKTile *)tile {
+    NSRunningApplication *running = [self runningAppForTile:tile];
+    if (running) {
+        if (tile.bounceMode != DKBounceModeNone &&
+            [self.delegate respondsToSelector:@selector(actions:didRequestStopBounceForTile:)]) {
+            [self.delegate actions:self didRequestStopBounceForTile:tile];
+        }
+        if (running.isHidden) {
+            [running unhide];
+        }
+        [running activateWithOptions:NSApplicationActivateAllWindows];
+        // Also send reopen via NSWorkspace so apps like Finder/Safari open a new window if none visible
+        NSURL *appURL = running.bundleURL ?: (tile.path.length > 0 ? [NSURL fileURLWithPath:tile.path] : nil);
+        if (appURL) {
+            NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+            cfg.activates = YES;
+            [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL configuration:cfg completionHandler:nil];
+        }
+        return;
+    }
+
+    NSURL *appURL = (tile.path.length > 0)
+        ? [NSURL fileURLWithPath:tile.path]
+        : (tile.bundleIdentifier.length > 0 ? [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:tile.bundleIdentifier] : nil);
+    if (!appURL) return;
+
+    BOOL shouldBounce = self.model.preferences.launchAnimation && !tile.suppressesLaunchBounce;
+    if (shouldBounce &&
+        [self.delegate respondsToSelector:@selector(actions:didRequestBounceForTile:)]) {
+        [self.delegate actions:self didRequestBounceForTile:tile];
+    }
+
+    NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+    cfg.activates = YES;
+    __weak typeof(self) weakSelf = self;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL configuration:cfg completionHandler:^(NSRunningApplication * _Nullable app, NSError * _Nullable error) {
+        (void)app;
+        (void)error;
+        if (!shouldBounce) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s && [s.delegate respondsToSelector:@selector(actions:didRequestStopBounceForTile:)]) {
+                [s.delegate actions:s didRequestStopBounceForTile:tile];
+            }
+        });
+    }];
+}
+
 
 @end
