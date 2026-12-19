@@ -1,0 +1,116 @@
+#import "DKGenieOverlayController.h"
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
+#import <math.h>
+#import <simd/simd.h>
+
+typedef uint32_t DKSLSConnectionID;
+typedef DKSLSConnectionID (*DKSLSMainConnectionIDFn)(void);
+typedef CFArrayRef _Nullable (*DKSLSHWCaptureWindowListFn)(DKSLSConnectionID cid,
+                                                           const uint32_t *wids,
+                                                           int count,
+                                                           uint32_t options);
+
+typedef struct {
+    simd_float2 position;
+    simd_float2 uv;
+    simd_float2 winSize;
+    float alpha;
+    float isShadow;
+} DKGenieGPUVertex;
+
+static NSString *const kDKGenieMetalShaderSource =
+    @"#include <metal_stdlib>\n"
+     "using namespace metal;\n"
+     "struct VertexIn {\n"
+     "    float2 position;\n"
+     "    float2 uv;\n"
+     "    float2 winSize;\n"
+     "    float alpha;\n"
+     "    float isShadow;\n"
+     "};\n"
+     "struct VertexOut {\n"
+     "    float4 position [[position]];\n"
+     "    float2 uv;\n"
+     "    float2 winSize;\n"
+     "    float alpha;\n"
+     "    float isShadow;\n"
+     "};\n"
+     "vertex VertexOut dk_genie_vertex(const device VertexIn *verts [[buffer(0)]],\n"
+     "                                 uint vid [[vertex_id]]) {\n"
+     "    VertexOut out;\n"
+     "    out.position = float4(verts[vid].position, 0.0, 1.0);\n"
+     "    out.uv = verts[vid].uv;\n"
+     "    out.winSize = verts[vid].winSize;\n"
+     "    out.alpha = verts[vid].alpha;\n"
+     "    out.isShadow = verts[vid].isShadow;\n"
+     "    return out;\n"
+     "}\n"
+     "// Signed distance to a rounded window rectangle in pixel space\n"
+     "static inline float dk_rrect_sdf(float2 p, float2 halfSize, float radius) {\n"
+     "    float2 q = abs(p) - (halfSize - float2(radius));\n"
+     "    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;\n"
+     "}\n"
+     "fragment float4 dk_genie_fragment(VertexOut in [[stage_in]],\n"
+     "                                  texture2d<float> tex [[texture(0)]],\n"
+     "                                  sampler samp [[sampler(0)]]) {\n"
+     "    float2 halfSz = max(in.winSize * 0.5, float2(1.0));\n"
+     "    float2 p = (in.uv - 0.5) * in.winSize;\n"
+     "    if (in.isShadow > 0.5) {\n"
+     "        // Soft macOS 27 elevation shadow hugging the warped rounded window\n"
+     "        float shadowRadius = min(10.0, min(halfSz.x, halfSz.y) * 0.25);\n"
+     "        float sd = dk_rrect_sdf(p, halfSz, shadowRadius);\n"
+     "        float blur = 26.0;\n"
+     "        float mask = 1.0 - smoothstep(-5.0, blur, sd);\n"
+     "        float a = mask * mask * in.alpha;\n"
+     "        return float4(0.0, 0.0, 0.0, a);\n"
+     "    }\n"
+     "    // Preserve native captured window corner alpha while gently anti-aliasing fallback edges\n"
+     "    float edgeRadius = min(10.0, min(halfSz.x, halfSz.y) * 0.22);\n"
+     "    float d = dk_rrect_sdf(p, halfSz, edgeRadius);\n"
+     "    float aa = 1.0 - smoothstep(-0.75, 0.85, d);\n"
+     "    if (aa <= 0.001) return float4(0.0);\n"
+     "    float4 c = tex.sample(samp, clamp(in.uv, 0.0, 1.0));\n"
+     "    return c * (in.alpha * aa);\n"
+     "}\n";
+
+@interface DKGenieActiveAnim : NSObject
+@property (nonatomic, strong) id<MTLTexture> texture;
+@property (nonatomic, assign) CGRect srcRectQuartz;
+@property (nonatomic, copy) CGRect (^dstRectProvider)(void);
+@property (nonatomic, assign) DKOrientation orientation;
+@property (nonatomic, assign) DKMinimizeEffect effect;
+@property (nonatomic, assign) BOOL minimizing;
+@property (nonatomic, assign) BOOL fadeOutAtEnd;
+@property (nonatomic, assign) double startTimeSec;
+@property (nonatomic, assign) double durationSec;
+@property (nonatomic, assign) BOOL firstFrameFired;
+@property (nonatomic, assign) BOOL completionFired;
+@property (nonatomic, assign) double finishedAtSec;
+@property (nonatomic, copy, nullable) void (^onFirstFrame)(void);
+@property (nonatomic, copy, nullable) void (^onProgress)(float progress);
+@property (nonatomic, copy, nullable) void (^completion)(void);
+@end
+
+@implementation DKGenieActiveAnim
+@end
+
+@interface DKGenieOverlayController ()
+@property (nonatomic, strong, nullable) id<MTLDevice> device;
+@property (nonatomic, strong, nullable) id<MTLCommandQueue> commandQueue;
+@property (nonatomic, strong, nullable) id<MTLRenderPipelineState> pipelineState;
+@property (nonatomic, strong, nullable) id<MTLSamplerState> samplerState;
+@property (nonatomic, copy, nullable) NSArray<id<MTLBuffer>> *vertexRing;
+@property (nonatomic, assign) NSUInteger vertexRingIndex;
+
+@property (nonatomic, strong, nullable) NSWindow *overlayWindow;
+@property (nonatomic, strong, nullable) CAMetalLayer *metalLayer;
+@property (nonatomic, assign) CGRect overlayQuartzRect;
+@property (nonatomic, assign) CGFloat overlayScale;
+
+@property (nonatomic, strong) NSMutableArray<DKGenieActiveAnim *> *activeAnims;
+@property (nonatomic, strong, nullable) CADisplayLink *displayLink;
+@property (nonatomic, strong, nullable) NSTimer *fallbackTimer;
+@end
+
