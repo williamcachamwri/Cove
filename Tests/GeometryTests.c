@@ -212,6 +212,74 @@ static void testStacksProgressIndicator(void) {
     assertNear(mpOuts[2].frame.x1, mpOuts[3].frame.x0, 0.05, "zero-gap right seam after Mini Player");
 }
 
+static void testExactGenieScaleAndSuckMeshes(void) {
+    // Exact duration & modifier multipliers (0x100090504..0x100090570)
+    assertNear(DKResolveMinimizeDurationMs(false, false, false, false), 500.0, 1e-4, "base minimize dur 500ms");
+    assertNear(DKResolveMinimizeDurationMs(true,  false, false, false), 5000.0, 1e-4, "Shift slow-mo 10x");
+    assertNear(DKResolveMinimizeDurationMs(false, true,  false, false), 1000.0, 1e-4, "Control slow-mo 2x");
+    assertNear(DKResolveMinimizeDurationMs(true,  true,  false, false), 10000.0, 1e-4, "Shift+Ctrl slow-mo 20x");
+    assertNear(DKResolveMinimizeDurationMs(true,  false, false, true),  500.0, 1e-4, "Cmd+Shift stays 500ms");
+
+    // Exact per-effect duration table (0x10026603c: Genie=500ms, Scale=200ms, Suck=400ms)
+    assertNear(DKResolveMinimizeDurationForEffectMs(DKMinimizeEffectGenie, false, false, false, false), 500.0, 1e-4, "Genie 500ms");
+    assertNear(DKResolveMinimizeDurationForEffectMs(DKMinimizeEffectScale, false, false, false, false), 200.0, 1e-4, "Scale 200ms");
+    assertNear(DKResolveMinimizeDurationForEffectMs(DKMinimizeEffectSuck,  false, false, false, false), 400.0, 1e-4, "Suck 400ms");
+    assertNear(DKResolveMinimizeDurationForEffectMs(DKMinimizeEffectScale, true,  false, false, false), 2000.0, 1e-4, "Scale+Shift 2000ms");
+    assertNear(DKResolveMinimizeDurationForEffectMs(DKMinimizeEffectSuck,  false, true,  false, false), 800.0, 1e-4, "Suck+Ctrl 800ms");
+
+    // Direction resolution (0x100091f98..0x100091ff0)
+    CGRect srcB = CGRectMake(200, 120, 900, 600);
+    CGRect dstB = CGRectMake(1150, 880, 56, 56);
+    assert(DKMinimizeDirectionForDockOrientation(DKOrientationBottom, srcB, dstB) == DKMinimizeDirectionBottom);
+    assert(DKMinimizeDirectionForDockOrientation(DKOrientationLeft, srcB, CGRectMake(12, 650, 56, 56)) == DKMinimizeDirectionLeft);
+    assert(DKMinimizeDirectionForDockOrientation(DKOrientationRight, srcB, CGRectMake(1440, 650, 56, 56)) == DKMinimizeDirectionRight);
+
+    // Bottom Genie: exact boundary fidelity at t=0 and t=1, funnel pinch at t=0.25/0.50/0.75
+    DKWarpMesh m;
+    assert(DKComputeGenieMesh(srcB, dstB, DKMinimizeDirectionBottom, 0.0f, &m));
+    assert(m.meshWidth == 2 && m.meshHeight >= 2);
+    assertNear(m.vertices[0].globalX, 200.0, 0.05, "genie bottom t=0 top-left X");
+    assertNear(m.vertices[0].globalY, 120.0, 0.05, "genie bottom t=0 top-left Y");
+    assertNear(m.vertices[1].globalX, 1100.0, 0.05, "genie bottom t=0 top-right X");
+    assertNear(m.vertices[(m.meshHeight - 1) * 2 + 0].globalY, 720.0, 0.05, "genie bottom t=0 bottom Y");
+
+    // Mid-pinch (t=0.25): top stays anchored while bottom pinches inward forming classic Genie funnel!
+    assert(DKComputeGenieMesh(srcB, dstB, DKMinimizeDirectionBottom, 0.25f, &m));
+    assert(m.meshHeight >= 8);
+    float topW25 = m.vertices[1].globalX - m.vertices[0].globalX;
+    float botW25 = m.vertices[(m.meshHeight - 1) * 2 + 1].globalX - m.vertices[(m.meshHeight - 1) * 2 + 0].globalX;
+    assertNear(topW25, 900.0, 1.0, "genie bottom t=0.25 top anchored");
+    assert(botW25 < topW25 * 0.75f);
+
+    // End (t=1.0): lands pixel-exact inside destination Dock tile
+    assert(DKComputeGenieMesh(srcB, dstB, DKMinimizeDirectionBottom, 1.0f, &m));
+    assertNear(m.vertices[0].globalX, 1150.0, 0.1, "genie bottom t=1 top-left X");
+    assertNear(m.vertices[0].globalY, 880.0, 0.1, "genie bottom t=1 top-left Y");
+    assertNear(m.vertices[1].globalX, 1206.0, 0.1, "genie bottom t=1 top-right X");
+    assertNear(m.vertices[(m.meshHeight - 1) * 2 + 1].globalY, 936.0, 0.1, "genie bottom t=1 bottom Y");
+
+    // Left & Right Genie exact endpoints
+    CGRect dstL = CGRectMake(12, 650, 56, 56);
+    assert(DKComputeGenieMesh(srcB, dstL, DKMinimizeDirectionLeft, 1.0f, &m));
+    assert(m.meshHeight == 2 && m.meshWidth >= 2);
+    assertNear(m.vertices[0].globalX, 12.0, 0.1, "genie left t=1 X0");
+    assertNear(m.vertices[m.meshWidth - 1].globalX, 68.0, 0.1, "genie left t=1 X1");
+
+    CGRect dstR = CGRectMake(1440, 650, 56, 56);
+    assert(DKComputeGenieMesh(srcB, dstR, DKMinimizeDirectionRight, 1.0f, &m));
+    assert(m.meshHeight == 2 && m.meshWidth >= 2);
+    assertNear(m.vertices[0].globalX, 1440.0, 0.1, "genie right t=1 X0");
+    assertNear(m.vertices[m.meshWidth - 1].globalX, 1496.0, 0.1, "genie right t=1 X1");
+
+    // Overlapping window (bottom crosses below dock edge) remains finite and bounded
+    CGRect overlapSrc = CGRectMake(200, 400, 800, 520);
+    assert(DKComputeGenieMesh(overlapSrc, dstB, DKMinimizeDirectionBottom, 0.5f, &m));
+    for (uint32_t i = 0; i < m.meshWidth * m.meshHeight; ++i) {
+        assert(isfinite(m.vertices[i].globalX) && isfinite(m.vertices[i].globalY));
+    }
+
+
+}
 
 int main(void) {
     testAnimatedProperty();
@@ -219,6 +287,7 @@ int main(void) {
     testExactFisheyeWarpAndZeroGap();
     testBouncePhysics();
     testStacksProgressIndicator();
+    testExactGenieScaleAndSuckMeshes();
     printf("GeometryTests: ALL PASSED\n");
     return 0;
 }
