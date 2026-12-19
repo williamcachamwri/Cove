@@ -352,5 +352,126 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     [self.distObservers removeAllObjects];
 }
 
+- (void)tearDownStreamHelperOnWorker {
+    if (self.outputPipe) {
+        self.outputPipe.fileHandleForReading.readabilityHandler = nil;
+    }
+    if (self.errorPipe) {
+        self.errorPipe.fileHandleForReading.readabilityHandler = nil;
+    }
+    if (self.streamTask) {
+        self.streamTask.terminationHandler = nil;
+        if (self.streamTask.isRunning) {
+            [self.streamTask terminate];
+        }
+    }
+    self.streamTask = nil;
+    self.outputPipe = nil;
+    self.errorPipe = nil;
+    [self.lineBuffer setLength:0];
+}
+
+- (void)launchStreamHelperOnWorker {
+    if (!self.workerMonitoring) return;
+    [self tearDownStreamHelperOnWorker];
+
+    NSArray<NSString *> *args = [self adapterArgumentsForSubcommand:@[
+        @"stream", @"--no-diff", @"--debounce=35", @"--micros"
+    ]];
+    if (!args) return;
+
+    NSTask *task = [[NSTask alloc] init];
+    NSPipe *outPipe = [NSPipe pipe];
+    NSPipe *errPipe = [NSPipe pipe];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/perl"];
+    task.arguments = args;
+    task.standardOutput = outPipe;
+    task.standardError = errPipe;
+
+    __weak typeof(self) weakSelf = self;
+    task.terminationHandler = ^(NSTask * _Nonnull finished) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        dispatch_async(s.workerQueue, ^{
+            if (s.streamTask != finished) return;
+            [s tearDownStreamHelperOnWorker];
+            if (!s.workerMonitoring) return;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1200 * NSEC_PER_MSEC)), s.workerQueue, ^{
+                [s launchStreamHelperOnWorker];
+            });
+        });
+    };
+
+    NSError *err = nil;
+    if (![task launchAndReturnError:&err]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)), self.workerQueue, ^{
+            [weakSelf launchStreamHelperOnWorker];
+        });
+        return;
+    }
+
+    self.streamTask = task;
+    self.outputPipe = outPipe;
+    self.errorPipe = errPipe;
+
+    outPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle * _Nonnull handle) {
+        NSData *chunk = handle.availableData;
+        if (chunk.length == 0) {
+            handle.readabilityHandler = nil;
+            return;
+        }
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        dispatch_async(s.workerQueue, ^{
+            [s consumeOutputChunkOnWorker:chunk];
+        });
+    };
+
+    // Drain stderr silently so helper never blocks on a full pipe
+    errPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle * _Nonnull handle) {
+        NSData *chunk = handle.availableData;
+        if (chunk.length == 0) {
+            handle.readabilityHandler = nil;
+        }
+    };
+}
+
+- (void)triggerOneShotRefreshIfNeeded {
+    // Only used if stream helper isn't currently running
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.workerQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.workerMonitoring) return;
+        if (s.streamTask && s.streamTask.isRunning) return;
+        [s launchStreamHelperOnWorker];
+    });
+}
+
+- (void)consumeOutputChunkOnWorker:(NSData *)chunk {
+    if (!self.workerMonitoring || chunk.length == 0) return;
+    [self.lineBuffer appendData:chunk];
+
+    const uint8_t newline = '\n';
+    while (self.lineBuffer.length > 0) {
+        const uint8_t *bytes = (const uint8_t *)self.lineBuffer.bytes;
+        const uint8_t *nl = memchr(bytes, newline, self.lineBuffer.length);
+        if (!nl) break;
+
+        NSUInteger lineLen = (NSUInteger)(nl - bytes);
+        if (lineLen > 0) {
+            NSString *line = [[NSString alloc] initWithBytes:bytes length:lineLen encoding:NSUTF8StringEncoding];
+            if (line.length > 0) {
+                [self processAdapterLineOnWorker:line];
+            }
+        }
+        [self.lineBuffer replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
+    }
+
+    // Defensive cap against malformed un-terminated output
+    if (self.lineBuffer.length > 8 * 1024 * 1024) {
+        [self.lineBuffer setLength:0];
+    }
+}
+
 
 @end
