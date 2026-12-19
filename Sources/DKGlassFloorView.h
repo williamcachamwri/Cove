@@ -1,0 +1,47 @@
+#import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import "DKTypes.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+typedef NS_ENUM(NSInteger, DKGlassStyle) {
+    DKGlassStyleDockFloor = 0,
+    DKGlassStyleTooltipPill = 1,
+};
+
+// 100% Pure Objective-C Liquid Glass floor using AppKit NSGlassEffectView (macOS 26+/27)
+// + calibrated CABackdropLayer glassBackground optics mirroring ModernFloorLayer
+// (GlassMaterialProvider.Configuration.dock) & ECCartoucheGlassLayerController
+// (GlassMaterialProvider.Configuration.cartouchePopover).
+@interface DKGlassFloorView : NSView
+
+@property (nonatomic, assign) CGFloat cornerRadius;
+@property (nonatomic, assign) BOOL darkAppearance;
+@property (nonatomic, assign) DKGlassStyle glassStyle;
+@property (nonatomic, readonly) BOOL usesNativeGlassEffectView;
+@property (nonatomic, readonly) BOOL opticsTuned;
+
+- (void)refreshOptics;
++ (BOOL)tuneGlassOpticsInLayerTree:(nullable CALayer *)rootLayer;
++ (BOOL)tuneGlassOpticsInLayerTree:(nullable CALayer *)rootLayer darkAppearance:(BOOL)darkAppearance;
++ (BOOL)tuneGlassOpticsInLayerTree:(nullable CALayer *)rootLayer darkAppearance:(BOOL)darkAppearance style:(DKGlassStyle)style;
+
+@end
+
+// Mirrors DOCKLabelLayer (0x10003ec8c / 0x100014588) & ECCartoucheGlassLayerController:
+// Floating glass pill tooltip positioned above/beside the hovered tile.
+@interface DKLabelWindow : NSPanel
+
+@property (nonatomic, readonly) NSTextField *titleField;
+@property (nonatomic, readonly) NSTextField *subtitleField;
+
+- (void)showLabel:(NSString *)title
+   secondaryLabel:(nullable NSString *)subtitle
+      forTileRect:(NSRect)tileScreenRect
+      orientation:(DKOrientation)orientation
+           screen:(NSScreen *)screen;
+- (void)hideTooltip;
+
+@end
+
+NS_ASSUME_NONNULL_END
