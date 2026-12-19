@@ -119,6 +119,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _showRecents = YES;
         _showMiniPlayer = YES;
         _minimizeToApplication = NO;
+        _showHidden = NO;
         _enablePressScale = NO;
         _persistentApps = @[];
         _persistentOthers = @[];
@@ -169,6 +170,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     if ([d objectForKey:@"show-recents"]) self.showRecents = [d boolForKey:@"show-recents"];
     if ([d objectForKey:@"show-mini-player"]) self.showMiniPlayer = [d boolForKey:@"show-mini-player"];
     if ([d objectForKey:@"minimize-to-application"]) self.minimizeToApplication = [d boolForKey:@"minimize-to-application"];
+    if ([d objectForKey:@"showhidden"]) self.showHidden = [d boolForKey:@"showhidden"];
     if ([d objectForKey:@"press-scale"]) self.enablePressScale = [d boolForKey:@"press-scale"];
 
     NSArray *rawApps = [d arrayForKey:@"persistent-apps"];
@@ -204,6 +206,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     [d setBool:self.showRecents forKey:@"show-recents"];
     [d setBool:self.showMiniPlayer forKey:@"show-mini-player"];
     [d setBool:self.minimizeToApplication forKey:@"minimize-to-application"];
+    [d setBool:self.showHidden forKey:@"showhidden"];
     [d setBool:self.enablePressScale forKey:@"press-scale"];
 
     NSMutableArray *apps = [NSMutableArray arrayWithCapacity:self.persistentApps.count];
@@ -328,6 +331,9 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     }
     if ([sys[@"minimize-to-application"] isKindOfClass:[NSNumber class]]) {
         self.minimizeToApplication = [sys[@"minimize-to-application"] boolValue];
+    }
+    if ([sys[@"showhidden"] isKindOfClass:[NSNumber class]]) {
+        self.showHidden = [sys[@"showhidden"] boolValue];
     }
 
     if (!replaceLayout) {
