@@ -268,4 +268,165 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     self.persistentOthers = others;
 }
 
+- (BOOL)importFromSystemDockReplacingLayout:(BOOL)replaceLayout {
+    NSDictionary<NSString *, id> *sys = [NSUserDefaults.standardUserDefaults persistentDomainForName:@"com.apple.dock"];
+    if (![sys isKindOfClass:[NSDictionary class]] || sys.count == 0) {
+        return NO;
+    }
+
+    NSString *orient = sys[@"orientation"];
+    if ([orient isKindOfClass:[NSString class]]) {
+        if ([orient isEqualToString:@"left"]) self.orientation = DKOrientationLeft;
+        else if ([orient isEqualToString:@"right"]) self.orientation = DKOrientationRight;
+        else self.orientation = DKOrientationBottom;
+    }
+
+    NSNumber *ts = sys[@"tilesize"];
+    if ([ts isKindOfClass:[NSNumber class]]) {
+        self.tileSize = fminf(DK_TILE_SIZE_MAX, fmaxf(DK_TILE_SIZE_MIN, ts.floatValue));
+    }
+
+    NSNumber *ls = sys[@"largesize"];
+    if ([ls isKindOfClass:[NSNumber class]] && ls.floatValue > self.tileSize) {
+        self.largeSize = fminf(DK_LARGE_SIZE_MAX, ls.floatValue);
+    } else {
+        // Fallback when com.apple.dock largesize <= tilesize
+        self.largeSize = fminf(DK_LARGE_SIZE_MAX, roundf(self.tileSize * 1.65f));
+    }
+
+    if ([sys[@"magnification"] isKindOfClass:[NSNumber class]]) {
+        self.magnification = [sys[@"magnification"] boolValue];
+    }
+    if ([sys[@"autohide"] isKindOfClass:[NSNumber class]]) {
+        self.autohide = [sys[@"autohide"] boolValue];
+    }
+    if ([sys[@"autohide-delay"] isKindOfClass:[NSNumber class]]) {
+        self.autohideDelay = fmaxf(0.0f, [sys[@"autohide-delay"] floatValue]);
+    }
+    if ([sys[@"autohide-time-modifier"] isKindOfClass:[NSNumber class]]) {
+        self.autohideTimeModifier = fmaxf(0.0f, [sys[@"autohide-time-modifier"] floatValue]);
+    }
+    if ([sys[@"mineffect"] isKindOfClass:[NSString class]]) {
+        NSString *eff = sys[@"mineffect"];
+        if ([eff isEqualToString:@"scale"]) {
+            self.minimizeEffect = DKMinimizeEffectScale;
+        } else if ([eff isEqualToString:@"suck"]) {
+            self.minimizeEffect = DKMinimizeEffectSuck;
+        } else {
+            self.minimizeEffect = DKMinimizeEffectGenie;
+        }
+    }
+    // Mirror com.apple.dock's exact launchanim setting (note: modal/attention bounces remain active even when launchanim=0)
+    if ([sys[@"launchanim"] isKindOfClass:[NSNumber class]]) {
+        self.launchAnimation = [sys[@"launchanim"] boolValue];
+    }
+    if ([sys[@"show-process-indicators"] isKindOfClass:[NSNumber class]]) {
+        self.showProcessIndicators = [sys[@"show-process-indicators"] boolValue];
+    }
+    if ([sys[@"show-recents"] isKindOfClass:[NSNumber class]]) {
+        self.showRecents = [sys[@"show-recents"] boolValue];
+    }
+    if ([sys[@"minimize-to-application"] isKindOfClass:[NSNumber class]]) {
+        self.minimizeToApplication = [sys[@"minimize-to-application"] boolValue];
+    }
+
+    if (!replaceLayout) {
+        return YES;
+    }
+
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<DKTileRecord *> *apps = [NSMutableArray array];
+    NSArray *rawApps = sys[@"persistent-apps"];
+    if ([rawApps isKindOfClass:[NSArray class]]) {
+        for (id entry in rawApps) {
+            if (![entry isKindOfClass:[NSDictionary class]]) continue;
+            NSString *tileType = entry[@"tile-type"];
+            if ([tileType isEqualToString:@"spacer-tile"] || [tileType isEqualToString:@"small-spacer-tile"]) {
+                DKTileRecord *sp = [[DKTileRecord alloc] init];
+                sp.kind = DKTileKindSpacer;
+                sp.smallSpacer = [tileType isEqualToString:@"small-spacer-tile"];
+                sp.label = @"";
+                [apps addObject:sp];
+                continue;
+            }
+            NSDictionary *td = entry[@"tile-data"];
+            if (![td isKindOfClass:[NSDictionary class]]) continue;
+            NSString *path = DKPathFromDockFileData(td[@"file-data"]);
+            if (path.length == 0) continue;
+            DKTileRecord *r = [[DKTileRecord alloc] init];
+            r.kind = DKTileKindApplication;
+            r.path = path;
+            r.bundleIdentifier = [td[@"bundle-identifier"] isKindOfClass:[NSString class]]
+                ? td[@"bundle-identifier"]
+                : [NSBundle bundleWithPath:path].bundleIdentifier;
+            r.label = [td[@"file-label"] isKindOfClass:[NSString class]]
+                ? td[@"file-label"]
+                : [fm displayNameAtPath:path];
+            r.pinned = YES;
+            [apps addObject:r];
+        }
+    }
+
+    NSMutableArray<DKTileRecord *> *others = [NSMutableArray array];
+    NSArray *rawOthers = sys[@"persistent-others"];
+    if ([rawOthers isKindOfClass:[NSArray class]]) {
+        for (id entry in rawOthers) {
+            if (![entry isKindOfClass:[NSDictionary class]]) continue;
+            NSString *tileType = entry[@"tile-type"];
+            if ([tileType isEqualToString:@"spacer-tile"] || [tileType isEqualToString:@"small-spacer-tile"]) {
+                DKTileRecord *sp = [[DKTileRecord alloc] init];
+                sp.kind = DKTileKindSpacer;
+                sp.smallSpacer = [tileType isEqualToString:@"small-spacer-tile"];
+                sp.label = @"";
+                [others addObject:sp];
+                continue;
+            }
+            NSDictionary *td = entry[@"tile-data"];
+            if (![td isKindOfClass:[NSDictionary class]]) continue;
+            if ([tileType isEqualToString:@"url-tile"]) {
+                NSString *urlStr = DKPathFromDockFileData(td[@"url"]);
+                if (urlStr.length == 0) continue;
+                DKTileRecord *r = [[DKTileRecord alloc] init];
+                r.kind = DKTileKindURL;
+                r.urlString = urlStr;
+                r.label = [td[@"label"] isKindOfClass:[NSString class]] ? td[@"label"] : urlStr;
+                [others addObject:r];
+                continue;
+            }
+            NSString *path = DKPathFromDockFileData(td[@"file-data"]);
+            if (path.length == 0) continue;
+            BOOL isDir = NO;
+            [fm fileExistsAtPath:path isDirectory:&isDir];
+            DKTileRecord *r = [[DKTileRecord alloc] init];
+            r.kind = ([tileType isEqualToString:@"directory-tile"] || isDir) ? DKTileKindFolder : DKTileKindFile;
+            r.path = path;
+            r.label = [td[@"file-label"] isKindOfClass:[NSString class]] ? td[@"file-label"] : [fm displayNameAtPath:path];
+            NSNumber *showas = td[@"showas"];
+            if ([showas isKindOfClass:[NSNumber class]]) {
+                NSInteger v = showas.integerValue;
+                if (v == 1) r.showAs = DKStackShowAsFan;
+                else if (v == 2) r.showAs = DKStackShowAsGrid;
+                else if (v == 3) r.showAs = DKStackShowAsList;
+                else r.showAs = DKStackShowAsAutomatic;
+            }
+            NSNumber *displayas = td[@"displayas"];
+            if ([displayas isKindOfClass:[NSNumber class]]) {
+                r.displayAs = (displayas.integerValue == 1) ? DKStackDisplayAsFolder : DKStackDisplayAsStack;
+            }
+            NSNumber *arr = td[@"arrangement"];
+            if ([arr isKindOfClass:[NSNumber class]]) {
+                NSInteger a = arr.integerValue;
+                if (a >= 1 && a <= 5) r.sortBy = (DKStackSortBy)a;
+            }
+            [others addObject:r];
+        }
+    }
+
+    if (apps.count > 0 || others.count > 0) {
+        self.persistentApps = apps;
+        self.persistentOthers = others;
+    }
+    return YES;
+}
+
 @end
