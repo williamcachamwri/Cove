@@ -1678,5 +1678,26 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self applyLiveAttention];
 }
 
+- (void)actions:(DKActions *)actions didRequestShowFolderStack:(DKTile *)tile {
+    (void)actions;
+    [self.labelWindow hideTooltip];
+    NSScreen *screen = [self targetScreen];
+    if (!screen) return;
+    NSRect winFrame = self.dockWindow.frame;
+    NSRect screenTile = NSOffsetRect(tile.currentFrame, winFrame.origin.x, winFrame.origin.y);
+    [self.stackController toggleStackForTile:tile
+                            anchorScreenRect:screenTile
+                                 orientation:self.model.preferences.orientation
+                                      screen:screen];
+    if (self.stackController.isExpanded) {
+        self.stackOpenFreeze = YES;
+        [self freezeFisheyeInPlaceAtScreenPoint:NSMakePoint(NSMidX(screenTile), NSMidY(screenTile))];
+        [self relayoutImmediate];
+    } else {
+        self.stackOpenFreeze = NO;
+        [self reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+    }
+}
+
 
 @end
