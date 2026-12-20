@@ -459,5 +459,40 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     return (CGFloat)self.miniPlayerSpringPos;
 }
 
+#pragma mark - Inline Mini Player Lifecycle (Now Playing Show / Track Switch / Smooth Hide)
+
+- (void)setMiniPlayerVisible:(BOOL)visible {
+    double nextTarget = (visible && self.model.preferences.showMiniPlayer) ? 1.0 : 0.0;
+    if (fabs(self.miniPlayerTarget - nextTarget) < 0.001) return;
+    self.miniPlayerTarget = nextTarget;
+    self.miniPlayerLayer.closingTransition = (nextTarget < 0.5);
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.miniPlayerSpringPos = nextTarget;
+        self.miniPlayerSpringVel = 0.0;
+        self.miniPlayerLayer.revealProgress = (CGFloat)nextTarget;
+        [self relayoutImmediate];
+        return;
+    }
+    self.lastFrameTimeSec = CACurrentMediaTime();
+    [self wakeupAnimationLoop];
+}
+
+- (void)scheduleMiniPlayerHideAfterDelay:(NSTimeInterval)delay {
+    [self.miniPlayerHideTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.miniPlayerHideTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.miniPlayerHideTimer = nil;
+        if (s.pointerInsideMiniPlayer && s.nowPlayingMonitor.currentSnapshot.hasVisibleMetadata) {
+            return;
+        }
+        if (!s.nowPlayingMonitor.currentSnapshot || !s.nowPlayingMonitor.currentSnapshot.playing) {
+            [s setMiniPlayerVisible:NO];
+        }
+    }];
+}
+
 
 @end
