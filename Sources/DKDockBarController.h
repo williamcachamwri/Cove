@@ -59,6 +59,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)presentHoverWindowPreviewForTile:(DKTile *)tile;
 - (NSRect)dockInteractiveScreenRect;
 - (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt;
+- (NSTimeInterval)menuPopupInterval;
+- (BOOL)hasPendingLongPressMenuTimer;
 
 @end
 

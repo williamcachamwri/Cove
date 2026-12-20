@@ -1,7 +1,34 @@
 #import "DKSystemObserver.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <dlfcn.h>
 #import <math.h>
+
+typedef int32_t (*DKCGSDefaultConnFn)(void);
+typedef Boolean (*DKCGSEventIsAppUnresponsiveFn)(int32_t cid, const ProcessSerialNumber *psn);
+typedef OSStatus (*DKGetProcessForPIDFn)(pid_t pid, ProcessSerialNumber *psn);
+
+static BOOL DKCheckProcessUnresponsiveCGS(pid_t pid) {
+    if (pid <= 0) return NO;
+    static DKCGSDefaultConnFn sConnFn = NULL;
+    static DKCGSEventIsAppUnresponsiveFn sUnrespFn = NULL;
+    static DKGetProcessForPIDFn sPsnFn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sConnFn = (DKCGSDefaultConnFn)dlsym(RTLD_DEFAULT, "CGSDefaultConnectionForThread");
+        if (!sConnFn) {
+            sConnFn = (DKCGSDefaultConnFn)dlsym(RTLD_DEFAULT, "_CGSDefaultConnection");
+        }
+        sUnrespFn = (DKCGSEventIsAppUnresponsiveFn)dlsym(RTLD_DEFAULT, "CGSEventIsAppUnresponsive");
+        sPsnFn = (DKGetProcessForPIDFn)dlsym(RTLD_DEFAULT, "GetProcessForPID");
+    });
+    if (!sConnFn || !sUnrespFn || !sPsnFn) return NO;
+    ProcessSerialNumber psn = { 0, kNoProcess };
+    if (sPsnFn(pid, &psn) != noErr) return NO;
+    int32_t cid = sConnFn();
+    if (cid == 0) return NO;
+    return sUnrespFn(cid, &psn) ? YES : NO;
+}
 
 static NSString * _Nullable DKCopyAXStringAttribute(AXUIElementRef element, CFStringRef attr) {
     CFTypeRef val = NULL;
@@ -86,6 +113,8 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *lastBadgesByTitle;
 @property (nonatomic, copy) NSSet<NSString *> *lastAttentionBundleIDs;
 @property (nonatomic, copy) NSSet<NSNumber *> *lastAttentionPIDs;
+@property (nonatomic, copy) NSSet<NSNumber *> *lastUnresponsivePIDs;
+@property (nonatomic, copy) NSSet<NSString *> *lastUnresponsiveBundleIDs;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *acknowledgedModalCountByPID;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lastDockBounceTimeByBID;
 @property (nonatomic, assign) pid_t frontmostPID;
@@ -102,6 +131,8 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
         _lastBadgesByTitle = @{};
         _lastAttentionBundleIDs = [NSSet set];
         _lastAttentionPIDs = [NSSet set];
+        _lastUnresponsivePIDs = [NSSet set];
+        _lastUnresponsiveBundleIDs = [NSSet set];
         _acknowledgedModalCountByPID = [NSMutableDictionary dictionary];
         _lastDockBounceTimeByBID = [NSMutableDictionary dictionary];
         _frontmostPID = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
@@ -211,6 +242,10 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
     });
 }
 
++ (BOOL)isProcessUnresponsiveForPID:(pid_t)pid {
+    return DKCheckProcessUnresponsiveCGS(pid);
+}
+
 #pragma mark - Poll Worker (Runs Strictly on pollQueue)
 
 - (BOOL)windowElementHasModalOrSheet:(AXUIElementRef)winEl {
@@ -285,6 +320,20 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
     NSMutableDictionary<NSString *, NSString *> *badgesByTitle = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSNumber *> *modalCountByPID = [NSMutableDictionary dictionary];
     NSMutableSet<NSString *> *dockBouncingBIDs = [NSMutableSet set];
+    NSMutableSet<NSNumber *> *unrespPIDs = [NSMutableSet set];
+    NSMutableSet<NSString *> *unrespBIDs = [NSMutableSet set];
+
+    // 0. Exact Dock.app 1:1 responsiveness poll via CGSEventIsAppUnresponsive(CGSDefaultConnection, &psn)
+    for (NSNumber *pidNum in regularByPID) {
+        pid_t pid = (pid_t)pidNum.intValue;
+        if (DKCheckProcessUnresponsiveCGS(pid)) {
+            [unrespPIDs addObject:pidNum];
+            NSRunningApplication *app = regularByPID[pidNum];
+            if (app.bundleIdentifier.length > 0) {
+                [unrespBIDs addObject:app.bundleIdentifier];
+            }
+        }
+    }
 
     // 1. Inspect com.apple.dock AX list for live AXStatusLabel badges + active bounce mirroring
     if (axTrusted && dockPID > 0) {
@@ -434,6 +483,7 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
             if (pid == frontPID) continue;
             NSRunningApplication *app = regularByPID[pidNum];
             if ([app.bundleIdentifier isEqualToString:@"com.apple.finder"]) continue;
+            if ([unrespPIDs containsObject:pidNum]) continue; // never block AX on an unresponsive app
             if ([modalCountByPID[pidNum] integerValue] > 0) continue; // already detected by CGWindowList
 
             AXUIElementRef appEl = AXUIElementCreateApplication(pid);
@@ -539,6 +589,20 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if ([self.delegate respondsToSelector:@selector(systemObserver:didUpdateAttentionBundleIDs:attentionPIDs:)]) {
                 [self.delegate systemObserver:self didUpdateAttentionBundleIDs:bidsCopy attentionPIDs:pidsCopy];
+            }
+        });
+    }
+
+    // Dispatch unresponsive (Application Not Responding) updates only on diff
+    if (![unrespPIDs isEqualToSet:self.lastUnresponsivePIDs] ||
+        ![unrespBIDs isEqualToSet:self.lastUnresponsiveBundleIDs]) {
+        self.lastUnresponsivePIDs = [unrespPIDs copy];
+        self.lastUnresponsiveBundleIDs = [unrespBIDs copy];
+        NSSet<NSNumber *> *uPIDs = self.lastUnresponsivePIDs;
+        NSSet<NSString *> *uBIDs = self.lastUnresponsiveBundleIDs;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(systemObserver:didUpdateUnresponsivePIDs:bundleIdentifiers:)]) {
+                [self.delegate systemObserver:self didUpdateUnresponsivePIDs:uPIDs bundleIdentifiers:uBIDs];
             }
         });
     }

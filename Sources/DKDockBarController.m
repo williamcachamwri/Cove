@@ -239,6 +239,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByTitle;
 @property (nonatomic, copy) NSSet<NSString *> *liveAttentionBundleIDs;
 @property (nonatomic, copy) NSSet<NSNumber *> *liveAttentionPIDs;
+@property (nonatomic, copy) NSSet<NSNumber *> *liveUnresponsivePIDs;
+@property (nonatomic, copy) NSSet<NSString *> *liveUnresponsiveBundleIDs;
 
 // Exact Apple DockBar animated state
 @property (nonatomic, assign) DKFloatAnim fishAnim;      // 0..1 fisheye strength
@@ -256,6 +258,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, weak, nullable) DKTile *hoveredTile;
 @property (nonatomic, weak, nullable) DKTile *pressedTile;
 @property (nonatomic, assign) NSPoint mouseDownScreenPt;
+@property (nonatomic, strong, nullable) NSEvent *mouseDownEvent;
+@property (nonatomic, strong, nullable) NSTimer *longPressMenuTimer;
+@property (nonatomic, assign) BOOL longPressMenuOpened;
 
 // Drag-reorder / drag-to-group / drag-remove / separator resize state
 @property (nonatomic, strong, nullable) DKTile *draggedTile;
@@ -465,6 +470,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         _liveBadgesByTitle = @{};
         _liveAttentionBundleIDs = [NSSet set];
         _liveAttentionPIDs = [NSSet set];
+        _liveUnresponsivePIDs = [NSSet set];
+        _liveUnresponsiveBundleIDs = [NSSet set];
 
         DKFloatAnimInit(&_fishAnim, 0.0f, DKAnimCurveCosine);
         DKFloatAnimInit(&_autoHideAnim, model.preferences.autohide ? 1.0f : 0.0f, DKAnimCurveCosine);
@@ -601,6 +608,10 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.stackHoverDismissTimer = nil;
     [self.twoFingerSafetyTimer invalidate];
     self.twoFingerSafetyTimer = nil;
+    [self.longPressMenuTimer invalidate];
+    self.longPressMenuTimer = nil;
+    self.mouseDownEvent = nil;
+    self.longPressMenuOpened = NO;
     [self.mergeDwellTimer invalidate];
     self.mergeDwellTimer = nil;
     self.mergeTargetTile.layer.mergeTargetHighlighted = NO;
@@ -884,6 +895,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 }
 
 - (void)beginContextMenuFreezeForTile:(nullable DKTile *)tile atScreenPoint:(NSPoint)screenPt {
+    [self.longPressMenuTimer invalidate];
+    self.longPressMenuTimer = nil;
     [self.twoFingerSafetyTimer invalidate];
     self.twoFingerSafetyTimer = nil;
     self.twoFingerTouchActive = NO;
@@ -1881,7 +1894,55 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self stopFishing];
 }
 
+- (NSTimeInterval)menuPopupInterval {
+    // Exact Dock.app DockBarMouseEventHandler._menuPopupInterval (0x100083790):
+    // reads @"popup-delay", defaulting to 0.50 seconds (500ms).
+    id custom = [NSUserDefaults.standardUserDefaults objectForKey:@"popup-delay"];
+    if ([custom respondsToSelector:@selector(doubleValue)]) {
+        double v = [custom doubleValue];
+        if (v > 0.05 && v < 5.0) return v;
+    }
+    return 0.50;
+}
+
+- (BOOL)hasPendingLongPressMenuTimer {
+    return (self.longPressMenuTimer != nil && self.longPressMenuTimer.isValid);
+}
+
+- (void)cancelLongPressMenuTimer {
+    [self.longPressMenuTimer invalidate];
+    self.longPressMenuTimer = nil;
+}
+
+- (void)presentContextMenuForTile:(nullable DKTile *)hit
+                     inMiniPlayer:(BOOL)inMiniPlayer
+                    atScreenPoint:(NSPoint)screenPt
+                         localPt:(NSPoint)localPt
+                    fallbackEvent:(nullable NSEvent *)event {
+    // Freeze magnification animation, fishCenter, hover & autohide right where they are
+    // (mirrors -[Tile showMenu:fromKeyboard:options:] @ 0x10002fd2c + DockBar.menuTile).
+    [self beginContextMenuFreezeForTile:hit atScreenPoint:screenPt];
+
+    NSMenu *menu = inMiniPlayer
+        ? [self contextMenuForMiniPlayer]
+        : (hit ? [self.actions contextMenuForTile:hit] : [self.actions dockSettingsMenu]);
+    menu.delegate = self;
+    [menu update];
+
+    NSRect anchorRect = inMiniPlayer
+        ? self.miniPlayerCurrentFrame
+        : (hit ? hit.currentFrame : NSMakeRect(localPt.x - 12.0, localPt.y - 12.0, 24.0, 24.0));
+    [self presentMenu:menu relativeToAnchorRect:anchorRect fallbackEvent:event];
+
+    // Guarantees unfreeze immediately upon dismissal even if NSMenu skips menuDidClose:
+    [self endContextMenuFreeze];
+}
+
 - (void)dockViewMouseDown:(NSEvent *)event {
+    [self cancelLongPressMenuTimer];
+    self.longPressMenuOpened = NO;
+    self.mouseDownEvent = nil;
+
     // Control + Click opens the same context menu and freezes the Dock just like two-finger tap/click
     if ((event.modifierFlags & NSEventModifierFlagControl) != 0) {
         [self dockViewRightMouseDown:event];
@@ -1925,6 +1986,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 
     self.pressedTile = hit;
+    self.mouseDownEvent = event;
     [self cancelHoverOverlayTimers];
     if (self.windowPreviewController.isVisible) {
         [self.windowPreviewController dismissAnimated:NO];
@@ -1933,6 +1995,36 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (self.model.preferences.enablePressScale) {
         [hit beginPressScaleAtMs:CACurrentMediaTime() * 1000.0];
         [self wakeupAnimationLoop];
+    }
+
+    // Exact Dock.app 1:1 press-and-hold (popup-delay = 0.50s) opens the speech-bubble context menu!
+    if (hit.kind != DKTileKindSpacer) {
+        __weak typeof(self) weakSelf = self;
+        __weak DKTile *weakTile = hit;
+        NSPoint downLocal = localPt;
+        NSPoint downScreen = screenPt;
+        self.longPressMenuTimer = [NSTimer scheduledTimerWithTimeInterval:[self menuPopupInterval]
+                                                                  repeats:NO
+                                                                    block:^(NSTimer * _Nonnull timer) {
+            (void)timer;
+            __strong typeof(weakSelf) s = weakSelf;
+            DKTile *t = weakTile;
+            if (!s || !t) return;
+            s.longPressMenuTimer = nil;
+            if (s.pressedTile != t || s.draggedTile != nil || s.contextMenuOpen) return;
+            // Confirm pointer has not moved beyond Dock.app's 5pt Chebyshev drag threshold
+            NSPoint cur = NSEvent.mouseLocation;
+            if (MAX(fabs(cur.x - downScreen.x), fabs(cur.y - downScreen.y)) > 5.0) return;
+
+            s.longPressMenuOpened = YES;
+            s.pressedTile = nil;
+            if (s.model.preferences.enablePressScale) {
+                [t endPressScaleAtMs:CACurrentMediaTime() * 1000.0];
+            }
+            NSEvent *ev = s.mouseDownEvent;
+            s.mouseDownEvent = nil;
+            [s presentContextMenuForTile:t inMiniPlayer:NO atScreenPoint:downScreen localPt:downLocal fallbackEvent:ev];
+        }];
     }
 }
 
@@ -2035,10 +2127,16 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         return;
     }
 
-    // 2. Tile drag-reorder / drag-out-to-remove
-    if (!self.pressedTile || !self.pressedTile.isDraggable) return;
+    // 2. Tile drag-reorder / drag-out-to-remove (matches Dock.app 0x100083a80 5pt Chebyshev threshold)
+    if (!self.pressedTile) return;
+    CGFloat chebDist = MAX(fabs(screenPt.x - self.mouseDownScreenPt.x), fabs(screenPt.y - self.mouseDownScreenPt.y));
+    if (chebDist > 5.0) {
+        [self cancelLongPressMenuTimer];
+    }
+    if (!self.pressedTile.isDraggable) return;
     CGFloat moveDist = hypot(screenPt.x - self.mouseDownScreenPt.x, screenPt.y - self.mouseDownScreenPt.y);
-    if (!self.draggedTile && moveDist >= 7.0) {
+    if (!self.draggedTile && moveDist >= 6.0) {
+        [self cancelLongPressMenuTimer];
         [self beginDraggingTile:self.pressedTile atScreenPoint:screenPt];
     }
 
@@ -2102,8 +2200,16 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 }
 
 - (void)dockViewMouseUp:(NSEvent *)event {
+    [self cancelLongPressMenuTimer];
+    self.mouseDownEvent = nil;
     NSPoint localPt = event.locationInWindow;
     NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
+
+    if (self.longPressMenuOpened) {
+        self.longPressMenuOpened = NO;
+        [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
+        return;
+    }
 
     if (self.miniPlayerPressedRegion != DKMiniPlayerHitNone) {
         DKMiniPlayerHitRegion pressedReg = self.miniPlayerPressedRegion;
@@ -2245,7 +2351,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (!NSIsEmptyRect(anchorRect) && msz.height > 10.0) {
         NSRect winF = self.dockWindow.frame;
         NSRect scrF = (self.dockWindow.screen ?: NSScreen.mainScreen).visibleFrame;
-        NSPoint anchor = event.locationInWindow;
+        NSPoint anchor = event ? event.locationInWindow : NSMakePoint(NSMidX(anchorRect), NSMidY(anchorRect));
         if (o == DKOrientationBottom) {
             CGFloat sx = round(winF.origin.x + NSMidX(anchorRect) - msz.width * 0.5);
             if (sx < scrF.origin.x + 8.0) sx = scrF.origin.x + 8.0;
@@ -2263,34 +2369,18 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
             anchor = NSMakePoint(round(NSMinX(anchorRect) - 10.0 - msz.width), sy - winF.origin.y);
         }
         [menu popUpMenuPositioningItem:nil atLocation:anchor inView:self.hostView];
-    } else {
+    } else if (event) {
         [NSMenu popUpContextMenu:menu withEvent:event forView:self.hostView];
     }
 }
 
 - (void)dockViewRightMouseDown:(NSEvent *)event {
+    [self cancelLongPressMenuTimer];
     NSPoint localPt = event.locationInWindow;
     NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
     BOOL inMiniPlayer = (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame));
     DKTile *hit = inMiniPlayer ? nil : [self tileAtLocalPoint:localPt];
-
-    // Freeze magnification animation, fishCenter, hover & autohide right where they are
-    // (mirrors -[Tile showMenu:fromKeyboard:options:] @ 0x10002fd2c + DockBar.menuTile).
-    [self beginContextMenuFreezeForTile:hit atScreenPoint:screenPt];
-
-    NSMenu *menu = inMiniPlayer
-        ? [self contextMenuForMiniPlayer]
-        : (hit ? [self.actions contextMenuForTile:hit] : [self.actions dockSettingsMenu]);
-    menu.delegate = self;
-    [menu update];
-
-    NSRect anchorRect = inMiniPlayer
-        ? self.miniPlayerCurrentFrame
-        : (hit ? hit.currentFrame : NSMakeRect(localPt.x - 12.0, localPt.y - 12.0, 24.0, 24.0));
-    [self presentMenu:menu relativeToAnchorRect:anchorRect fallbackEvent:event];
-
-    // Guarantees unfreeze immediately upon dismissal even if NSMenu skips menuDidClose:
-    [self endContextMenuFreeze];
+    [self presentContextMenuForTile:hit inMiniPlayer:inMiniPlayer atScreenPoint:screenPt localPt:localPt fallbackEvent:event];
 }
 
 - (void)dockViewScrollWheel:(NSEvent *)event {
@@ -2399,6 +2489,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self syncTileSublayers];
     [self applyLiveBadgesAndLayout:NO];
     [self applyLiveAttention];
+    [self applyLiveUnresponsive];
     if (animate) {
         [self wakeupAnimationLoop];
     }
@@ -2501,6 +2592,19 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self applyLiveBadgesAndLayout:YES];
 }
 
+- (void)applyLiveUnresponsive {
+    for (DKTile *t in self.model.allTiles) {
+        if (t.kind != DKTileKindApplication) continue;
+        BOOL unresp = t.running &&
+            ((t.processPID > 0 && [self.liveUnresponsivePIDs containsObject:@(t.processPID)]) ||
+             (t.bundleIdentifier.length > 0 && [self.liveUnresponsiveBundleIDs containsObject:t.bundleIdentifier]));
+        t.notResponding = unresp;
+        if (!t.running) {
+            t.alreadyForceQuit = NO;
+        }
+    }
+}
+
 - (void)systemObserver:(DKSystemObserver *)observer
     didUpdateAttentionBundleIDs:(NSSet<NSString *> *)attentionBundleIDs
                  attentionPIDs:(NSSet<NSNumber *> *)attentionPIDs {
@@ -2508,6 +2612,15 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.liveAttentionBundleIDs = attentionBundleIDs ?: [NSSet set];
     self.liveAttentionPIDs = attentionPIDs ?: [NSSet set];
     [self applyLiveAttention];
+}
+
+- (void)systemObserver:(DKSystemObserver *)observer
+    didUpdateUnresponsivePIDs:(NSSet<NSNumber *> *)unresponsivePIDs
+            bundleIdentifiers:(NSSet<NSString *> *)unresponsiveBundleIDs {
+    (void)observer;
+    self.liveUnresponsivePIDs = unresponsivePIDs ?: [NSSet set];
+    self.liveUnresponsiveBundleIDs = unresponsiveBundleIDs ?: [NSSet set];
+    [self applyLiveUnresponsive];
 }
 
 - (void)actions:(DKActions *)actions didRequestShowFolderStack:(DKTile *)tile {

@@ -1,6 +1,8 @@
 #import "DKActions.h"
+#import "DKSystemObserver.h"
 #import <CoreServices/CoreServices.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <signal.h>
 
 static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectDisplayID displayID) {
     // Exact disassembly of Dock.app 0x100086e54 -> 0x100086b14:
@@ -205,6 +207,17 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     return menu;
 }
 
+- (BOOL)isTileNotResponding:(DKTile *)tile {
+    if (!tile || (!tile.running && !tile.isFinder)) return NO;
+    if (tile.notResponding) return YES;
+    pid_t pid = tile.processPID;
+    if (pid <= 0) {
+        NSRunningApplication *app = [self runningAppForTile:tile];
+        pid = app.processIdentifier;
+    }
+    return (pid > 0) ? [DKSystemObserver isProcessUnresponsiveForPID:pid] : NO;
+}
+
 - (NSMenu *)contextMenuForTile:(DKTile *)tile {
     self.activeMenuTile = tile;
 
@@ -344,13 +357,34 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }
 
     // Application / Process / Finder menus (matching DockMenus.plist "process", "fileapp", "finder-running")
+    BOOL notResponding = [self isTileNotResponding:tile];
+
     if (tile.isFinder) {
+        if (notResponding) {
+            NSMenuItem *nr = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Application Not Responding", nil) action:nil keyEquivalent:@""];
+            nr.tag = DKMenuCommandAppNotResponding;
+            nr.enabled = NO;
+            [menu addItem:nr];
+            [menu addItem:NSMenuItem.separatorItem];
+        }
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Show All Windows", nil) tag:DKMenuCommandShowAllWindows keyEquivalent:@"" alternate:NO]];
-        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Minimize", nil) tag:DKMenuCommandMinimizeWindow keyEquivalent:@"" alternate:NO]];
+        if (!notResponding) {
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Minimize", nil) tag:DKMenuCommandMinimizeWindow keyEquivalent:@"" alternate:NO]];
+        }
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide", nil) tag:DKMenuCommandHide keyEquivalent:@"" alternate:NO]];
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide Others", nil) tag:DKMenuCommandHideOthers keyEquivalent:@"" alternate:YES]];
-        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Relaunch", nil) tag:DKMenuCommandForceQuitOrRelaunch keyEquivalent:@"" alternate:YES]];
+        // Exact Dock.app behavior: when Finder is not responding, promote Relaunch to a primary item (no Option key)
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Relaunch", nil) tag:DKMenuCommandForceQuitOrRelaunch keyEquivalent:@"" alternate:!notResponding]];
         return menu;
+    }
+
+    if (tile.running && notResponding) {
+        // Exact DockMenus.plist "process" template (command 2002 + separator 2000)
+        NSMenuItem *nr = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Application Not Responding", nil) action:nil keyEquivalent:@""];
+        nr.tag = DKMenuCommandAppNotResponding;
+        nr.enabled = NO;
+        [menu addItem:nr];
+        [menu addItem:NSMenuItem.separatorItem];
     }
 
     // Options submenu (10000)
@@ -369,7 +403,7 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
 
     if (tile.running) {
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Show All Windows", nil) tag:DKMenuCommandShowAllWindows keyEquivalent:@"" alternate:NO]];
-        if (!tile.hiddenApp) {
+        if (!tile.hiddenApp && !notResponding) {
             [menu addItem:[self itemWithTitle:NSLocalizedString(@"Minimize", nil) tag:DKMenuCommandMinimizeWindow keyEquivalent:@"" alternate:NO]];
         }
         if (tile.hiddenApp) {
@@ -378,8 +412,13 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
             [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide", nil) tag:DKMenuCommandHide keyEquivalent:@"" alternate:NO]];
             [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide Others", nil) tag:DKMenuCommandHideOthers keyEquivalent:@"" alternate:YES]];
         }
-        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Quit", nil) tag:DKMenuCommandQuit keyEquivalent:@"" alternate:NO]];
-        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Force Quit", nil) tag:DKMenuCommandForceQuitOrRelaunch keyEquivalent:@"" alternate:YES]];
+        if (notResponding) {
+            // Exact Dock.app behavior (0x100040c68..0x100040ca4): promote Force Quit (1024) directly, replacing Quit (1003)
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Force Quit", nil) tag:DKMenuCommandForceQuitOrRelaunch keyEquivalent:@"" alternate:NO]];
+        } else {
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Quit", nil) tag:DKMenuCommandQuit keyEquivalent:@"" alternate:NO]];
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Force Quit", nil) tag:DKMenuCommandForceQuitOrRelaunch keyEquivalent:@"" alternate:YES]];
+        }
     } else {
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Open", nil) tag:DKMenuCommandOpen keyEquivalent:@"" alternate:NO]];
     }
@@ -589,6 +628,11 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         [running activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)];
 #pragma clang diagnostic pop
+
+        // Never stall Cove's main thread on Accessibility IPC for an unresponsive application
+        if ([self isTileNotResponding:tile]) {
+            return;
+        }
 
         BOOL axRaised = NO;
         BOOL hasVisible = DKHasVisibleStandardWindowForPID(running.processIdentifier);
@@ -831,15 +875,28 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
 
         case DKMenuCommandForceQuitOrRelaunch: {
             NSRunningApplication *app = tile ? [self runningAppForTile:tile] : nil;
-            if (!app) return NO;
-            [app forceTerminate];
+            pid_t pid = app ? app.processIdentifier : (tile ? tile.processPID : 0);
+            if (!app && pid <= 1) return NO;
+            BOOL wasUnresp = tile ? [self isTileNotResponding:tile] : NO;
+            BOOL ok = app ? [app forceTerminate] : NO;
+            pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
+            // Exact Dock.app _alreadyForceQuit escalation: if forceTerminate fails, or app is hung/already force-quit,
+            // deliver SIGKILL directly so genuinely frozen processes exit immediately.
+            if (pid > 1 && pid != selfPID && (!ok || wasUnresp || tile.alreadyForceQuit)) {
+                kill(pid, SIGKILL);
+                ok = YES;
+            }
+            if (tile) {
+                tile.alreadyForceQuit = YES;
+                tile.notResponding = NO;
+            }
             if (tile.isFinder) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(300 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
                     NSURL *fURL = [NSURL fileURLWithPath:@"/System/Library/CoreServices/Finder.app"];
                     [NSWorkspace.sharedWorkspace openApplicationAtURL:fURL configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
                 });
             }
-            return YES;
+            return ok;
         }
 
         case DKMenuCommandTurnHidingOn:

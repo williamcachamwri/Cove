@@ -13,6 +13,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)systemObserver:(DKSystemObserver *)observer
     didUpdateAttentionBundleIDs:(NSSet<NSString *> *)attentionBundleIDs
                  attentionPIDs:(NSSet<NSNumber *> *)attentionPIDs;
+
+- (void)systemObserver:(DKSystemObserver *)observer
+    didUpdateUnresponsivePIDs:(NSSet<NSNumber *> *)unresponsivePIDs
+            bundleIdentifiers:(NSSet<NSString *> *)unresponsiveBundleIDs;
 @end
 
 // Pure Objective-C live system observer mirroring Dock.app's badge (ECStatusLabelDescription)
@@ -28,6 +32,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)start;
 - (void)stop;
 - (void)acknowledgeAttentionForPID:(pid_t)pid bundleIdentifier:(nullable NSString *)bundleID;
+
+// Exact Dock.app 1:1 check via SkyLight CGSEventIsAppUnresponsive(CGSDefaultConnection, &psn)
++ (BOOL)isProcessUnresponsiveForPID:(pid_t)pid;
 
 @end
 

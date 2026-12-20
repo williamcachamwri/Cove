@@ -11,8 +11,8 @@ case "$mode" in
   *) echo "Usage: $0 [Release|Debug|ASan|TSan] [test]" >&2; exit 1 ;;
 esac
 
-# Compile Liquid Glass AppIcon & Festive Finder icon if assets are missing or stale
-if [[ -d Icon/AppIcon.icon ]] && [[ ! -f Resources/Assets.car || Icon/AppIcon.icon/icon.json -nt Resources/Assets.car || ( -d Icon/FestiveFinder.icon && ( ! -f Resources/FestiveFinder.png || Icon/FestiveFinder.icon/icon.json -nt Resources/FestiveFinder.png ) ) ]]; then
+# Compile Liquid Glass AppIcon if Assets.car is missing or stale
+if [[ -d Icon/AppIcon.icon ]] && [[ ! -f Resources/Assets.car || Icon/AppIcon.icon/icon.json -nt Resources/Assets.car ]]; then
   ./Scripts/make_icon.sh >/dev/null
 fi
 
@@ -70,9 +70,6 @@ fi
 if [[ -f Resources/FestiveFinder.png ]]; then
   cp Resources/FestiveFinder.png "$app/Contents/Resources/FestiveFinder.png"
 fi
-if [[ -f Resources/FestiveFinderDark.png ]]; then
-  cp Resources/FestiveFinderDark.png "$app/Contents/Resources/FestiveFinderDark.png"
-fi
 if [[ -d Resources/MediaRemoteAdapter ]]; then
   rm -rf "$app/Contents/Resources/MediaRemoteAdapter"
   cp -R Resources/MediaRemoteAdapter "$app/Contents/Resources/MediaRemoteAdapter"
@@ -109,7 +106,7 @@ if [[ ${2:-} == test ]]; then
   xcrun clang "${objc_flags[@]}" Tests/ModelAndActionsTests.m \
     "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" \
     "$out/obj/DKPreferences.o" "$out/obj/DKTrashMonitor.o" \
-    "$out/obj/DKTile.o" "$out/obj/DKDockModel.o" "$out/obj/DKActions.o" \
+    "$out/obj/DKTile.o" "$out/obj/DKDockModel.o" "$out/obj/DKSystemObserver.o" "$out/obj/DKActions.o" \
     "${link_flags[@]}" -o "$out/ModelAndActionsTests"
   tmpdir=$(mktemp -d)
   "$out/ModelAndActionsTests" "$tmpdir"

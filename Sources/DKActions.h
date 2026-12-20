@@ -45,6 +45,9 @@ NS_ASSUME_NONNULL_BEGIN
 // Execute any DKMenuCommand tag directly (also used by unit tests)
 - (BOOL)executeCommand:(DKMenuCommand)command forTile:(nullable DKTile *)tile;
 
+// Live Dock.app 1:1 responsiveness check (tile flag OR CGSEventIsAppUnresponsive)
+- (BOOL)isTileNotResponding:(DKTile *)tile;
+
 // Folder enumeration sorted by DKStackSortBy (shared by Stack Fan/Grid/List & tests)
 + (NSArray<NSURL *> *)sortedContentsOfFolderAtPath:(NSString *)path sortBy:(DKStackSortBy)sortBy;
 

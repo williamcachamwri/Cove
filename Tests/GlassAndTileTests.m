@@ -675,6 +675,51 @@ int main(int argc, const char *argv[]) {
             [ctrl actionsDidChangeDockPreferences:ctrl.actions];
             assert(model.finderTile.festiveFinderEnabled == YES);
             printf("  App Groups (Glass Grid 9/page + Radial Arc click-through) & Festive Finder tests passed\n");
+
+            // 18. Verify Dock.app 1:1 press-and-hold (popup-delay = 0.50s) menu timer + drag cancellation + live CGSEventIsAppUnresponsive
+            assert(fabs([ctrl menuPopupInterval] - 0.50) < 0.01);
+            assert([ctrl hasPendingLongPressMenuTimer] == NO);
+            DKTile *holdTarget = model.allTiles.firstObject;
+            assert(holdTarget != nil && !CGRectIsEmpty(holdTarget.currentFrame));
+            NSPoint localMid = NSMakePoint(CGRectGetMidX(holdTarget.currentFrame), CGRectGetMidY(holdTarget.currentFrame));
+            NSEvent *downEv = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                                                 location:localMid
+                                            modifierFlags:0
+                                                timestamp:CACurrentMediaTime()
+                                             windowNumber:ctrl.dockWindow.windowNumber
+                                                  context:nil
+                                              eventNumber:1
+                                               clickCount:1
+                                                 pressure:1.0];
+            [ctrl.dockWindow.contentView mouseDown:downEv];
+            assert([ctrl hasPendingLongPressMenuTimer] == YES);
+            // Dragging > 5pt (Dock.app Chebyshev threshold) cancels hold-menu timer immediately
+            NSEvent *dragEv = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
+                                                 location:NSMakePoint(localMid.x + 8.0, localMid.y)
+                                            modifierFlags:0
+                                                timestamp:CACurrentMediaTime() + 0.05
+                                             windowNumber:ctrl.dockWindow.windowNumber
+                                                  context:nil
+                                              eventNumber:2
+                                               clickCount:1
+                                                 pressure:1.0];
+            [ctrl.dockWindow.contentView mouseDragged:dragEv];
+            assert([ctrl hasPendingLongPressMenuTimer] == NO);
+            NSEvent *upEv = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
+                                               location:NSMakePoint(localMid.x + 8.0, localMid.y)
+                                          modifierFlags:0
+                                              timestamp:CACurrentMediaTime() + 0.08
+                                           windowNumber:ctrl.dockWindow.windowNumber
+                                                context:nil
+                                            eventNumber:3
+                                             clickCount:1
+                                               pressure:0.0];
+            [ctrl.dockWindow.contentView mouseUp:upEv];
+            assert([ctrl hasPendingLongPressMenuTimer] == NO);
+
+            // Live CGSEventIsAppUnresponsive probe on responsive current process must return NO safely
+            assert([DKSystemObserver isProcessUnresponsiveForPID:NSProcessInfo.processInfo.processIdentifier] == NO);
+            printf("  Long-press hold menu (0.50s / 5pt drag cancel) & CGSEventIsAppUnresponsive probe test passed\n");
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];

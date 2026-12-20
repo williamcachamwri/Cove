@@ -101,11 +101,32 @@ static void testPreferencesAndModel(NSString *tempDir) {
 
     // Running app context menu has Quit (1003) + Option-alternate Force Quit (1024)
     cal.running = YES;
+    cal.notResponding = NO;
     NSMenu *appMenu = [actions contextMenuForTile:cal];
     NSMenuItem *quitIt = [appMenu itemWithTag:DKMenuCommandQuit];
     NSMenuItem *forceIt = [appMenu itemWithTag:DKMenuCommandForceQuitOrRelaunch];
+    assert([appMenu itemWithTag:DKMenuCommandAppNotResponding] == nil);
     assert(quitIt != nil && !quitIt.isAlternate);
     assert(forceIt != nil && forceIt.isAlternate);
+
+    // Unresponsive (Application Not Responding) app menu: disabled 2002 header + primary Force Quit (1024) replacing Quit
+    cal.notResponding = YES;
+    NSMenu *hungMenu = [actions contextMenuForTile:cal];
+    NSMenuItem *nrIt = [hungMenu itemWithTag:DKMenuCommandAppNotResponding];
+    NSMenuItem *hungForceIt = [hungMenu itemWithTag:DKMenuCommandForceQuitOrRelaunch];
+    assert(nrIt != nil && !nrIt.enabled && hungMenu.itemArray.firstObject == nrIt);
+    assert([hungMenu itemWithTag:DKMenuCommandQuit] == nil);
+    assert(hungForceIt != nil && !hungForceIt.isAlternate);
+    cal.notResponding = NO;
+
+    // Unresponsive Finder menu promotes Relaunch to primary item with disabled Application Not Responding header
+    model.finderTile.notResponding = YES;
+    NSMenu *hungFinder = [actions contextMenuForTile:model.finderTile];
+    NSMenuItem *fnr = [hungFinder itemWithTag:DKMenuCommandAppNotResponding];
+    NSMenuItem *frel = [hungFinder itemWithTag:DKMenuCommandForceQuitOrRelaunch];
+    assert(fnr != nil && !fnr.enabled);
+    assert(frel != nil && !frel.isAlternate);
+    model.finderTile.notResponding = NO;
 
     // Test App Groups: drag-merge app+app -> group, app+group -> append, 11 apps -> 2 pages (9+2),
     // style switch, rename, reorder, remove/pin-back, persistence round-trip, and ungroup
