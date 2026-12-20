@@ -215,6 +215,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign, readwrite) CGRect miniPlayerCurrentFrame;
 @property (nonatomic, assign) BOOL pointerInsideMiniPlayer;
 @property (nonatomic, assign) BOOL lastMiniPlayerWasPlaying;
+@property (nonatomic, copy, nullable) NSString *lastMiniPlayerBundleID;
+@property (nonatomic, assign) pid_t lastMiniPlayerPID;
+@property (nonatomic, assign) BOOL lastMiniPlayerSourceObservedRunning;
 @property (nonatomic, assign) DKMiniPlayerHitRegion miniPlayerPressedRegion;
 @property (nonatomic, strong, nullable) NSTimer *miniPlayerHideTimer;
 
@@ -223,6 +226,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign) double messagesPillSpringVel;
 @property (nonatomic, assign) double messagesPillTarget;
 @property (nonatomic, assign, readwrite) CGRect messagesPillCurrentFrame;
+@property (nonatomic, assign) BOOL pointerInsideMessagesPill;
 @property (nonatomic, assign) NSInteger hoveredMessagesAvatarIndex;
 @property (nonatomic, assign) NSInteger pressedMessagesAvatarIndex;
 @property (nonatomic, assign) NSUInteger lastMessagesDisplayedCount;
@@ -300,6 +304,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         _miniPlayerLayer = [[DKMiniPlayerLayer alloc] init];
         _miniPlayerLayer.hidden = YES;
         _miniPlayerLayer.zPosition = 2.0;
+        _miniPlayerEmptyGraceDelay = 2.8;
         _messagesPillLayer = [[DKMessagesPillLayer alloc] init];
         _messagesPillLayer.hidden = YES;
         _messagesPillLayer.zPosition = -1.0;
@@ -541,18 +546,34 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self wakeupAnimationLoop];
 }
 
+- (BOOL)isLastMiniPlayerSourceRunningNow {
+    if (self.lastMiniPlayerPID > 0) {
+        NSRunningApplication *byPID = [NSRunningApplication runningApplicationWithProcessIdentifier:self.lastMiniPlayerPID];
+        if (byPID && !byPID.isTerminated) return YES;
+    }
+    if (self.lastMiniPlayerBundleID.length > 0) {
+        NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:self.lastMiniPlayerBundleID];
+        for (NSRunningApplication *a in apps) {
+            if (!a.isTerminated) return YES;
+        }
+    }
+    return NO;
+}
+
 - (void)scheduleMiniPlayerHideAfterDelay:(NSTimeInterval)delay {
     [self.miniPlayerHideTimer invalidate];
     __weak typeof(self) weakSelf = self;
-    self.miniPlayerHideTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer * _Nonnull timer) {
+    self.miniPlayerHideTimer = [NSTimer scheduledTimerWithTimeInterval:MAX(0.05, delay) repeats:NO block:^(NSTimer * _Nonnull timer) {
         (void)timer;
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         s.miniPlayerHideTimer = nil;
-        if (s.pointerInsideMiniPlayer && s.nowPlayingMonitor.currentSnapshot.hasVisibleMetadata) {
-            return;
-        }
-        if (!s.nowPlayingMonitor.currentSnapshot || !s.nowPlayingMonitor.currentSnapshot.playing) {
+        // Only hide when there is genuinely NO active media item anymore.
+        // Paused tracks with valid metadata stay visible so pausing never hides the Mini Player.
+        if (!s.nowPlayingMonitor.currentSnapshot || !s.nowPlayingMonitor.currentSnapshot.hasVisibleMetadata) {
+            s.lastMiniPlayerBundleID = nil;
+            s.lastMiniPlayerPID = 0;
+            s.lastMiniPlayerSourceObservedRunning = NO;
             [s setMiniPlayerVisible:NO];
         }
     }];
@@ -571,33 +592,39 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 
     if (snapshot && snapshot.hasVisibleMetadata) {
+        // Cancel any pending empty-gap hide timer immediately so track switches NEVER flicker!
+        [self.miniPlayerHideTimer invalidate];
+        self.miniPlayerHideTimer = nil;
+
         BOOL wasVisible = (self.miniPlayerSpringPos > 0.15);
         BOOL playingChanged = (self.lastMiniPlayerWasPlaying != snapshot.playing);
         self.lastMiniPlayerWasPlaying = snapshot.playing;
+        self.lastMiniPlayerBundleID = snapshot.preferredBundleIdentifier;
+        self.lastMiniPlayerPID = snapshot.processIdentifier;
+        self.lastMiniPlayerSourceObservedRunning = [self isLastMiniPlayerSourceRunningNow];
 
         [self.miniPlayerLayer applySnapshot:snapshot
                                trackChanged:trackChanged
                                   direction:direction
                                    animated:wasVisible];
-        if (snapshot.playing) {
-            [self.miniPlayerHideTimer invalidate];
-            self.miniPlayerHideTimer = nil;
+
+        // Keep Mini Player visible for any active media session (both playing AND paused).
+        // Only reveal automatically when playing or already visible/resumed with real track data.
+        if (snapshot.playing || self.miniPlayerTarget > 0.5 || wasVisible || snapshot.duration > 0.0 || snapshot.elapsedTime > 0.0) {
             [self setMiniPlayerVisible:YES];
+        }
+        if (snapshot.playing || playingChanged || trackChanged) {
             [self wakeupAnimationLoop];
-        } else {
-            // Only schedule the hide grace timer once on transition to paused (never re-trigger jitter!)
-            if (self.miniPlayerTarget > 0.5 && !self.pointerInsideMiniPlayer && !self.miniPlayerHideTimer) {
-                [self scheduleMiniPlayerHideAfterDelay:2.0];
-            }
-            if (playingChanged || trackChanged) {
-                // Keep displayLink awake briefly so equalizer & marquee ease smoothly to rest (zero snap!)
-                [self wakeupAnimationLoop];
-            }
         }
     } else {
         self.lastMiniPlayerWasPlaying = NO;
         if (self.miniPlayerTarget > 0.5 && !self.miniPlayerHideTimer) {
-            [self scheduleMiniPlayerHideAfterDelay:0.35];
+            // Only fast-collapse if a previously-running player app genuinely terminated;
+            // otherwise always hold through track-switch / buffering empty payloads for
+            // miniPlayerEmptyGraceDelay (2.8s) so switching tracks never hides & re-appears.
+            BOOL sourceDidQuit = (self.lastMiniPlayerSourceObservedRunning && ![self isLastMiniPlayerSourceRunningNow]);
+            NSTimeInterval delay = sourceDidQuit ? 0.18 : MAX(0.15, self.miniPlayerEmptyGraceDelay);
+            [self scheduleMiniPlayerHideAfterDelay:delay];
         }
     }
 }
@@ -964,7 +991,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                                (msgTileIdx != NSNotFound) &&
                                (msgAvatarCount > 0) &&
                                (self.messagesPillSpringPos > 0.002 || self.messagesPillTarget > 0.5);
-    float msgScale = (float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.88f + 0.14f;
+    float msgScale = (float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.18f;
     float msgSqueeze = (float)fmin(1.0, fmax(0.0, self.messagesPillSpringPos));
     float msgLiveUnits = includeMessagesPill ? (msgScale * msgSqueeze) : 0.0f;
 
@@ -1257,12 +1284,23 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
     BOOL inFloor = [self isLocalPointInFloor:localPt];
     BOOL inMiniPlayer = (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame));
+    BOOL inMessagesPill = (!inMiniPlayer && self.messagesPillSpringPos > 0.35 &&
+                           !CGRectIsEmpty(self.messagesPillLayer.frame) &&
+                           CGRectContainsPoint(self.messagesPillLayer.frame, localPt));
     NSInteger msgAvatarIdx = -1;
-    if (!inMiniPlayer && self.messagesPillSpringPos > 0.35 && !CGRectIsEmpty(self.messagesPillLayer.frame) &&
-        CGRectContainsPoint(self.messagesPillLayer.frame, localPt)) {
+    if (inMessagesPill) {
         CGPoint pillLocal = CGPointMake(localPt.x - self.messagesPillLayer.frame.origin.x,
                                         localPt.y - self.messagesPillLayer.frame.origin.y);
         msgAvatarIdx = [self.messagesPillLayer avatarIndexAtLocalPoint:pillLocal];
+        self.pointerInsideMessagesPill = YES;
+        // Calm fisheye over the expanded Messages pill (matching Mini Player behavior) so circular avatars
+        // and captions never collide or jump under the cursor!
+        [self stopFishing];
+    } else if (self.pointerInsideMessagesPill) {
+        self.pointerInsideMessagesPill = NO;
+        if (inFloor && !inMiniPlayer) {
+            [self startFishing];
+        }
     }
     self.hoveredMessagesAvatarIndex = msgAvatarIdx;
     self.messagesPillLayer.hoveredAvatarIndex = msgAvatarIdx;
@@ -1292,16 +1330,18 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         if (inFloor || hit != nil) {
             [self startFishing];
         }
+        // Only hide after pointer leaves if there is genuinely no active media item left
         if (self.miniPlayerTarget > 0.5 &&
-            (!self.nowPlayingMonitor.currentSnapshot || !self.nowPlayingMonitor.currentSnapshot.playing)) {
-            [self scheduleMiniPlayerHideAfterDelay:0.9];
+            (!self.nowPlayingMonitor.currentSnapshot || !self.nowPlayingMonitor.currentSnapshot.hasVisibleMetadata) &&
+            !self.miniPlayerHideTimer) {
+            [self scheduleMiniPlayerHideAfterDelay:MAX(0.25, self.miniPlayerEmptyGraceDelay * 0.5)];
         }
     }
 
     if (inFloor || hit != nil || inMiniPlayer || msgAvatarIdx >= 0) {
         if (!self.pointerInsideDock) {
             self.pointerInsideDock = YES;
-            if (!inMiniPlayer) {
+            if (!inMiniPlayer && !inMessagesPill) {
                 [self startFishing];
             }
         }
@@ -1335,6 +1375,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 - (void)dockViewMouseExited {
     if (self.isMagnificationFrozen || self.draggedTile || self.draggingSeparatorResize) return;
     self.pointerInsideDock = NO;
+    self.pointerInsideMessagesPill = NO;
     self.hoveredMessagesAvatarIndex = -1;
     self.messagesPillLayer.hoveredAvatarIndex = -1;
     if (self.pointerInsideMiniPlayer) {
@@ -2097,7 +2138,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
     if (!self.model.preferences.showMiniPlayer) {
         [self setMiniPlayerVisible:NO];
-    } else if (self.nowPlayingMonitor.currentSnapshot.playing) {
+    } else if (self.nowPlayingMonitor.currentSnapshot.hasVisibleMetadata) {
         [self setMiniPlayerVisible:YES];
     }
     self.messagesMonitor.maxThreads = (NSUInteger)MAX(1, MIN(3, self.model.preferences.maxMessagesAvatars));

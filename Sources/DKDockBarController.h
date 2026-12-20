@@ -32,6 +32,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) float currentFishCenter;
 @property (nonatomic, readonly) CGFloat miniPlayerRevealProgress;
 @property (nonatomic, readonly) CGRect miniPlayerCurrentFrame;
+@property (nonatomic, assign) NSTimeInterval miniPlayerEmptyGraceDelay;
 @property (nonatomic, readonly) CGFloat messagesPillRevealProgress;
 @property (nonatomic, readonly) CGRect messagesPillCurrentFrame;
 @property (nonatomic, copy, nullable) void (^onRequestOpenSettings)(void);

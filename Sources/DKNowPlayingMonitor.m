@@ -212,6 +212,7 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 @property (nonatomic, assign) DKMRSendCommandFn directSendCommandFn;
 @property (nonatomic, assign) DKMRSetElapsedTimeFn directSetElapsedTimeFn;
 @property (nonatomic, strong) NSMutableArray<id> *distObservers;
+@property (nonatomic, strong, nullable) id appTerminateObserver;
 @property (nonatomic, strong) NSMutableSet<NSString *> *localFavoriteKeys;
 @end
 
@@ -347,6 +348,42 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         }];
         if (obs) [self.distObservers addObject:obs];
     }
+
+    if (!self.appTerminateObserver) {
+        self.appTerminateObserver = [NSWorkspace.sharedWorkspace.notificationCenter
+            addObserverForName:NSWorkspaceDidTerminateApplicationNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:^(NSNotification * _Nonnull note) {
+            NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+            if (!app) return;
+            pid_t deadPID = app.processIdentifier;
+            NSString *deadBundle = app.bundleIdentifier ?: @"";
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            dispatch_async(s.workerQueue, ^{
+                DKNowPlayingSnapshot *cur = s.internalSnapshot;
+                if (!cur) return;
+                BOOL samePID = (deadPID > 0 && cur.processIdentifier == deadPID);
+                BOOL sameBundle = (deadBundle.length > 0 &&
+                                   ([deadBundle isEqualToString:cur.preferredBundleIdentifier ?: @""] ||
+                                    [deadBundle isEqualToString:cur.bundleIdentifier ?: @""] ||
+                                    [deadBundle isEqualToString:cur.parentBundleIdentifier ?: @""]));
+                if (!samePID && !sameBundle) return;
+                s.internalSnapshot = nil;
+                s.optimisticPlayLockUntil = 0.0;
+                s.optimisticFavLockUntil = 0.0;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) m = weakSelf;
+                    if (!m) return;
+                    m.currentSnapshot = nil;
+                    if ([m.delegate respondsToSelector:@selector(nowPlayingMonitor:didUpdateSnapshot:trackChanged:direction:)]) {
+                        [m.delegate nowPlayingMonitor:m didUpdateSnapshot:nil trackChanged:NO direction:1];
+                    }
+                });
+            });
+        }];
+    }
 }
 
 - (void)unregisterDistributedObservers {
@@ -354,6 +391,10 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         [NSDistributedNotificationCenter.defaultCenter removeObserver:obs];
     }
     [self.distObservers removeAllObjects];
+    if (self.appTerminateObserver) {
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self.appTerminateObserver];
+        self.appTerminateObserver = nil;
+    }
 }
 
 - (void)tearDownStreamHelperOnWorker {
@@ -637,7 +678,7 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     if (snap && [snap isEquivalentToSnapshot:self.internalSnapshot]) return;
 
     NSInteger dir = 1;
-    if (trackChanged && (now - self.pendingDirectionTime) < 2.5) {
+    if (trackChanged && (now - self.pendingDirectionTime) < 4.5) {
         dir = self.pendingTrackDirection;
     }
     self.internalSnapshot = snap;
