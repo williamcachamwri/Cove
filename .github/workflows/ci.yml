@@ -63,7 +63,7 @@ jobs:
           xcrun clang -fobjc-arc -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror -ISources \
             Tests/ModelAndActionsTests.m Sources/DKAnimatedProperty.c Sources/DKGeometry.c \
             Sources/DKPreferences.m Sources/DKTrashMonitor.m Sources/DKTile.m Sources/DKDockModel.m \
-            Sources/DKSystemObserver.m Sources/DKActions.m \
+            Sources/DKSystemObserver.m Sources/DKAppMenuProvider.m Sources/DKActions.m \
             -framework Cocoa -framework QuartzCore -framework ApplicationServices -framework Carbon \
             -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -lm -o build/asan_ci/ModelAndActionsTests
           tmpdir=$(mktemp -d)
