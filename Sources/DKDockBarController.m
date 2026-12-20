@@ -5,6 +5,7 @@
 #import "DKTrashMonitor.h"
 #import "DKIconAppearanceMonitor.h"
 #import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
 #import <objc/message.h>
 #import <math.h>
 
@@ -235,6 +236,11 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, nullable) DKGlassFloorView *miniPlayerGlassView;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DKGlassFloorView *> *appGroupGlassViews;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DKGlassFloorView *> *iconGlassViews;
+@property (nonatomic, assign, readwrite) BOOL systemAsleepOrLocked;
+@property (nonatomic, assign) BOOL wakeRecoveryQueued;
+@property (nonatomic, strong, nullable) NSNotificationCenter *slsSleepCenter;
+@property (nonatomic, copy, nullable) NSString *slsLockNotifName;
+@property (nonatomic, copy, nullable) NSString *slsUnlockNotifName;
 @property (nonatomic, strong) DKLabelWindow *labelWindow;
 
 // Inline Mini Player spring reveal/collapse & interaction state
@@ -770,6 +776,11 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                 [s.labelWindow hideTooltip];
             }
         };
+        _appGroupController.badgeProvider = ^NSString * _Nullable(DKTileRecord *rec) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || !rec) return nil;
+            return [s resolvedBadgeForBundleID:rec.bundleIdentifier label:rec.label];
+        };
 
         _windowPreviewController = [[DKWindowPreviewController alloc] init];
         _windowPreviewController.onVisibilityChanged = ^(BOOL visible) {
@@ -1067,9 +1078,48 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
     // Observe screen changes, appearance, and accessibility
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:DKGlassAppearanceDidChangeNotification object:nil];
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:@"AppleInterfaceThemeChangedNotification" object:nil];
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(springingPreferencesDidChange:) name:@"com.apple.springing.prefchanged" object:nil];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+
+    // Sleep / Wake / Display-Sleep / Session / Lock-Screen recovery (mirrors DockCore.SystemDisplaySleepMonitor)
+    if (self.model.observeSystem) {
+        NSNotificationCenter *wc = NSWorkspace.sharedWorkspace.notificationCenter;
+        [wc addObserver:self selector:@selector(handleSystemWillSleep:) name:NSWorkspaceWillSleepNotification object:nil];
+        [wc addObserver:self selector:@selector(handleSystemDidWake:) name:NSWorkspaceDidWakeNotification object:nil];
+        [wc addObserver:self selector:@selector(handleSystemWillSleep:) name:NSWorkspaceScreensDidSleepNotification object:nil];
+        [wc addObserver:self selector:@selector(handleSystemDidWake:) name:NSWorkspaceScreensDidWakeNotification object:nil];
+        [wc addObserver:self selector:@selector(handleSystemWillSleep:) name:NSWorkspaceSessionDidResignActiveNotification object:nil];
+        [wc addObserver:self selector:@selector(handleSystemDidWake:) name:NSWorkspaceSessionDidBecomeActiveNotification object:nil];
+
+        NSDistributedNotificationCenter *dnc = NSDistributedNotificationCenter.defaultCenter;
+        [dnc addObserver:self selector:@selector(handleSystemWillSleep:) name:@"com.apple.screenIsLocked" object:nil];
+        [dnc addObserver:self selector:@selector(handleSystemDidWake:) name:@"com.apple.screenIsUnlocked" object:nil];
+
+        // Exact Dock.app SkyLight screen lock/unlock coordinated notifications
+        void *sl = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+        if (sl) {
+            typedef NSNotificationCenter * _Nullable (*SLSCenterFn)(void);
+            SLSCenterFn getCenter = (SLSCenterFn)dlsym(sl, "SLSCoordinatedLocalNotificationCenter");
+            NSNotificationCenter *slsCenter = getCenter ? getCenter() : nil;
+            void *lockSym = dlsym(sl, "kSLSCoordinatedScreenLockNotificationName");
+            void *unlockSym = dlsym(sl, "kSLSCoordinatedScreenUnlockNotificationName");
+            NSString *lockName = (lockSym && *(CFTypeRef *)lockSym) ? [(__bridge NSString *)(*(CFTypeRef *)lockSym) copy] : nil;
+            NSString *unlockName = (unlockSym && *(CFTypeRef *)unlockSym) ? [(__bridge NSString *)(*(CFTypeRef *)unlockSym) copy] : nil;
+            if (slsCenter && [slsCenter isKindOfClass:[NSNotificationCenter class]]) {
+                self.slsSleepCenter = slsCenter;
+                if (lockName.length > 0) {
+                    self.slsLockNotifName = lockName;
+                    [slsCenter addObserver:self selector:@selector(handleSystemWillSleep:) name:lockName object:nil];
+                }
+                if (unlockName.length > 0) {
+                    self.slsUnlockNotifName = unlockName;
+                    [slsCenter addObserver:self selector:@selector(handleSystemDidWake:) name:unlockName object:nil];
+                }
+            }
+        }
+    }
     if (self.model.observeSystem) {
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(spaceOrAppChangedForFullscreen:) name:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(spaceOrAppChangedForFullscreen:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
@@ -1203,10 +1253,56 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self.systemObserver stop];
     [self stopAllFolderProgressSubscribers];
     [self.model stop];
+    if (self.slsSleepCenter) {
+        if (self.slsLockNotifName) [self.slsSleepCenter removeObserver:self name:self.slsLockNotifName object:nil];
+        if (self.slsUnlockNotifName) [self.slsSleepCenter removeObserver:self name:self.slsUnlockNotifName object:nil];
+    }
+    self.slsSleepCenter = nil;
+    self.slsLockNotifName = nil;
+    self.slsUnlockNotifName = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [self.dockWindow orderOut:nil];
+}
+
+- (void)handleSystemWillSleep:(nullable NSNotification *)note {
+    (void)note;
+    self.systemAsleepOrLocked = YES;
+    [self cancelHoverOverlayTimers];
+    [self.labelWindow hideTooltip];
+    [self.windowPreviewController dismissAnimated:NO];
+    [self.calendarPeekController dismissAnimated:NO];
+    [self.stackController dismiss];
+    [self.appGroupController dismissAnimated:NO];
+    [self.dropShelfController dismissAnimated:NO];
+    [self.model setLiveClockPaused:YES];
+}
+
+- (void)handleSystemDidWake:(nullable NSNotification *)note {
+    (void)note;
+    self.systemAsleepOrLocked = NO;
+    if (self.wakeRecoveryQueued) return;
+    self.wakeRecoveryQueued = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.wakeRecoveryQueued = NO;
+        if (s.systemAsleepOrLocked) return;
+        [s.model setLiveClockPaused:NO];
+        [s.model recoverAfterSystemWake];
+        [s.windowMinimizeManager recoverAfterSystemWake];
+        [s.nowPlayingMonitor recoverAfterSystemWake];
+        [s.messagesMonitor recoverAfterSystemWake];
+        [DKIconAppearanceMonitor.sharedMonitor recoverAfterSystemWake];
+        if (s.model.preferences.showCalendarWidget &&
+            s.model.preferences.calendarDisplayStyle == DKCalendarDisplayStyleInlineDock) {
+            [s.calendarPeekController refreshTodayEventsNow];
+        }
+        [s syncFolderProgressSubscribers];
+        [s screenOrAppearanceChanged:nil];
+    });
 }
 
 - (void)screenOrAppearanceChanged:(NSNotification *)note {
@@ -1224,11 +1320,12 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self.calendarGlassView refreshOptics];
     self.miniPlayerGlassView.darkAppearance = dark;
     [self.miniPlayerGlassView refreshOptics];
+    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     for (DKGlassFloorView *gv in self.appGroupGlassViews.allValues) {
-        gv.darkAppearance = dark;
+        gv.darkAppearance = iconMon.requiresGlassBackground ? iconMon.glassUsesDarkColorScheme : dark;
+        gv.glassTintColor = iconMon.glassTintColor;
         [gv refreshOptics];
     }
-    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     for (DKGlassFloorView *igv in self.iconGlassViews.allValues) {
         igv.darkAppearance = iconMon.glassUsesDarkColorScheme;
         igv.glassTintColor = iconMon.glassTintColor;
@@ -2367,8 +2464,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
     }
 
-    // Pause live 1-second Clock updates while Dock is completely auto-hidden to keep 0% idle CPU
-    [self.model setLiveClockPaused:(self.autoHideAnim.now >= 0.99f)];
+    // Pause live 1-second Clock updates while asleep/locked or completely auto-hidden to keep 0% idle CPU
+    [self.model setLiveClockPaused:(self.systemAsleepOrLocked || self.autoHideAnim.now >= 0.99f)];
 
     NSArray<DKTile *> *tiles = self.model.allTiles;
     size_t count = tiles.count;
@@ -2376,9 +2473,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
     DKPreferences *prefs = self.model.preferences;
     BOOL includeMiniPlayer = prefs.showMiniPlayer && (self.miniPlayerSpringPos > 0.002 || self.miniPlayerTarget > 0.5);
-    float mpScale = (prefs.orientation == DKOrientationBottom) ? DK_MINI_PLAYER_SCALE_H : DK_MINI_PLAYER_SCALE_V;
     float mpSqueeze = (float)fmin(1.0, fmax(0.0, self.miniPlayerSpringPos));
-    float mpLiveUnits = includeMiniPlayer ? (mpScale * mpSqueeze) : 0.0f;
 
     BOOL includeDragGap = (self.externalDragGapActive || self.externalDragGapSpringPos > 0.004) &&
                           (self.externalDragGapIndex <= count);
@@ -2388,11 +2483,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
     NSUInteger msgTileIdx = NSNotFound;
     NSUInteger calTileIdx = NSNotFound;
+    float baseSteadyUnits = dragGapUnits;
     for (NSUInteger i = 0; i < count; ++i) {
-        if (msgTileIdx == NSNotFound && [tiles[i].bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) {
+        DKTile *t = tiles[i];
+        baseSteadyUnits += t.scaleAnim.to * t.squeezeAnim.to;
+        if (msgTileIdx == NSNotFound && [t.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) {
             msgTileIdx = i;
         }
-        if (calTileIdx == NSNotFound && [self isCalendarTile:tiles[i]]) {
+        if (calTileIdx == NSNotFound && [self isCalendarTile:t]) {
             calTileIdx = i;
         }
     }
@@ -2403,16 +2501,28 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                                (msgTileIdx != NSNotFound) &&
                                (msgAvatarCount > 0) &&
                                (self.messagesPillSpringPos > 0.002 || self.messagesPillTarget > 0.5);
-    float msgScale = (float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.18f;
     float msgSqueeze = (float)fmin(1.0, fmax(0.0, self.messagesPillSpringPos));
-    float msgLiveUnits = includeMessagesPill ? (msgScale * msgSqueeze) : 0.0f;
 
     BOOL includeCalendarPill = (self.calendarPillSpringPos > 0.002 || self.calendarPillTarget > 0.5);
     BOOL calendarPillStandalone = (calTileIdx == NSNotFound);
-    float calBaseScale = (prefs.orientation == DKOrientationBottom)
-        ? (calendarPillStandalone ? (DK_CALENDAR_PILL_SCALE_H + 0.95f) : DK_CALENDAR_PILL_SCALE_H)
-        : DK_CALENDAR_PILL_SCALE_V;
     float calSqueeze = (float)fmin(1.0, fmax(0.0, self.calendarPillSpringPos));
+
+    CGFloat screenPrimary = (prefs.orientation == DKOrientationBottom) ? screen.frame.size.width : screen.frame.size.height;
+    float mpScale = 0.0f, msgScale = 0.0f, calBaseScale = 0.0f;
+    [DKDockBarController computeResponsivePillScalesForScreenPrimary:screenPrimary
+                                                     desiredTileSize:prefs.tileSize
+                                                       baseTileUnits:baseSteadyUnits
+                                                         orientation:prefs.orientation
+                                                   includeMiniPlayer:includeMiniPlayer
+                                                 includeMessagesPill:includeMessagesPill
+                                                      msgAvatarCount:msgAvatarCount
+                                                 includeCalendarPill:includeCalendarPill
+                                              calendarPillStandalone:calendarPillStandalone
+                                                          outMPScale:&mpScale
+                                                         outMsgScale:&msgScale
+                                                         outCalScale:&calBaseScale];
+    float mpLiveUnits = includeMiniPlayer ? (mpScale * mpSqueeze) : 0.0f;
+    float msgLiveUnits = includeMessagesPill ? (msgScale * msgSqueeze) : 0.0f;
     float calLiveUnits = includeCalendarPill ? (calBaseScale * calSqueeze) : 0.0f;
 
     // Insert inline Mini Player (and standalone Calendar pill if Calendar isn't pinned) right before mainSeparatorTile
@@ -2701,7 +2811,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                 else cx -= liftFrac * localTileRect.size.width;
             }
             CGRect pocketFrame = CGRectMake(cx - pocketSide * 0.5, cy - pocketSide * 0.5, pocketSide, pocketSide);
-            gv.darkAppearance = dark;
+            gv.darkAppearance = iconMon.requiresGlassBackground ? iconMon.glassUsesDarkColorScheme : dark;
+            gv.glassTintColor = iconMon.glassTintColor;
             gv.cornerRadius = pocketSide * (94.0 / 412.0);
             gv.frame = NSRectFromCGRect(pocketFrame);
             gv.alphaValue = t.layer.opacity;
@@ -2741,7 +2852,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             igv.hidden = (glassSide < 6.0 || combinedAlpha <= 0.01);
 
             NSRect proposed = NSMakeRect(0.0, 0.0, 256.0, 256.0);
-            CGImageRef fgCG = [t.glassForegroundIcon CGImageForProposedRect:&proposed context:nil hints:nil];
+            NSAffineTransform *scale2x = [NSAffineTransform transform];
+            [scale2x scaleBy:2.0];
+            CGImageRef fgCG = [t.glassForegroundIcon CGImageForProposedRect:&proposed
+                                                                    context:nil
+                                                                      hints:@{ NSImageHintCTM: scale2x }];
+            if (!fgCG) {
+                fgCG = [t.glassForegroundIcon CGImageForProposedRect:&proposed context:nil hints:nil];
+            }
             [igv setAppIconForegroundImage:fgCG
                          compositingFilter:iconMon.iconCompositingFilterName
                        allowsColorMatching:iconMon.allowsColorMatchingForGlassIcon
@@ -4369,9 +4487,67 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self wakeupAnimationLoop];
 }
 
++ (void)computeResponsivePillScalesForScreenPrimary:(CGFloat)screenPrimary
+                                    desiredTileSize:(float)desiredTileSize
+                                      baseTileUnits:(float)baseTileUnits
+                                        orientation:(DKOrientation)orientation
+                                  includeMiniPlayer:(BOOL)includeMiniPlayer
+                                includeMessagesPill:(BOOL)includeMessagesPill
+                                     msgAvatarCount:(NSUInteger)msgAvatarCount
+                                includeCalendarPill:(BOOL)includeCalendarPill
+                             calendarPillStandalone:(BOOL)calendarPillStandalone
+                                         outMPScale:(float *)outMPScale
+                                        outMsgScale:(float *)outMsgScale
+                                        outCalScale:(float *)outCalScale {
+    float mpScale = (orientation == DKOrientationBottom) ? DK_MINI_PLAYER_SCALE_H : DK_MINI_PLAYER_SCALE_V;
+    float msgScale = (float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.18f;
+    float calScale = (orientation == DKOrientationBottom)
+        ? (calendarPillStandalone ? (DK_CALENDAR_PILL_SCALE_H + 0.95f) : DK_CALENDAR_PILL_SCALE_H)
+        : DK_CALENDAR_PILL_SCALE_V;
+
+    // Smooth continuous compression when multiple inline pills compete with many pinned apps on
+    // compact displays (13"/14" MacBook), preserving comfortable app tile size instead of crushing icons.
+    if (orientation == DKOrientationBottom && screenPrimary > 320.0) {
+        float naturalPillUnits = (includeMiniPlayer ? mpScale : 0.0f) +
+                                 (includeMessagesPill ? msgScale : 0.0f) +
+                                 (includeCalendarPill ? calScale : 0.0f);
+        if (naturalPillUnits > 0.1f) {
+            float comfortableTilePx = fmaxf(38.0f, desiredTileSize * 0.78f);
+            float availUnits = ((float)screenPrimary - 40.0f) / comfortableTilePx;
+            float totalUnits = baseTileUnits + naturalPillUnits;
+            if (totalUnits > availUnits) {
+                float excess = totalUnits - availUnits;
+                float t = fminf(1.0f, fmaxf(0.0f, excess / 4.5f));
+                if (includeMiniPlayer) {
+                    mpScale = DK_MINI_PLAYER_SCALE_H - (DK_MINI_PLAYER_SCALE_H - 2.25f) * t;
+                }
+                if (includeCalendarPill) {
+                    float minCal = calendarPillStandalone ? 2.40f : 1.58f;
+                    calScale = calScale - (calScale - minCal) * t;
+                }
+                if (includeMessagesPill && msgAvatarCount >= 2 && t > 0.50f) {
+                    float mt = (t - 0.50f) * 2.0f;
+                    float tightened = 0.96f - 0.12f * mt;
+                    msgScale = (float)MIN((NSUInteger)3, msgAvatarCount) * tightened + 0.16f;
+                }
+            }
+        }
+    }
+
+    if (outMPScale) *outMPScale = mpScale;
+    if (outMsgScale) *outMsgScale = msgScale;
+    if (outCalScale) *outCalScale = calScale;
+}
+
 - (void)dockModelDidUpdateIcons:(DKDockModel *)model {
     (void)model;
     [self relayoutImmediate];
+}
+
+- (void)dockModel:(DKDockModel *)model folderTileDidReceiveNewFiles:(DKTile *)tile {
+    (void)model;
+    (void)tile;
+    [self wakeupAnimationLoop];
 }
 
 - (void)actions:(DKActions *)actions didRequestBounceForTile:(DKTile *)tile {
@@ -4389,23 +4565,64 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
 #pragma mark - DKSystemObserverDelegate (Live Badges & Background Modal Attention Bounce)
 
+- (nullable NSString *)resolvedBadgeForBundleID:(nullable NSString *)bundleID
+                                          label:(nullable NSString *)label {
+    NSString *badge = nil;
+    if (bundleID.length > 0) {
+        badge = self.liveBadgesByBundleID[bundleID];
+    }
+    if (badge.length == 0 && label.length > 0) {
+        badge = self.liveBadgesByTitle[label];
+    }
+    // Direct resilient fallback for Messages via chat.db unread threads when Messages is not on stock Dock
+    if (badge.length == 0 && [bundleID isEqualToString:@"com.apple.MobileSMS"]) {
+        NSUInteger unreadSum = 0;
+        for (DKUnreadMessageThread *th in self.messagesMonitor.unreadThreads) {
+            unreadSum += MAX((NSUInteger)1, (NSUInteger)th.unreadCount);
+        }
+        if (unreadSum > 0) {
+            badge = (unreadSum > 99) ? @"99+" : [NSString stringWithFormat:@"%lu", (unsigned long)unreadSum];
+        }
+    }
+    return (badge.length > 0) ? badge : nil;
+}
+
 - (void)applyLiveBadgesAndLayout:(BOOL)shouldLayout {
     BOOL changed = NO;
     for (DKTile *t in self.model.allTiles) {
-        if (t.kind != DKTileKindApplication && t.kind != DKTileKindRecentApp) continue;
         NSString *badge = nil;
-        if (t.bundleIdentifier.length > 0) {
-            badge = self.liveBadgesByBundleID[t.bundleIdentifier];
-        }
-        if (badge.length == 0 && t.label.length > 0) {
-            badge = self.liveBadgesByTitle[t.label];
-        }
-        // When the inline Messages unread avatars pill is active, each circular avatar carries
-        // its own crisp red unread dot so suppress the redundant corner badge on the Messages icon.
-        if ([t.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"] &&
-            self.model.preferences.showMessagesPill &&
-            self.messagesPillTarget > 0.5) {
-            badge = nil;
+        if (t.kind == DKTileKindApplication || t.kind == DKTileKindRecentApp) {
+            badge = [self resolvedBadgeForBundleID:t.bundleIdentifier label:t.label];
+            // When the inline Messages unread avatars pill is active, each circular avatar carries
+            // its own crisp red unread dot so suppress the redundant corner badge on the Messages icon.
+            if ([t.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"] &&
+                self.model.preferences.showMessagesPill &&
+                self.messagesPillTarget > 0.5) {
+                badge = nil;
+            }
+        } else if (t.kind == DKTileKindAppGroup) {
+            // iOS-style App Group badge aggregation: sum unread counts across all apps inside the group
+            NSInteger numericSum = 0;
+            BOOL sawNonNumeric = NO;
+            for (DKTileRecord *member in t.groupItems) {
+                NSString *mb = [self resolvedBadgeForBundleID:member.bundleIdentifier label:member.label];
+                if (mb.length == 0) continue;
+                NSInteger parsed = mb.integerValue;
+                if (parsed > 0) {
+                    numericSum += parsed;
+                } else {
+                    sawNonNumeric = YES;
+                }
+            }
+            if (numericSum > 99) {
+                badge = @"99+";
+            } else if (numericSum > 0) {
+                badge = [NSString stringWithFormat:@"%ld", (long)numericSum];
+            } else if (sawNonNumeric) {
+                badge = @"•";
+            }
+        } else {
+            continue;
         }
         BOOL same = (badge == nil && t.statusLabel == nil) ||
                     (badge != nil && [badge isEqualToString:t.statusLabel]);
@@ -4413,6 +4630,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             t.statusLabel = badge;
             changed = YES;
         }
+    }
+    if (self.appGroupController.isExpanded) {
+        [self.appGroupController refreshDisplayedBadges];
     }
     if (changed && shouldLayout) {
         [self relayoutImmediate];
@@ -4491,7 +4711,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     for (DKTile *t in self.model.allTiles) {
         if (t.kind != DKTileKindApplication &&
             t.kind != DKTileKindRecentApp &&
-            t.kind != DKTileKindFolder) {
+            t.kind != DKTileKindFolder &&
+            t.kind != DKTileKindAppGroup) {
             continue;
         }
         NSNumber *progNum = nil;
@@ -4502,6 +4723,23 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             }
             if (!progNum && t.label.length > 0) {
                 progNum = self.liveProgressByTitle[t.label];
+            }
+        } else if (t.kind == DKTileKindAppGroup) {
+            double sum = 0.0;
+            NSUInteger activeCount = 0;
+            for (DKTileRecord *member in t.groupItems) {
+                NSNumber *mp = (member.bundleIdentifier.length > 0) ? self.liveProgressByBundleID[member.bundleIdentifier] : nil;
+                if (!mp && member.label.length > 0) mp = self.liveProgressByTitle[member.label];
+                if (mp) {
+                    float v = mp.floatValue;
+                    if (!isnan(v) && !isinf(v) && v >= 0.0f && v < 1.0f) {
+                        sum += (double)v;
+                        activeCount++;
+                    }
+                }
+            }
+            if (activeCount > 0) {
+                progNum = @(sum / (double)activeCount);
             }
         } else {
             if (t.bundleIdentifier.length > 0) {

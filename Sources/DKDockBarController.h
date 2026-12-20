@@ -78,6 +78,23 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)clearKeyboardFocus;
 - (BOOL)handleKeyboardEvent:(NSEvent *)event;
 
+// System sleep / wake / lock-screen recovery & responsive multi-pill layout compression (unit-testable)
+@property (nonatomic, readonly, getter=isSystemAsleepOrLocked) BOOL systemAsleepOrLocked;
+- (void)handleSystemWillSleep:(nullable NSNotification *)note;
+- (void)handleSystemDidWake:(nullable NSNotification *)note;
++ (void)computeResponsivePillScalesForScreenPrimary:(CGFloat)screenPrimary
+                                    desiredTileSize:(float)desiredTileSize
+                                      baseTileUnits:(float)baseTileUnits
+                                        orientation:(DKOrientation)orientation
+                                  includeMiniPlayer:(BOOL)includeMiniPlayer
+                                includeMessagesPill:(BOOL)includeMessagesPill
+                                     msgAvatarCount:(NSUInteger)msgAvatarCount
+                                includeCalendarPill:(BOOL)includeCalendarPill
+                             calendarPillStandalone:(BOOL)calendarPillStandalone
+                                         outMPScale:(float *)outMPScale
+                                        outMsgScale:(float *)outMsgScale
+                                        outCalScale:(float *)outCalScale;
+
 @end
 
 NS_ASSUME_NONNULL_END
