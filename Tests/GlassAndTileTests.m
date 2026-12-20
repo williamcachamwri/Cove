@@ -5,6 +5,8 @@
 #import "DKGlassFloorView.h"
 #import "DKTile.h"
 #import "DKTrashMonitor.h"
+#import "DKIconAppearanceMonitor.h"
+#import "DKCalendarPillLayer.h"
 #import "DKDockBarController.h"
 #import "DKGenieOverlayController.h"
 #import "DKMinimizeStage.h"
@@ -424,10 +426,10 @@ int main(int argc, const char *argv[]) {
             [ctrl.messagesMonitor injectTestThreads:@[]];
             printf("  Multi-rigid hover lock test passed: MP unmag=%.1fpt vs mag=%.1fpt\n", mpWidthUnmag, mpWidthMag);
 
-            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 7 tabs & steps
+            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 8 tabs & steps
             NSWindow *sWin = [CoveSettingsBridge.shared createForTestingWithDockController:ctrl];
             assert(sWin != nil);
-            for (NSInteger tab = 0; tab < 7; ++tab) {
+            for (NSInteger tab = 0; tab < 8; ++tab) {
                 [CoveSettingsBridge.shared selectTabIndex:tab];
             }
             NSWindow *oWin = [CoveOnboardingBridge.shared createForTestingWithDockController:ctrl];
@@ -439,7 +441,7 @@ int main(int argc, const char *argv[]) {
             for (NSInteger step = 0; step < 4; ++step) {
                 [CoveOnboardingBridge.shared jumpToStepForTesting:step];
             }
-            printf("  SwiftUI Settings (7 tabs) & Onboarding (Welcome + 4 draggable steps) bridge test passed\n");
+            printf("  SwiftUI Settings (8 tabs incl. Calendar) & Onboarding (Welcome + 4 draggable steps) bridge test passed\n");
 
             // 11. Verify Hover Window Preview (Live Exposé strip) lifecycle & pointer bridge
             NSScreen *sc = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
@@ -973,6 +975,178 @@ int main(int argc, const char *argv[]) {
                 [batchOverlay cancelAll];
                 CGImageRelease(sampleImg);
                 printf("  Synchronized 6-window batch Genie & tight Dock cover rect test passed\n");
+            }
+
+            // 23. App Group iOS cross-page drag geometry & drag-out callback + Liquid Glass Calendar Quick-Peek
+            {
+                assert(ctrl.appGroupController.onBeginDragOutAppAtIndex != nil);
+                const CGFloat gH = 3.0 * 74.0 + 2.0 * 6.0; // 234pt
+                // Page 0 top-left -> index 0; bottom-right -> index 8
+                assert([DKAppGroupController crossPageTargetIndexForPointInGrid:NSMakePoint(10.0, gH - 10.0)
+                                                                     gridHeight:gH
+                                                                           page:0
+                                                                     totalCount:11
+                                                                       iconSize:74.0
+                                                                            gap:6.0] == 0);
+                assert([DKAppGroupController crossPageTargetIndexForPointInGrid:NSMakePoint(200.0, 10.0)
+                                                                     gridHeight:gH
+                                                                           page:0
+                                                                     totalCount:11
+                                                                       iconSize:74.0
+                                                                            gap:6.0] == 8);
+                // Page 1 top-left -> index 9; top-middle -> index 10; past count clamps to 10
+                assert([DKAppGroupController crossPageTargetIndexForPointInGrid:NSMakePoint(10.0, gH - 10.0)
+                                                                     gridHeight:gH
+                                                                           page:1
+                                                                     totalCount:11
+                                                                       iconSize:74.0
+                                                                            gap:6.0] == 9);
+                assert([DKAppGroupController crossPageTargetIndexForPointInGrid:NSMakePoint(200.0, 10.0)
+                                                                     gridHeight:gH
+                                                                           page:1
+                                                                     totalCount:11
+                                                                       iconSize:74.0
+                                                                            gap:6.0] == 10);
+
+                // Calendar Quick-Peek pure helpers: leap year Feb 2024 (29 days), Sunday vs Monday firstWeekday
+                NSCalendar *greg = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+                NSDateComponents *refC = [[NSDateComponents alloc] init];
+                refC.year = 2024; refC.month = 2; refC.day = 29; refC.hour = 10; refC.minute = 0;
+                NSDate *leapDay = [greg dateFromComponents:refC];
+                NSArray<DKCalendarMonthCell *> *sunCells = [DKCalendarPeekController monthGridForYear:2024
+                                                                                                month:2
+                                                                                         firstWeekday:1
+                                                                                                today:leapDay
+                                                                                         selectedDate:leapDay];
+                assert(sunCells.count == 42);
+                // Feb 1, 2024 was Thursday (index 4 on Sun-first grid; index 3 on Mon-first grid)
+                assert(sunCells[4].day == 1 && sunCells[4].inDisplayedMonth == YES);
+                assert(sunCells[4 + 28].day == 29 && sunCells[4 + 28].isToday == YES && sunCells[4 + 28].isSelected == YES);
+                NSArray<DKCalendarMonthCell *> *monCells = [DKCalendarPeekController monthGridForYear:2024
+                                                                                                month:2
+                                                                                         firstWeekday:2
+                                                                                                today:leapDay
+                                                                                         selectedDate:leapDay];
+                assert(monCells.count == 42);
+                assert(monCells[3].day == 1 && monCells[3].inDisplayedMonth == YES);
+
+                // Vietnamese lunar date helper & countdown & meeting URL extraction
+                NSString *viLunar = [DKCalendarPeekController lunarDateStringForDate:leapDay locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]];
+                assert(viLunar != nil && [viLunar hasPrefix:@"Âm lịch "]);
+                assert([DKCalendarPeekController lunarDateStringForDate:leapDay locale:[NSLocale localeWithLocaleIdentifier:@"en_US"]] == nil);
+
+                assert([[DKCalendarPeekController countdownStringFromDate:leapDay
+                                                             toEventStart:[leapDay dateByAddingTimeInterval:-300]
+                                                                 eventEnd:[leapDay dateByAddingTimeInterval:1200]] isEqualToString:@"Now"]);
+                assert([[DKCalendarPeekController countdownStringFromDate:leapDay
+                                                             toEventStart:[leapDay dateByAddingTimeInterval:15 * 60]
+                                                                 eventEnd:[leapDay dateByAddingTimeInterval:45 * 60]] isEqualToString:@"in 15m"]);
+                assert([[DKCalendarPeekController countdownStringFromDate:leapDay
+                                                             toEventStart:[leapDay dateByAddingTimeInterval:150 * 60]
+                                                                 eventEnd:[leapDay dateByAddingTimeInterval:180 * 60]] isEqualToString:@"in 2h 30m"]);
+                assert([DKCalendarPeekController countdownStringFromDate:leapDay
+                                                            toEventStart:[leapDay dateByAddingTimeInterval:-3600]
+                                                                eventEnd:[leapDay dateByAddingTimeInterval:-60]] == nil);
+
+                NSURL *zoomU = [DKCalendarPeekController extractMeetingURLFromEventURL:nil
+                                                                              location:@"Join: https://us05web.zoom.us/j/123456789"
+                                                                                 notes:nil];
+                assert(zoomU != nil && [zoomU.host containsString:@"zoom.us"]);
+
+                // Live 1:1 Liquid Glass Calendar Quick-Peek presentation with deterministic mockEvents (zero TCC dialog!)
+                DKCalendarEventSummary *ev1 = [[DKCalendarEventSummary alloc] init];
+                ev1.title = @"Design Review";
+                ev1.startDate = [leapDay dateByAddingTimeInterval:30 * 60];
+                ev1.endDate = [leapDay dateByAddingTimeInterval:75 * 60];
+                ev1.calendarColor = [NSColor systemBlueColor];
+                ev1.meetingURL = zoomU;
+
+                NSRect calAnchor = NSMakeRect(NSMinX(sc.frame) + 420.0, NSMinY(sc.frame) + 12.0, 56.0, 56.0);
+                [ctrl.calendarPeekController showForTile:nil
+                                        anchorScreenRect:calAnchor
+                                             orientation:DKOrientationBottom
+                                                  screen:sc
+                                           referenceDate:leapDay
+                                              mockEvents:@[ev1]];
+                assert(ctrl.calendarPeekController.isVisible == YES);
+                assert(ctrl.calendarPeekController.glassStyle == DKGlassStyleLiquidSquircle);
+                assert(ctrl.calendarPeekController.usesNativeGlassEffectView == ctrl.floorView.usesNativeGlassEffectView);
+                assert(ctrl.calendarPeekController.displayedYear == 2024);
+                assert(ctrl.calendarPeekController.displayedMonth == 2);
+
+                NSRect calPF = ctrl.calendarPeekController.panelFrame;
+                assert(calPF.size.width > 340.0 && calPF.size.height > 210.0);
+                assert([ctrl.calendarPeekController containsOrBridgesScreenPoint:NSMakePoint(NSMidX(calPF), NSMidY(calPF))] == YES);
+                assert([ctrl.calendarPeekController containsOrBridgesScreenPoint:NSMakePoint(NSMidX(calAnchor), NSMaxY(calAnchor) + 8.0)] == YES);
+                assert([ctrl.calendarPeekController containsOrBridgesScreenPoint:NSMakePoint(NSMaxX(calPF) + 220.0, NSMaxY(calPF) + 220.0)] == NO);
+
+                [ctrl.calendarPeekController stepMonthBy:1];
+                assert(ctrl.calendarPeekController.displayedYear == 2024 && ctrl.calendarPeekController.displayedMonth == 3);
+                [ctrl.calendarPeekController jumpToToday];
+                assert(ctrl.calendarPeekController.displayedYear == 2024 && ctrl.calendarPeekController.displayedMonth == 2);
+
+                [ctrl.calendarPeekController dismissAnimated:NO];
+                assert(ctrl.calendarPeekController.isVisible == NO);
+
+                // 24. Verify Inline Dock Calendar Pill (Liquid Glass), Permission probes, and macOS 26 Glass App Icons
+                (void)[ctrl.messagesMonitor probeFullDiskAccess];
+                (void)[DKCalendarPeekController hasCalendarAccess];
+                NSArray<DKCalendarEventSummary *> *sampleEvs = [DKCalendarPeekController samplePreviewEventsForDate:leapDay];
+                assert(sampleEvs.count >= 2);
+
+                prefs.showCalendarWidget = YES;
+                prefs.calendarDisplayStyle = DKCalendarDisplayStyleInlineDock;
+                prefs.calendarShowCountdown = YES;
+                prefs.calendarShowLunarDate = YES;
+                [ctrl.calendarPeekController injectTestTodayEvents:sampleEvs];
+                [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                for (int f = 0; f < 45; ++f) {
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                    [ctrl relayoutImmediate];
+                }
+                CGFloat calPillW = CGRectGetWidth(ctrl.calendarPillCurrentFrame);
+                assert(calPillW > 95.0);
+                assert(ctrl.calendarPillLayer.usesExternalLiquidGlass == ctrl.floorView.usesNativeGlassEffectView);
+                assert(ctrl.calendarPillLayer.hidden == NO);
+
+                // Switch back to Hover Popover -> inline calendar pill collapses cleanly
+                prefs.calendarDisplayStyle = DKCalendarDisplayStylePopover;
+                [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                for (int f = 0; f < 45; ++f) {
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                    [ctrl relayoutImmediate];
+                }
+                assert(ctrl.calendarPillLayer.hidden == YES);
+                [ctrl.calendarPeekController injectTestTodayEvents:nil];
+
+                // Live macOS 26 Clear & Tinted Liquid Glass App Icon rendering pipeline in DKDockBarController
+                DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
+                [iconMon applyIconAppearanceTheme:7 tintColorName:6 otherTintColor:NULL appearanceTheme:1]; // Tinted Light Blue
+                [model refreshAllIcons];
+                [ctrl relayoutImmediate];
+                BOOL sawGlassForeground = NO;
+                for (DKTile *t in model.allTiles) {
+                    if (t.glassForegroundIcon != nil) {
+                        sawGlassForeground = YES;
+                        if (ctrl.floorView.usesNativeGlassEffectView) {
+                            assert(t.layer.imageLayer.hidden == YES);
+                        }
+                        break;
+                    }
+                }
+                assert(sawGlassForeground == YES);
+
+                // Switch back to Default Light -> glass views pruned & normal imageLayer restored
+                [iconMon applyIconAppearanceTheme:1 tintColorName:9 otherTintColor:NULL appearanceTheme:1];
+                [model refreshAllIcons];
+                [ctrl relayoutImmediate];
+                for (DKTile *t in model.allTiles) {
+                    assert(t.glassForegroundIcon == nil);
+                    assert(t.layer.imageLayer.hidden == NO);
+                }
+                [iconMon refreshNow];
+                [model refreshAllIcons];
+                printf("  App Group cross-page drag, Inline Calendar Pill & macOS 26 Glass App Icons tests passed\n");
             }
         }
         [ctrl stop];

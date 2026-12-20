@@ -2,6 +2,8 @@
 #import <assert.h>
 #import <stdio.h>
 #import "DKPreferences.h"
+#import "DKIconAppearanceMonitor.h"
+#import "DKTrashMonitor.h"
 #import "DKDockModel.h"
 #import "DKAppMenuProvider.h"
 #import "DKActions.h"
@@ -427,6 +429,151 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert([DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:@"/"]] == NO);
     assert([DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:@"/System/Volumes/Data"]] == NO);
     assert([DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:tempDir]] == NO);
+
+    // Block 5: App Group removal (must NOT resurface into runningUnpinnedTiles), cross-page move,
+    // exact-slot drag-out to Dock, group-to-group transfer, and Option-drag ungroup.
+    DKTileRecord *ga1 = [[DKTileRecord alloc] init];
+    ga1.kind = DKTileKindApplication; ga1.bundleIdentifier = @"com.test.grp.a1"; ga1.path = @"/Applications/MockGrpA1.app"; ga1.label = @"Calc"; ga1.pinned = YES;
+    DKTileRecord *ga2 = [[DKTileRecord alloc] init];
+    ga2.kind = DKTileKindApplication; ga2.bundleIdentifier = @"com.test.grp.a2"; ga2.path = @"/Applications/MockGrpA2.app"; ga2.label = @"Notes"; ga2.pinned = YES;
+    DKTileRecord *ga3 = [[DKTileRecord alloc] init];
+    ga3.kind = DKTileKindApplication; ga3.bundleIdentifier = @"com.test.grp.a3"; ga3.path = @"/Applications/MockGrpA3.app"; ga3.label = @"Music"; ga3.pinned = YES;
+
+    DKTile *runningGrp = [model createAppGroupNamed:@"RunningGrp" withApps:@[ga1, ga2] atPinnedIndex:0 style:DKAppGroupOpenStyleGlassGrid];
+    assert(runningGrp != nil);
+    runningGrp.running = YES; // Simulates an active member app inside the group
+    assert([model removeTile:runningGrp] == YES);
+    assert([model indexOfTile:runningGrp] == NSNotFound); // Must NEVER leak into runningUnpinnedTiles!
+
+    // Cross-page reorder inside a 10-app group (Page 0 slot 1 -> Page 1 slot 0 = index 9)
+    NSMutableArray<DKTileRecord *> *tenApps = [NSMutableArray arrayWithCapacity:10];
+    for (int i = 0; i < 10; ++i) {
+        DKTileRecord *r = [[DKTileRecord alloc] init];
+        r.kind = DKTileKindApplication;
+        r.bundleIdentifier = [NSString stringWithFormat:@"com.test.p.%d", i];
+        r.path = [NSString stringWithFormat:@"/Applications/MockPagedApp%d.app", i];
+        r.label = [NSString stringWithFormat:@"App%d", i];
+        r.pinned = YES;
+        [tenApps addObject:r];
+    }
+    DKTile *pagedGrp = [model createAppGroupNamed:@"Paged" withApps:tenApps atPinnedIndex:0 style:DKAppGroupOpenStyleGlassGrid];
+    assert(pagedGrp.groupItems.count == 10);
+    assert([model moveAppInGroupTile:pagedGrp fromIndex:1 toIndex:9] == YES);
+    assert([pagedGrp.groupItems[9].bundleIdentifier isEqualToString:@"com.test.p.1"]);
+    assert([pagedGrp.groupItems[8].bundleIdentifier isEqualToString:@"com.test.p.9"]);
+    // Move back from Page 1 -> Page 0 slot 0
+    assert([model moveAppInGroupTile:pagedGrp fromIndex:9 toIndex:0] == YES);
+    assert([pagedGrp.groupItems[0].bundleIdentifier isEqualToString:@"com.test.p.1"]);
+    assert([model removeTile:pagedGrp] == YES);
+
+    // Drag-out from group to exact Dock slot + auto-cleanup when source group becomes empty
+    DKTile *srcGrp = [model createAppGroupNamed:@"Src" withApps:@[ga1, ga2] atPinnedIndex:0 style:DKAppGroupOpenStyleGlassGrid];
+    DKTile *dstGrp = [model createAppGroupNamed:@"Dst" withApps:@[ga3] atPinnedIndex:1 style:DKAppGroupOpenStyleGlassGrid];
+    assert([model moveAppAtIndex:0 fromGroupTile:srcGrp toGroupTile:dstGrp] == YES);
+    assert(srcGrp.groupItems.count == 1);
+    assert(dstGrp.groupItems.count == 2);
+    // Moving last remaining app out of srcGrp onto Dock slot 1 removes empty srcGrp automatically
+    DKTile *pinnedOut = [model moveAppAtIndex:0 fromGroupTile:srcGrp toDockOverallIndex:1];
+    assert(pinnedOut != nil && [pinnedOut.bundleIdentifier isEqualToString:@"com.test.grp.a2"]);
+    assert([model indexOfTile:pinnedOut] == 1);
+    assert([model indexOfTile:srcGrp] == NSNotFound);
+    assert([model removeTile:pinnedOut] == YES);
+
+    // Option-drag ungroup unpacks all member apps back onto the Dock
+    assert([model ungroupTileToDock:dstGrp] == YES);
+    assert([model indexOfTile:dstGrp] == NSNotFound);
+    assert([model tileForBundleIdentifier:@"com.test.grp.a3"] != nil);
+    assert([model tileForBundleIdentifier:@"com.test.grp.a1"] != nil);
+
+    // Block 6: Calendar widget preferences persistence (Hover Popover vs Inline in Dock)
+    prefs.showCalendarWidget = YES;
+    prefs.calendarDisplayStyle = DKCalendarDisplayStyleInlineDock;
+    prefs.calendarShowCountdown = NO;
+    prefs.calendarShowLunarDate = YES;
+    [prefs save];
+    DKPreferences *reloadedCalPrefs = [[DKPreferences alloc] initWithDomain:suite];
+    [reloadedCalPrefs load];
+    assert(reloadedCalPrefs.showCalendarWidget == YES);
+    assert(reloadedCalPrefs.calendarDisplayStyle == DKCalendarDisplayStyleInlineDock);
+    assert(reloadedCalPrefs.calendarShowCountdown == NO);
+    assert(reloadedCalPrefs.calendarShowLunarDate == YES);
+
+    // Block 7: macOS 26 Dock.app 1:1 IconAppearance mapping & IconServices rendering
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:0 appearanceTheme:0] == DKIconAppearanceStyleDefaultLight);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:0 appearanceTheme:1] == DKIconAppearanceStyleDefaultDark);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:1 appearanceTheme:1] == DKIconAppearanceStyleDefaultLight);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:2 appearanceTheme:0] == DKIconAppearanceStyleDefaultDark);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:3 appearanceTheme:0] == DKIconAppearanceStyleClearLight);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:3 appearanceTheme:1] == DKIconAppearanceStyleClearDark);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:4 appearanceTheme:1] == DKIconAppearanceStyleClearLight);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:5 appearanceTheme:0] == DKIconAppearanceStyleClearDark);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:6 appearanceTheme:0] == DKIconAppearanceStyleTintedLight);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:6 appearanceTheme:1] == DKIconAppearanceStyleTintedDark);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:7 appearanceTheme:1] == DKIconAppearanceStyleTintedLight);
+    assert([DKIconAppearanceMonitor styleForIconAppearanceTheme:8 appearanceTheme:0] == DKIconAppearanceStyleTintedDark);
+
+    // Descriptor mapping parity (Dock.app 0x100262a88 / 0x100262ab0 / 0x10016aa6c)
+    assert([DKIconAppearanceMonitor descriptorAppearanceVariantForStyle:DKIconAppearanceStyleTintedLight forGlassBackdrop:YES] == 3);
+    assert([DKIconAppearanceMonitor descriptorAppearanceVariantForStyle:DKIconAppearanceStyleTintedLight forGlassBackdrop:NO] == 2);
+    assert([DKIconAppearanceMonitor descriptorAppearanceVariantForStyle:DKIconAppearanceStyleTintedDark forGlassBackdrop:YES] == 2);
+    assert([DKIconAppearanceMonitor descriptorBackgroundForStyle:DKIconAppearanceStyleClearLight forGlassBackdrop:YES] == 1);
+    assert([DKIconAppearanceMonitor descriptorBackgroundForStyle:DKIconAppearanceStyleClearLight forGlassBackdrop:NO] == 0);
+
+    DKIconAppearanceMonitor *testIconMon = [[DKIconAppearanceMonitor alloc] init];
+    // Default Light + Graphite folder color (exact screenshot 1 state!)
+    [testIconMon applyIconAppearanceTheme:1 tintColorName:9 otherTintColor:NULL appearanceTheme:1];
+    assert(testIconMon.style == DKIconAppearanceStyleDefaultLight);
+    assert(testIconMon.requiresGlassBackground == NO);
+    assert(testIconMon.tintColor == nil);
+    assert(testIconMon.folderTintColor != nil);
+    assert(testIconMon.glassTintColor == nil);
+    assert(testIconMon.iconCompositingFilterName == nil);
+
+    // Clear Light (glass backdrop + clearIconBlendMode + no tint)
+    [testIconMon applyIconAppearanceTheme:4 tintColorName:9 otherTintColor:NULL appearanceTheme:1];
+    assert(testIconMon.style == DKIconAppearanceStyleClearLight);
+    assert(testIconMon.requiresGlassBackground == YES);
+    assert(testIconMon.glassUsesDarkColorScheme == NO);
+    assert(testIconMon.glassTintColor == nil);
+    assert([testIconMon.iconCompositingFilterName isEqualToString:@"clearIconBlendMode"]);
+    assert(testIconMon.allowsColorMatchingForGlassIcon == NO);
+
+    // Tinted Light + Blue (exact screenshot 2 state: glassTintColor non-nil + clearIconBlendMode)
+    [testIconMon applyIconAppearanceTheme:7 tintColorName:6 otherTintColor:NULL appearanceTheme:1];
+    assert(testIconMon.style == DKIconAppearanceStyleTintedLight);
+    assert(testIconMon.requiresGlassBackground == YES);
+    assert(testIconMon.glassUsesDarkColorScheme == NO);
+    assert(testIconMon.tintColor != nil);
+    assert(testIconMon.glassTintColor != nil);
+    assert([testIconMon.iconCompositingFilterName isEqualToString:@"clearIconBlendMode"]);
+
+    // Tinted Dark + custom CGColor (glassTintColor nil + screenBlendMode + HDR)
+    CGColorRef customPurple = CGColorCreateSRGB(0.58, 0.24, 0.92, 1.0);
+    [testIconMon applyIconAppearanceTheme:8 tintColorName:10 otherTintColor:customPurple appearanceTheme:0];
+    CGColorRelease(customPurple);
+    assert(testIconMon.style == DKIconAppearanceStyleTintedDark);
+    assert(testIconMon.requiresGlassBackground == YES);
+    assert(testIconMon.glassUsesDarkColorScheme == YES);
+    assert(testIconMon.tintColor != nil);
+    assert(testIconMon.glassTintColor == nil);
+    assert([testIconMon.iconCompositingFilterName isEqualToString:@"screenBlendMode"]);
+    assert(testIconMon.allowsColorMatchingForGlassIcon == YES);
+    assert(testIconMon.prefersHighDynamicRangeForGlassIcon == YES);
+
+    // Live IconServices render test on Notes.app (both mitigated bg=0 and glass bg=1)
+    NSImage *notesMit = [testIconMon iconForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:NO];
+    NSImage *notesGlass = [testIconMon iconForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:YES];
+    assert(notesMit != nil && notesMit.size.width >= 120.0);
+    assert(notesGlass != nil && notesGlass.size.width >= 120.0);
+
+    // Calendar & Clock custom renderers across Dark/Clear/Tinted styles
+    DKIconAppearanceMonitor *sharedMon = DKIconAppearanceMonitor.sharedMonitor;
+    [sharedMon applyIconAppearanceTheme:8 tintColorName:6 otherTintColor:NULL appearanceTheme:1];
+    NSImage *calTintedDark = [DKTrashMonitor calendarIconForDate:NSDate.date size:256.0];
+    NSImage *clkTintedDark = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:YES];
+    assert(calTintedDark != nil && calTintedDark.size.width >= 250.0);
+    assert(clkTintedDark != nil && clkTintedDark.size.width >= 250.0);
+    [sharedMon refreshNow];
 
     [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
     printf("ModelAndActionsTests: ALL PASSED\n");
