@@ -52,7 +52,13 @@ xcrun dsymutil "$exe" -o "$out/DockClone.dSYM"
 
 # Sign with stable Apple Development identity if available (so macOS TCC preserves Accessibility/Screen Recording across rebuilds),
 # falling back cleanly to ad-hoc signing ("-").
-sign_id="-"
+sign_id="${CODESIGN_IDENTITY:-}"
+if [[ -z "$sign_id" ]]; then
+  sign_id=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2; exit}' || true)
+fi
+if [[ -z "$sign_id" ]]; then
+  sign_id="-"
+fi
 
 if [[ -d "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" ]]; then
   codesign --force --sign "$sign_id" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" >/dev/null 2>&1
