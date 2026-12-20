@@ -538,5 +538,46 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+- (void)miniPlayerMenuPlayPause:(id)sender { (void)sender; [self.nowPlayingMonitor sendCommand:DKMediaCommandTogglePlayPause]; }
+- (void)miniPlayerMenuNext:(id)sender      { (void)sender; [self.nowPlayingMonitor sendCommand:DKMediaCommandNextTrack]; }
+- (void)miniPlayerMenuPrev:(id)sender      { (void)sender; [self.nowPlayingMonitor sendCommand:DKMediaCommandPreviousTrack]; }
+- (void)miniPlayerMenuOpenApp:(id)sender   { (void)sender; [self.nowPlayingMonitor activateSourceApplication]; }
+- (void)miniPlayerMenuHide:(id)sender      {
+    (void)sender;
+    self.model.preferences.showMiniPlayer = NO;
+    [self.model.preferences save];
+    [self setMiniPlayerVisible:NO];
+}
+
+- (NSMenu *)contextMenuForMiniPlayer {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Mini Player"];
+    DKNowPlayingSnapshot *snap = self.nowPlayingMonitor.currentSnapshot;
+    NSString *playTitle = snap.playing ? NSLocalizedString(@"Pause", nil) : NSLocalizedString(@"Play", nil);
+    NSMenuItem *pp = [[NSMenuItem alloc] initWithTitle:playTitle action:@selector(miniPlayerMenuPlayPause:) keyEquivalent:@""];
+    pp.target = self;
+    [menu addItem:pp];
+
+    NSMenuItem *nxt = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Next Track", nil) action:@selector(miniPlayerMenuNext:) keyEquivalent:@""];
+    nxt.target = self;
+    [menu addItem:nxt];
+
+    NSMenuItem *prv = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Previous Track", nil) action:@selector(miniPlayerMenuPrev:) keyEquivalent:@""];
+    prv.target = self;
+    [menu addItem:prv];
+
+    if (snap.preferredBundleIdentifier.length > 0) {
+        [menu addItem:NSMenuItem.separatorItem];
+        NSMenuItem *openIt = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Open", nil) action:@selector(miniPlayerMenuOpenApp:) keyEquivalent:@""];
+        openIt.target = self;
+        [menu addItem:openIt];
+    }
+
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *hideIt = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Hide Mini Player", nil) action:@selector(miniPlayerMenuHide:) keyEquivalent:@""];
+    hideIt.target = self;
+    [menu addItem:hideIt];
+    return menu;
+}
+
 
 @end
