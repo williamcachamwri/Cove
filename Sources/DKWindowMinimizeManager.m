@@ -1274,6 +1274,10 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
         if (app.activationPolicy == NSApplicationActivationPolicyProhibited) continue;
         pid_t pid = app.processIdentifier;
         if (pid == selfPID) continue;
+        if (app.activationPolicy != NSApplicationActivationPolicyRegular &&
+            ![windowedPIDs containsObject:@(pid)]) {
+            continue;
+        }
 
         AXUIElementRef appEl = AXUIElementCreateApplication(pid);
         AXUIElementSetMessagingTimeout(appEl, 0.12f);
