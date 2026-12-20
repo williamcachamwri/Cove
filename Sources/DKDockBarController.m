@@ -1750,5 +1750,84 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                                                             controlHeld:(flags & NSEventModifierFlagControl) != 0];
 }
 
+#pragma mark - DKWindowMinimizeManagerDelegate (1:1 Genie Minimize / Unminimize Tiles)
+
+- (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+                  didAddEntry:(DKMinimizedWindowEntry *)entry
+                     animated:(BOOL)animated {
+    (void)manager;
+    if (!self.model.preferences.minimizeToApplication) {
+        [self.model addOrUpdateMinimizedWindowTileWithWindowID:entry.windowID
+                                                      ownerPID:entry.ownerPID
+                                              bundleIdentifier:entry.bundleIdentifier
+                                                         title:entry.windowTitle
+                                                     thumbnail:entry.thumbnailImage
+                                                       appIcon:entry.appIcon
+                                          hiddenWhileAnimating:entry.animating
+                                                      animated:animated];
+    }
+    if (self.model.preferences.autohide && !self.autoHideRevealed) {
+        [self startAutoShow];
+    }
+    [self wakeupAnimationLoop];
+    [self relayoutImmediate];
+}
+
+- (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+    didRemoveEntryWithWindowID:(CGWindowID)windowID
+                     animated:(BOOL)animated {
+    (void)manager;
+    [self.model removeMinimizedWindowTileWithWindowID:windowID animated:animated];
+    [self wakeupAnimationLoop];
+}
+
+- (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+               didUpdateEntry:(DKMinimizedWindowEntry *)entry {
+    (void)manager;
+    [self.model setMinimizedWindowTileHidden:entry.animating forWindowID:entry.windowID];
+}
+
+- (CGRect)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+       targetQuartzRectForEntry:(DKMinimizedWindowEntry *)entry {
+    (void)manager;
+    BOOL minimizeToApp = self.model.preferences.minimizeToApplication;
+    DKTile *targetTile = nil;
+    if (minimizeToApp) {
+        targetTile = [self.model tileForPID:entry.ownerPID] ?: [self.model tileForBundleIdentifier:entry.bundleIdentifier];
+    } else {
+        targetTile = [self.model minimizedWindowTileForWindowID:entry.windowID];
+    }
+    if (!targetTile) {
+        targetTile = self.model.trashTile;
+    }
+
+    NSRect winF = self.dockWindow.frame;
+    NSRect localF = targetTile.currentFrame;
+    CGFloat settledSz = MAX(24.0, (CGFloat)(self.lastLayout.tileSize > 1.0f ? self.lastLayout.tileSize : self.model.preferences.tileSize));
+    if (localF.size.width < settledSz * 0.85 || localF.size.height < settledSz * 0.85) {
+        CGFloat cx = NSMidX(localF);
+        CGFloat cy = NSMidY(localF);
+        localF = NSMakeRect(cx - settledSz * 0.5, cy - settledSz * 0.5, settledSz, settledSz);
+    }
+
+    NSRect appKitScreenRect = NSOffsetRect(localF, winF.origin.x, winF.origin.y);
+    return [DKGenieOverlayController quartzRectFromAppKitRect:appKitScreenRect];
+}
+
+- (DKOrientation)windowMinimizeManagerDockOrientation:(DKWindowMinimizeManager *)manager {
+    (void)manager;
+    return self.model.preferences.orientation;
+}
+
+- (DKMinimizeEffect)windowMinimizeManagerEffect:(DKWindowMinimizeManager *)manager {
+    (void)manager;
+    return self.model.preferences.minimizeEffect;
+}
+
+- (BOOL)windowMinimizeManagerMinimizeToApp:(DKWindowMinimizeManager *)manager {
+    (void)manager;
+    return self.model.preferences.minimizeToApplication;
+}
+
 
 @end
