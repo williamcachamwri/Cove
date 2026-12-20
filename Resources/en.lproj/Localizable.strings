@@ -16,7 +16,11 @@
 "Add Spacer" = "Add Spacer";
 "Import Layout from macOS Dock…" = "Import Layout from macOS Dock…";
 "Dock Settings…" = "Dock Settings…";
-"Quit DockClone" = "Quit DockClone";
+"Cove Settings…" = "Cove Settings…";
+"System Dock Settings…" = "System Dock Settings…";
+"Welcome Tour…" = "Welcome Tour…";
+"Quit Cove" = "Quit Cove";
+"Show Unread Messages Avatars" = "Show Unread Messages Avatars";
 "Remove from Dock" = "Remove from Dock";
 "Keep in Dock" = "Keep in Dock";
 "Show in Finder" = "Show in Finder";
@@ -56,7 +60,7 @@
 "Open in Finder" = "Open in Finder";
 "%lu more in Finder…" = "%lu more in Finder…";
 "Import Layout from macOS Dock?" = "Import Layout from macOS Dock?";
-"This replaces DockClone's pinned items with your current macOS Dock layout without modifying com.apple.dock." = "This replaces DockClone's pinned items with your current macOS Dock layout without modifying com.apple.dock.";
+"This replaces Cove's pinned items with your current macOS Dock layout without modifying com.apple.dock." = "This replaces Cove's pinned items with your current macOS Dock layout without modifying com.apple.dock.";
 "Import" = "Import";
 "Show Mini Player in Dock" = "Show Mini Player in Dock";
 "Play" = "Play";

@@ -1,35 +1,21 @@
-# DockClone (Pure C / Objective-C macOS Dock Clone)
+# Cove (`com.william.cove`)
 
-A standalone, SIP-safe 1:1 reverse-engineered clone of macOS `Dock.app` (`com.apple.dock` `2571.1.32.402`) written **100% in pure `.c`, `.h`, and `.m`** (zero Swift files).
+A pure C & Objective-C (zero Swift) native macOS Liquid Glass Dock with reverse-engineered Apple Dock physics, 2-pass Metal Genie/Scale/Suck minimize animations, inline Now Playing Mini Player, inline Messages unread contact avatars pill, Snapzy-styled Settings, and Atoll-styled Guided First Launch Onboarding.
 
-## Highlights
+## Features
 
-- **Exact reverse-engineered Apple math & physics (`Sources/DKGeometry.c`, `Sources/DKAnimatedProperty.c`)**:
-  - Integrated sinusoidal fisheye coordinate warp `F(x) = x + realScale * sin((x - fishCenter) * pi / (2 * fishSize))` (`0x100011a30..0x100011d30`) with exact `fSize = 3.0`, `fishSpeed = 42ms`, `moveSpeed = 270ms`, and zero gap/overlap between neighboring tiles.
-  - Exact `DockFloatAnimatedProperty` / `DockFloatRectAnimatedProperty` cosine ease-in-out (`0.5 - 0.5 * cos(pi * t / d)`).
-  - Exact macOS 27 `ModernFloorLayer` insets (`0x100078598`), corner radius tiers (`12/15/22/28/48 pt` at `0x1000ea2b4`), `5 pt` edge gap, and `0.45x` separator scale (`0x1000989fc`).
-  - Exact autohide offset (`0x100077ef4`) and logarithmic reveal/hide duration (`0x10005c03c` / `0x10005c314`).
-  - Exact launch bounce (`350ms` half-period parabolic, graceful bottom landing) AND 3-bounce damped attention physics (`500ms @ 1.0`, `326ms @ 0.5`, `212ms @ 0.25` from `0x10002dc3c`) that peeks above an auto-hidden Dock (`0x100012154`).
-  - Exact `DOCKStackFanLayer` circular arc (`R = 3000 pt`, `angle = -atan(y / (3000 - dx))` from `0x100072230`), `DOCKStackGridLayer` balanced grid (`128pt + 28pt` padding from `0x10001b4d4`) with subfolder drill-down + Go-Back button, and cascading List menu.
-  - Exact `DOCKIndicatorLayer` (`33pt` threshold), `DOCKProgressLayer` (`-2.0f` sentinel, capsule fill, RTL), `DOCKLabelLayer` (`14pt` + `11pt` glass pill tooltip), and `DockMenus.plist` command IDs (`1000..10000`) with Option-key alternates (`Quit` ↔ `Force Quit`, `Hide` ↔ `Hide Others`, `Relaunch`).
-- **100% Pure Objective-C Liquid Glass (`Sources/DKGlassFloorView.m`)**:
-  - Uses native AppKit `NSGlassEffectView` (`NSGlassEffectViewStyleClear`) + safe runtime `CABackdropLayer` `glassBackground` optics tuning on macOS 27 (respecting Reduce Transparency, Increase Contrast, Dark/Light mode).
-- **Full Interaction**:
-  - ProMotion `CADisplayLink` animation pump (auto-pauses when idle for 0% CPU).
-  - Live `NSWorkspace` running-app sync, Recent Apps section, live localized Calendar icon, `O_EVTONLY` + `com.apple.dock` Trash full/empty monitoring.
-  - Drag-to-reorder with live neighbor sliding, drag-out Poof removal, separator drag-to-resize, external file drop onto App / Folder / Trash (with confirmation) / Dock pin.
+- **Authentic macOS Liquid Glass Optics:** Real `NSGlassEffectView` (`style = Clear`, `cornerCurve = Continuous`) with zero icon refraction bleed, exact `0x100078598` insets, and sine-integrated Apple fisheye wave.
+- **Zero-Duplicate Metal Genie, Scale & Suck:** Lock-protected hover pre-cache (`< 0.2ms` in HID `CGEventTap`), paired `LeftMouseUp` swallowing, and strict single-owner animation dispatch so Cove and Stock Dock never double-animate on minimize or reopen.
+- **Inline Now Playing Mini Player:** Universal `MediaRemoteAdapter` stream with real 4-tier Like/Favorite synchronization (Apple Music AppleScript, background Accessibility menu & Electron DOM control for SodaMusic/Spotify/NetEase/YouTube Music, plus persistent local favorites).
+- **Inline Messages Unread Contact Avatars Pill:** Read-only `sqlite3` monitor on `~/Library/Messages/chat.db` with `kqueue` WAL watcher, `Contacts.framework` portraits / crisp monogram fallback, red unread dots, hover preview tooltip, and one-click jump to conversation.
+- **Snapzy-Styled Settings & Atoll-Styled Onboarding:** Pure Objective-C AppKit windows with searchable sidebar, duotone heroes, grouped cards, live permission checks, and schematic visual layout selection.
+- **Native Liquid Glass App Icon:** Authored in Icon Composer (`Icon/AppIcon.icon`), compiled with `actool` into `Assets.car` + `AppIcon.icns`, verified across Default, Dark, Tinted, Clear, 32pt, and 16pt via `ictool`.
 
 ## Build & Test
 
-Requires Xcode with macOS 26+ / 27 SDK (`arm64`):
-
-```sh
-Scripts/build.sh Release test
-Scripts/build.sh Debug test
-Scripts/build.sh ASan test
-Scripts/build.sh TSan test
+```bash
+./Scripts/build.sh Release test
+./Scripts/build.sh Debug test
+./Scripts/build.sh ASan test
+./Scripts/build.sh TSan test
 ```
-
-Output bundle: `build/Release/DockClone.app` (ad-hoc signed, isolated preferences in `com.dockclone.Dock`, never modifies `com.apple.dock`).
-
-See [Docs/ReverseEngineering.md](Docs/ReverseEngineering.md) for the complete REA Evidence & ARM64e address ledger.
