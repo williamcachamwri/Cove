@@ -494,5 +494,49 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }];
 }
 
+- (void)nowPlayingMonitor:(DKNowPlayingMonitor *)monitor
+        didUpdateSnapshot:(nullable DKNowPlayingSnapshot *)snapshot
+             trackChanged:(BOOL)trackChanged
+                direction:(NSInteger)direction {
+    (void)monitor;
+    if (!self.model.preferences.showMiniPlayer) {
+        [self.miniPlayerHideTimer invalidate];
+        self.miniPlayerHideTimer = nil;
+        [self setMiniPlayerVisible:NO];
+        return;
+    }
+
+    if (snapshot && snapshot.hasVisibleMetadata) {
+        BOOL wasVisible = (self.miniPlayerSpringPos > 0.15);
+        BOOL playingChanged = (self.lastMiniPlayerWasPlaying != snapshot.playing);
+        self.lastMiniPlayerWasPlaying = snapshot.playing;
+
+        [self.miniPlayerLayer applySnapshot:snapshot
+                               trackChanged:trackChanged
+                                  direction:direction
+                                   animated:wasVisible];
+        if (snapshot.playing) {
+            [self.miniPlayerHideTimer invalidate];
+            self.miniPlayerHideTimer = nil;
+            [self setMiniPlayerVisible:YES];
+            [self wakeupAnimationLoop];
+        } else {
+            // Only schedule the hide grace timer once on transition to paused (never re-trigger jitter!)
+            if (self.miniPlayerTarget > 0.5 && !self.pointerInsideMiniPlayer && !self.miniPlayerHideTimer) {
+                [self scheduleMiniPlayerHideAfterDelay:2.0];
+            }
+            if (playingChanged || trackChanged) {
+                // Keep displayLink awake briefly so equalizer & marquee ease smoothly to rest (zero snap!)
+                [self wakeupAnimationLoop];
+            }
+        }
+    } else {
+        self.lastMiniPlayerWasPlaying = NO;
+        if (self.miniPlayerTarget > 0.5 && !self.miniPlayerHideTimer) {
+            [self scheduleMiniPlayerHideAfterDelay:0.35];
+        }
+    }
+}
+
 
 @end
