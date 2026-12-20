@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-20
+
+### Features
+- add Dock parity features, spring-loading, eject, and keyboard nav (9f948d1)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.3] - 2026-12-20
 
 ### Features
