@@ -430,8 +430,11 @@ static const CGFloat kDKShelfChipH = 84.0;
 
 - (void)startMonitoring {
     if (self.dragPollTimer) return;
+    NSPasteboard *dpb = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
+    self.lastDragPasteboardChangeCount = dpb ? dpb.changeCount : 0;
+    self.activeExternalFileDrag = NO;
     __weak typeof(self) weakSelf = self;
-    self.dragPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:YES block:^(NSTimer * _Nonnull timer) {
+    self.dragPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(NSTimer * _Nonnull timer) {
         (void)timer;
         [weakSelf pollDragState];
     }];
@@ -481,7 +484,10 @@ static const CGFloat kDKShelfChipH = 84.0;
     }
 
     BOOL mouseDown = (NSEvent.pressedMouseButtons & 1) != 0;
+    NSPasteboard *dpb = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
+    NSInteger cc = dpb ? dpb.changeCount : self.lastDragPasteboardChangeCount;
     if (!mouseDown) {
+        self.lastDragPasteboardChangeCount = cc;
         self.activeExternalFileDrag = NO;
         // If user ended drag without dropping and shelf is empty, vanish cleanly
         if (self.visible && self.items.count == 0 && !self.pointerHoveringDropZone) {
@@ -490,8 +496,8 @@ static const CGFloat kDKShelfChipH = 84.0;
         return;
     }
 
-    NSPasteboard *dpb = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
-    NSInteger cc = dpb ? dpb.changeCount : -1;
+    // Only activate when NSPasteboardNameDrag actually advances during an active mouse-down drag
+    // so stale past drags never falsely wake the shelf on ordinary clicks or window drags.
     if (cc != self.lastDragPasteboardChangeCount) {
         self.lastDragPasteboardChangeCount = cc;
         self.activeExternalFileDrag = [self dragPasteboardContainsDroppableContent];
@@ -633,6 +639,7 @@ static const CGFloat kDKShelfChipH = 84.0;
     }
 
     BOOL dark = [self isDarkAppearance];
+    self.panel.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     DKShelfDropRootView *root = [[DKShelfDropRootView alloc] initWithFrame:NSMakeRect(0, 0, panelW, panelH) dark:dark];
     __weak typeof(self) weakSelf = self;
     root.onDropURLs = ^(NSArray<NSURL *> *urls) {
@@ -643,27 +650,38 @@ static const CGFloat kDKShelfChipH = 84.0;
         if (s) s.pointerHoveringDropZone = hovering;
     };
 
-    DKGlassFloorView *glass = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
-    glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    glass.glassStyle = DKGlassStyleTooltipPill;
-    glass.cornerRadius = 20.0;
-    glass.darkAppearance = dark;
-    [root addSubview:glass];
+    NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
+    bg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    bg.material = dark ? NSVisualEffectMaterialMenu : NSVisualEffectMaterialPopover;
+    bg.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    bg.state = NSVisualEffectStateActive;
+    bg.wantsLayer = YES;
+    bg.layer.cornerRadius = 18.0;
+    bg.layer.cornerCurve = kCACornerCurveContinuous;
+    bg.layer.masksToBounds = YES;
+    bg.layer.borderWidth = 0.5;
+    bg.layer.borderColor = dark
+        ? [NSColor colorWithWhite:1.0 alpha:0.15].CGColor
+        : [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
+    [root addSubview:bg];
 
     if (!hasItems) {
-        // Subtle dashed drop target zone
+        // Subtle dashed drop target zone rendered above the frosted backdrop
+        NSView *outlineHost = [[NSView alloc] initWithFrame:root.bounds];
+        outlineHost.wantsLayer = YES;
         NSRect insetRect = NSInsetRect(root.bounds, 10.0, 10.0);
         CAShapeLayer *outline = [CAShapeLayer layer];
-        CGPathRef path = CGPathCreateWithRoundedRect(insetRect, 12.0, 12.0, NULL);
+        CGPathRef path = CGPathCreateWithRoundedRect(insetRect, 11.0, 11.0, NULL);
         outline.path = path;
         CGPathRelease(path);
         outline.fillColor = NSColor.clearColor.CGColor;
         outline.strokeColor = dark
-            ? [NSColor colorWithWhite:1.0 alpha:0.26].CGColor
-            : [NSColor colorWithWhite:0.0 alpha:0.22].CGColor;
-        outline.lineWidth = 1.25;
+            ? [NSColor colorWithWhite:1.0 alpha:0.24].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.20].CGColor;
+        outline.lineWidth = 1.2;
         outline.lineDashPattern = @[@5, @4];
-        [root.layer addSublayer:outline];
+        [outlineHost.layer addSublayer:outline];
+        [root addSubview:outlineHost];
         root.dropOutlineLayer = outline;
 
         NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:18.0 weight:NSFontWeightMedium];
