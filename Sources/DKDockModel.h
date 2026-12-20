@@ -14,6 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)dockModel:(DKDockModel *)model tileDidStartLaunching:(DKTile *)tile;
 - (void)dockModel:(DKDockModel *)model tileDidFinishLaunching:(DKTile *)tile;
 - (void)dockModelDidUpdateIcons:(DKDockModel *)model;
+- (void)dockModel:(DKDockModel *)model folderTileDidReceiveNewFiles:(DKTile *)tile;
 @end
 
 // Mirrors DockBar's tile list management, ApplicationStateMonitor, DOCKRecentsController,
@@ -40,9 +41,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)start;
 - (void)stop;
+- (void)recoverAfterSystemWake;
 - (void)rebuildFromPreferences;
 - (void)syncRunningApplications;
 - (void)refreshAllIcons;
+- (BOOL)checkFolderTileForUpdates:(DKTile *)tile;
 
 // Mutations (automatically persist to preferences & notify delegate)
 - (BOOL)pinTile:(DKTile *)tile;

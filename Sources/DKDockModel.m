@@ -1,5 +1,50 @@
 #import "DKDockModel.h"
 #import "DKIconAppearanceMonitor.h"
+#import <fcntl.h>
+#import <unistd.h>
+
+static BOOL DKFilenameIsPartialDownload(NSString *name) {
+    NSString *lower = name.lowercaseString;
+    return [lower hasSuffix:@".download"] ||
+           [lower hasSuffix:@".crdownload"] ||
+           [lower hasSuffix:@".part"] ||
+           [lower hasSuffix:@".tmp"] ||
+           [lower hasSuffix:@".opdownload"];
+}
+
+static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath) {
+    if (folderPath.length == 0) return [NSSet set];
+    NSError *err = nil;
+    NSArray<NSString *> *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:folderPath error:&err];
+    if (err || !items) return [NSSet set];
+    NSMutableSet<NSString *> *set = [NSMutableSet setWithCapacity:items.count];
+    for (NSString *name in items) {
+        if ([name hasPrefix:@"."]) continue;
+        if (DKFilenameIsPartialDownload(name)) continue;
+        [set addObject:name];
+    }
+    return set;
+}
+
+@interface DKFolderWatcherEntry : NSObject
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, copy) NSString *tileIdentifier;
+@property (nonatomic, strong, nullable) dispatch_source_t source;
+@property (nonatomic, strong) NSSet<NSString *> *knownFilenames;
+@property (nonatomic, assign) BOOL debounceScheduled;
+@end
+
+@implementation DKFolderWatcherEntry
+- (void)invalidate {
+    if (self.source) {
+        dispatch_source_cancel(self.source);
+        self.source = nil;
+    }
+}
+- (void)dealloc {
+    [self invalidate];
+}
+@end
 
 @interface DKDockModel ()
 @property (nonatomic, strong, readwrite) DKPreferences *preferences;
@@ -19,10 +64,12 @@
 @property (nonatomic, strong) NSMutableArray<DKTile *> *minimizedWindowTiles;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *minimizedHiddenPIDs;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *composedTiles;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, DKFolderWatcherEntry *> *folderWatchersByTileID;
 @property (nonatomic, strong, nullable) NSTimer *calendarTimer;
 @property (nonatomic, strong, nullable) NSTimer *clockTimer;
 @property (nonatomic, strong, nullable) NSTimer *exitPruneTimer;
 @property (nonatomic, assign) BOOL liveClockPaused;
+@property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) NSInteger lastCalendarDay;
 @end
 
@@ -45,6 +92,7 @@
         _minimizedWindowTiles = [NSMutableArray array];
         _minimizedHiddenPIDs = [NSMutableSet set];
         _composedTiles = [NSMutableArray array];
+        _folderWatchersByTileID = [NSMutableDictionary dictionary];
         _lastCalendarDay = [NSCalendar.currentCalendar component:NSCalendarUnitDay fromDate:NSDate.date];
 
         // Finder tile (always index 0, non-removable, matching DOCKDesktopTile)
@@ -83,6 +131,7 @@
 }
 
 - (void)start {
+    self.started = YES;
     __weak typeof(self) weakSelf = self;
     self.trashMonitor.onChange = ^(BOOL isFull) {
         __strong typeof(weakSelf) s = weakSelf;
@@ -126,10 +175,24 @@
     }];
 
     [self updateLiveClockTimer];
+    [self syncFolderWatchers];
     [self refreshAllIcons];
+
+    // Quietly pre-warm Dark and Clear icon bitmaps 1.2s after launch so the user's first
+    // style switch in System Settings flips instantaneously (<1ms cache hit).
+    if (self.observeSystem) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1200 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || !s.started) return;
+            NSArray<NSString *> *paths = [s allTileIconFilePaths];
+            [DKIconAppearanceMonitor.sharedMonitor prewarmCommonStylesInBackgroundForPaths:paths size:256.0];
+        });
+    }
 }
 
 - (void)stop {
+    self.started = NO;
+    [self stopAllFolderWatchers];
     [self.trashMonitor stop];
     [self.calendarTimer invalidate];
     self.calendarTimer = nil;
@@ -143,9 +206,230 @@
     }
 }
 
+- (void)recoverAfterSystemWake {
+    [self.trashMonitor recoverAfterSystemWake];
+    [self stopAllFolderWatchers];
+    [self syncFolderWatchers];
+    NSInteger day = [NSCalendar.currentCalendar component:NSCalendarUnitDay fromDate:NSDate.date];
+    if (day != self.lastCalendarDay) {
+        self.lastCalendarDay = day;
+    }
+    [self refreshClockAndCalendarIcons];
+    [self checkBrokenPinnedTiles];
+    if (self.observeSystem) {
+        [self syncRunningApplications];
+    }
+}
+
+- (NSArray<NSString *> *)allTileIconFilePaths {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    for (DKTile *t in self.composedTiles) {
+        if (t.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:t.path]) {
+            [paths addObject:t.path];
+        } else if (t.bundleIdentifier.length > 0 && (t.kind == DKTileKindApplication || t.kind == DKTileKindRecentApp)) {
+            NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:t.bundleIdentifier];
+            if (u.path.length > 0) [paths addObject:u.path];
+        }
+        if (t.kind == DKTileKindAppGroup) {
+            for (DKTileRecord *rec in t.groupItems) {
+                if (rec.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:rec.path]) {
+                    [paths addObject:rec.path];
+                } else if (rec.bundleIdentifier.length > 0) {
+                    NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:rec.bundleIdentifier];
+                    if (u.path.length > 0) [paths addObject:u.path];
+                }
+            }
+        }
+    }
+    return paths;
+}
+
 - (void)iconAppearanceDidChange:(NSNotification *)note {
-    (void)note;
-    [self refreshAllIcons];
+    BOOL glassOnly = [note.userInfo[DKIconAppearanceGlassOnlyKey] boolValue];
+    BOOL foldersOnly = [note.userInfo[DKIconAppearanceFoldersOnlyKey] boolValue];
+    BOOL dark = self.darkAppearance;
+    BOOL full = self.trashMonitor.isTrashFull;
+
+    // 1. Folder color changed in Default/Dark/Clear mode -> ONLY refresh folders (0ms for apps!)
+    if (foldersOnly) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (DKTile *t in self.composedTiles) {
+            if (t.kind == DKTileKindFolder) {
+                [t refreshIconForDarkAppearance:dark trashFull:full];
+            }
+        }
+        [CATransaction commit];
+        if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+            [self.delegate dockModelDidUpdateIcons:self];
+        }
+        return;
+    }
+
+    // 2. ClearLight <-> ClearDark <-> TintedLight or TintedLight color pick:
+    //    App foreground bg=1 glyphs are identical, so update live NSGlassEffectView tint/scheme in 0ms
+    //    and refresh only dynamic/folder/group/trash tiles!
+    if (glassOnly) {
+        if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+            [self.delegate dockModelDidUpdateIcons:self];
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (DKTile *t in self.composedTiles) {
+            BOOL isCustomOrFolder = (t.kind == DKTileKindFolder ||
+                                     t.kind == DKTileKindTrash ||
+                                     t.kind == DKTileKindAppGroup ||
+                                     t.kind == DKTileKindMinimizedWindow ||
+                                     t.isFinder ||
+                                     [t.bundleIdentifier isEqualToString:@"com.apple.iCal"] ||
+                                     [t.bundleIdentifier isEqualToString:@"com.apple.clock"] ||
+                                     t.glassForegroundIcon == nil);
+            if (isCustomOrFolder) {
+                [t refreshIconForDarkAppearance:dark trashFull:full];
+            }
+        }
+        [CATransaction commit];
+        if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+            [self.delegate dockModelDidUpdateIcons:self];
+        }
+        return;
+    }
+
+    // 3. Full style transition (Default <-> Dark <-> Clear <-> TintedDark, or TintedDark color change):
+    //    Immediately update glass backdrops on frame 0, then parallel pre-render uncached icons
+    //    across CPU cores and commit all updated tiles atomically in a single CATransaction!
+    if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
+    NSArray<NSString *> *paths = [self allTileIconFilePaths];
+    __weak typeof(self) weakSelf = self;
+    [DKIconAppearanceMonitor.sharedMonitor prewarmIconsForFilePaths:paths size:256.0 completion:^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [s refreshAllIcons];
+        [CATransaction commit];
+        if ([s.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+            [s.delegate dockModelDidUpdateIcons:s];
+        }
+    }];
+}
+
+#pragma mark - Live Downloads & Pinned Folder Stack Vnode Watchers
+
+- (void)stopAllFolderWatchers {
+    for (DKFolderWatcherEntry *e in self.folderWatchersByTileID.allValues) {
+        [e invalidate];
+    }
+    [self.folderWatchersByTileID removeAllObjects];
+}
+
+- (void)syncFolderWatchers {
+    if (!self.started) return;
+    NSMutableSet<NSString *> *wantedIDs = [NSMutableSet set];
+    for (DKTile *t in self.otherTiles) {
+        if (t.kind != DKTileKindFolder || t.path.length == 0 || t.identifier.length == 0) continue;
+        [wantedIDs addObject:t.identifier];
+        DKFolderWatcherEntry *existing = self.folderWatchersByTileID[t.identifier];
+        if (existing && [existing.path isEqualToString:t.path] && existing.source != nil) {
+            continue;
+        }
+        [existing invalidate];
+        [self.folderWatchersByTileID removeObjectForKey:t.identifier];
+
+        int fd = open(t.path.fileSystemRepresentation, O_EVTONLY);
+        if (fd < 0) continue;
+        dispatch_source_t src = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_VNODE,
+            (uintptr_t)fd,
+            DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_DELETE,
+            dispatch_get_main_queue()
+        );
+        if (!src) {
+            close(fd);
+            continue;
+        }
+
+        DKFolderWatcherEntry *entry = [[DKFolderWatcherEntry alloc] init];
+        entry.path = t.path;
+        entry.tileIdentifier = t.identifier;
+        entry.source = src;
+        entry.knownFilenames = DKSnapshotVisibleFilenamesAtPath(t.path);
+        self.folderWatchersByTileID[t.identifier] = entry;
+
+        NSString *tileID = [t.identifier copy];
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(src, ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            DKFolderWatcherEntry *we = s.folderWatchersByTileID[tileID];
+            if (!we || we.debounceScheduled) return;
+            uintptr_t flags = dispatch_source_get_data(src);
+            we.debounceScheduled = YES;
+            // Coalesce multi-file copy/download bursts (180ms) before refreshing preview & bouncing
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongS = weakSelf;
+                if (!strongS) return;
+                DKFolderWatcherEntry *cur = strongS.folderWatchersByTileID[tileID];
+                if (!cur) return;
+                cur.debounceScheduled = NO;
+                DKTile *folderTile = [strongS tileWithIdentifier:tileID];
+                if (!folderTile) return;
+                if (flags & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME)) {
+                    [strongS syncFolderWatchers];
+                }
+                [strongS checkFolderTileForUpdates:folderTile];
+            });
+        });
+        int closeFD = fd;
+        dispatch_source_set_cancel_handler(src, ^{
+            close(closeFD);
+        });
+        dispatch_resume(src);
+    }
+
+    for (NSString *existingID in [self.folderWatchersByTileID.allKeys copy]) {
+        if (![wantedIDs containsObject:existingID]) {
+            [self.folderWatchersByTileID[existingID] invalidate];
+            [self.folderWatchersByTileID removeObjectForKey:existingID];
+        }
+    }
+}
+
+- (BOOL)checkFolderTileForUpdates:(DKTile *)tile {
+    if (!tile || tile.kind != DKTileKindFolder || tile.path.length == 0) return NO;
+    DKFolderWatcherEntry *entry = self.folderWatchersByTileID[tile.identifier];
+    NSSet<NSString *> *prev = entry ? entry.knownFilenames : nil;
+    NSSet<NSString *> *curr = DKSnapshotVisibleFilenamesAtPath(tile.path);
+
+    BOOL addedNewFile = NO;
+    if (prev != nil) {
+        for (NSString *name in curr) {
+            if (![prev containsObject:name]) {
+                addedNewFile = YES;
+                break;
+            }
+        }
+    }
+    if (entry) {
+        entry.knownFilenames = curr;
+    }
+
+    // Evict cached folder icon so Finder custom color/emoji/SF Symbol changes and new files show immediately!
+    [DKIconAppearanceMonitor.sharedMonitor invalidateCacheForFilePath:tile.path];
+    [tile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+
+    if (addedNewFile) {
+        [tile startAttentionBounceCritical:NO atMs:CACurrentMediaTime() * 1000.0];
+        if ([self.delegate respondsToSelector:@selector(dockModel:folderTileDidReceiveNewFiles:)]) {
+            [self.delegate dockModel:self folderTileDidReceiveNewFiles:tile];
+        }
+    }
+    if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
+    return addedNewFile;
 }
 
 - (void)workspaceVolumesChanged:(NSNotification *)note {
@@ -394,6 +678,7 @@
     }
 
     [self updateLiveClockTimer];
+    [self syncFolderWatchers];
 
     if ([self.delegate respondsToSelector:@selector(dockModelDidChangeTiles:animate:)]) {
         [self.delegate dockModelDidChangeTiles:self animate:animate];
