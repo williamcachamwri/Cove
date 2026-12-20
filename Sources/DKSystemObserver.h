@@ -17,6 +17,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)systemObserver:(DKSystemObserver *)observer
     didUpdateUnresponsivePIDs:(NSSet<NSNumber *> *)unresponsivePIDs
             bundleIdentifiers:(NSSet<NSString *> *)unresponsiveBundleIDs;
+
+- (void)systemObserver:(DKSystemObserver *)observer
+    didUpdateProgressByBundleID:(NSDictionary<NSString *, NSNumber *> *)progressByBundleID
+                        byTitle:(NSDictionary<NSString *, NSNumber *> *)progressByTitle;
 @end
 
 // Pure Objective-C live system observer mirroring Dock.app's badge (ECStatusLabelDescription)

@@ -62,6 +62,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSTimeInterval)menuPopupInterval;
 - (BOOL)hasPendingLongPressMenuTimer;
 
+// Dock.app 1:1 Spring-Loading (com.apple.springing.*), Trash->Eject, & Keyboard Focus (Control+F3)
+@property (nonatomic, readonly, getter=isKeyboardFocusActive) BOOL keyboardFocusActive;
+@property (nonatomic, readonly, getter=isTrashShowingEject) BOOL trashShowingEject;
+@property (nonatomic, readonly) BOOL springingEnabled;
+@property (nonatomic, readonly) NSTimeInterval springingDelay;
+- (void)focusDockWithKeyboard;
+- (void)clearKeyboardFocus;
+- (BOOL)handleKeyboardEvent:(NSEvent *)event;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -5,6 +5,36 @@
 #import "DKDockModel.h"
 #import "DKActions.h"
 
+@interface DKTestActionsDelegate : NSObject <DKActionsDelegate>
+@property (nonatomic, assign) BOOL restoredCalled;
+@property (nonatomic, assign) CGWindowID restoredWID;
+@property (nonatomic, assign) pid_t restoredPID;
+@end
+
+@implementation DKTestActionsDelegate
+- (NSArray<NSDictionary *> *)actions:(DKActions *)actions minimizedWindowSummariesForPID:(pid_t)pid {
+    (void)actions; (void)pid;
+    return @[@{ @"title": @"Mock Minimized Doc", @"wid": @(987654), @"minimized": @YES }];
+}
+- (BOOL)actions:(DKActions *)actions didRequestRestoreWindowID:(CGWindowID)windowID forPID:(pid_t)pid {
+    (void)actions;
+    self.restoredCalled = YES;
+    self.restoredWID = windowID;
+    self.restoredPID = pid;
+    return YES;
+}
+- (void)actions:(DKActions *)actions didRequestBounceForTile:(DKTile *)tile { (void)actions; (void)tile; }
+- (void)actions:(DKActions *)actions didRequestStopBounceForTile:(DKTile *)tile { (void)actions; (void)tile; }
+- (void)actions:(DKActions *)actions didRequestShowFolderStack:(DKTile *)tile { (void)actions; (void)tile; }
+- (void)actions:(DKActions *)actions didRequestShowAppGroup:(DKTile *)tile { (void)actions; (void)tile; }
+- (void)actions:(DKActions *)actions didRequestMinimizeWindowForTile:(DKTile *)tile { (void)actions; (void)tile; }
+- (BOOL)actions:(DKActions *)actions didRequestRestoreMinimizedWindowForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags { (void)actions; (void)tile; (void)flags; return NO; }
+- (BOOL)actions:(DKActions *)actions didRequestRestoreHiddenAppForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags { (void)actions; (void)tile; (void)flags; return NO; }
+- (void)actionsDidChangeDockPreferences:(DKActions *)actions { (void)actions; }
+- (void)actionsDidRequestOpenSettings:(DKActions *)actions { (void)actions; }
+- (void)actionsDidRequestOpenAppGroupsSettings:(DKActions *)actions { (void)actions; }
+@end
+
 static void testPreferencesAndModel(NSString *tempDir) {
     assert([DKPreferencesDomain isEqualToString:@"com.william.cove"]);
     NSString *suite = [NSString stringWithFormat:@"com.william.cove.test.%@", NSUUID.UUID.UUIDString];
@@ -198,6 +228,40 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(byName.count == 2);
     assert([byName[0].lastPathComponent isEqualToString:@"a.png"]);
     assert([byName[1].lastPathComponent isEqualToString:@"b.txt"]);
+
+    // Verify Dock.app Options -> Open at Login (1034) and minimized window menu restore
+    DKTestActionsDelegate *actDel = [[DKTestActionsDelegate alloc] init];
+    actions.delegate = actDel;
+    DKTile *appTile = [[DKTile alloc] initWithKind:DKTileKindApplication];
+    appTile.label = @"TestApp";
+    appTile.bundleIdentifier = @"com.example.nonexistent.testapp";
+    appTile.running = YES;
+    appTile.processPID = 424242;
+    NSMenu *loginMenu = [actions contextMenuForTile:appTile];
+    NSMenuItem *loginOptItem = [loginMenu itemWithTag:DKMenuCommandOptions];
+    assert(loginOptItem != nil && loginOptItem.submenu != nil);
+    assert([loginOptItem.submenu itemWithTag:DKMenuCommandOpenAtLogin] != nil);
+    NSMenuItem *minItem = nil;
+    for (NSMenuItem *it in loginMenu.itemArray) {
+        if ([it.title isEqualToString:@"◆ Mock Minimized Doc"]) {
+            minItem = it;
+            break;
+        }
+    }
+    assert(minItem != nil);
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    [minItem.target performSelector:minItem.action withObject:minItem];
+    #pragma clang diagnostic pop
+    assert(actDel.restoredCalled == YES);
+    assert(actDel.restoredWID == 987654);
+    assert(actDel.restoredPID == 424242);
+    actions.delegate = nil;
+
+    // Verify removable volume guard rejects root, system volumes, and ordinary temp dirs
+    assert([DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:@"/"]] == NO);
+    assert([DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:@"/System/Volumes/Data"]] == NO);
+    assert([DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:tempDir]] == NO);
 
     [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
     printf("ModelAndActionsTests: ALL PASSED\n");

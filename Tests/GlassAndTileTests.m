@@ -757,6 +757,108 @@ int main(int argc, const char *argv[]) {
             // Live CGSEventIsAppUnresponsive probe on responsive current process must return NO safely
             assert([DKSystemObserver isProcessUnresponsiveForPID:NSProcessInfo.processInfo.processIdentifier] == NO);
             printf("  Long-press hold menu (0.50s / 5pt drag cancel) & CGSEventIsAppUnresponsive probe test passed\n");
+
+            // 19. Verify #3 live AXProgressValue sync, #4 minimized summaries delegate, and #6 App Group drag/drop callbacks
+            DKTile *progTile = nil;
+            for (DKTile *t in model.allTiles) {
+                if (t.kind == DKTileKindApplication && t.bundleIdentifier.length > 0) {
+                    progTile = t;
+                    break;
+                }
+            }
+            assert(progTile != nil);
+            [ctrl systemObserver:ctrl.systemObserver
+                didUpdateProgressByBundleID:@{ progTile.bundleIdentifier: @(0.42f) }
+                                    byTitle:@{}];
+            assert(fabsf(progTile.progress - 0.42f) < 0.01f);
+            assert(progTile.layer.progressLayer.hidden == NO);
+            // Completion (>= 1.0) and invalid/NaN values must hide progress cleanly
+            [ctrl systemObserver:ctrl.systemObserver
+                didUpdateProgressByBundleID:@{ progTile.bundleIdentifier: @(1.0f) }
+                                    byTitle:@{}];
+            assert(progTile.progress < 0.0f);
+            assert(progTile.layer.progressLayer.hidden == YES);
+            [ctrl systemObserver:ctrl.systemObserver
+                didUpdateProgressByBundleID:@{ progTile.bundleIdentifier: @(NAN) }
+                                    byTitle:@{}];
+            assert(progTile.progress < 0.0f);
+            assert(progTile.layer.progressLayer.hidden == YES);
+            [ctrl systemObserver:ctrl.systemObserver
+                didUpdateProgressByBundleID:@{}
+                                    byTitle:@{}];
+            assert([ctrl actions:ctrl.actions minimizedWindowSummariesForPID:999999].count == 0);
+            assert(ctrl.appGroupController.onMoveAppInGroup != nil);
+            assert(ctrl.appGroupController.onDropFilesOntoApp != nil);
+            printf("  Live AXProgressValue sync, minimized menu delegate & App Group callbacks test passed\n");
+
+            // 20. Verify #1 Springing prefs, #2 Eject media asset, and #3 AXDockList + Keyboard Focus (Control+F3)
+            assert(ctrl.springingDelay >= 0.15 && ctrl.springingDelay <= 2.0);
+            NSImage *ejectIc = [DKTrashMonitor ejectIconForDarkAppearance:YES];
+            assert(ejectIc != nil && ejectIc.size.width > 0.0);
+
+            NSView *hostV = ctrl.dockWindow.contentView;
+            assert([hostV.accessibilityRole isEqualToString:NSAccessibilityListRole]);
+            assert([hostV.accessibilitySubrole isEqualToString:@"AXDockList"]);
+            NSArray *axKids = hostV.accessibilityChildren;
+            assert(axKids.count >= 2);
+            BOOL sawAppAX = NO, sawTrashAX = NO;
+            for (id el in axKids) {
+                NSString *sr = [el accessibilitySubrole];
+                if ([sr isEqualToString:@"AXApplicationDockItem"]) {
+                    sawAppAX = YES;
+                    #pragma clang diagnostic push
+                    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                    id runningVal = [el accessibilityAttributeValue:@"AXIsApplicationRunning"];
+                    #pragma clang diagnostic pop
+                    assert([runningVal isKindOfClass:[NSNumber class]]);
+                } else if ([sr isEqualToString:@"AXTrashDockItem"]) {
+                    sawTrashAX = YES;
+                }
+            }
+            assert(sawAppAX && sawTrashAX);
+
+            [ctrl focusDockWithKeyboard];
+            assert(ctrl.isKeyboardFocusActive == YES);
+            id firstFocused = hostV.accessibilityFocusedUIElement;
+            assert(firstFocused != nil);
+            NSEvent *rightKey = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                 location:NSZeroPoint
+                                            modifierFlags:0
+                                                timestamp:CACurrentMediaTime()
+                                             windowNumber:ctrl.dockWindow.windowNumber
+                                                  context:nil
+                                               characters:@""
+                              charactersIgnoringModifiers:@""
+                                                isARepeat:NO
+                                                  keyCode:124];
+            assert([ctrl handleKeyboardEvent:rightKey] == YES);
+            id secondFocused = hostV.accessibilityFocusedUIElement;
+            assert(secondFocused != nil && secondFocused != firstFocused);
+            NSEvent *leftKey = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                location:NSZeroPoint
+                                           modifierFlags:0
+                                               timestamp:CACurrentMediaTime()
+                                            windowNumber:ctrl.dockWindow.windowNumber
+                                                 context:nil
+                                              characters:@""
+                             charactersIgnoringModifiers:@""
+                                               isARepeat:NO
+                                                 keyCode:123];
+            assert([ctrl handleKeyboardEvent:leftKey] == YES);
+            assert(hostV.accessibilityFocusedUIElement == firstFocused);
+            NSEvent *escKey = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                               location:NSZeroPoint
+                                          modifierFlags:0
+                                              timestamp:CACurrentMediaTime()
+                                           windowNumber:ctrl.dockWindow.windowNumber
+                                                context:nil
+                                             characters:@""
+                            charactersIgnoringModifiers:@""
+                                              isARepeat:NO
+                                                keyCode:53];
+            assert([ctrl handleKeyboardEvent:escKey] == YES);
+            assert(ctrl.isKeyboardFocusActive == NO);
+            printf("  Spring-loading prefs, Eject asset, AXDockList & Keyboard Focus (arrows/Esc) test passed\n");
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];

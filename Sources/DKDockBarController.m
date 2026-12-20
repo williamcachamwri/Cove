@@ -2,6 +2,7 @@
 #import "DKGeometry.h"
 #import "DKGenieOverlayController.h"
 #import "DKAnimatedProperty.h"
+#import "DKTrashMonitor.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <math.h>
@@ -85,6 +86,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 - (NSDragOperation)dockViewDraggingUpdated:(id<NSDraggingInfo>)sender;
 - (void)dockViewDraggingExited:(id<NSDraggingInfo>)sender;
 - (BOOL)dockViewPerformDragOperation:(id<NSDraggingInfo>)sender;
+- (NSArray *)dockViewAccessibilityChildren;
+- (nullable id)dockViewAccessibilityFocusedElement;
+- (BOOL)dockViewHandleKeyDown:(NSEvent *)event;
 @end
 
 // Dedicated NSView sitting strictly ABOVE DKGlassFloorView in AppKit's view z-order
@@ -188,6 +192,20 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 - (void)draggingExited:(id<NSDraggingInfo>)sender { [self.delegate dockViewDraggingExited:sender]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender { return [self.delegate dockViewPerformDragOperation:sender]; }
 
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)keyDown:(NSEvent *)event {
+    if (![self.delegate dockViewHandleKeyDown:event]) {
+        [super keyDown:event];
+    }
+}
+
+- (BOOL)isAccessibilityElement { return NO; }
+- (NSAccessibilityRole)accessibilityRole { return NSAccessibilityListRole; }
+- (NSAccessibilitySubrole)accessibilitySubrole { return @"AXDockList"; }
+- (NSString *)accessibilityLabel { return @"Dock"; }
+- (NSArray *)accessibilityChildren { return [self.delegate dockViewAccessibilityChildren] ?: @[]; }
+- (id)accessibilityFocusedUIElement { return [self.delegate dockViewAccessibilityFocusedElement] ?: [super accessibilityFocusedUIElement]; }
+
 @end
 
 #pragma mark - DKDockBarController
@@ -238,13 +256,18 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign) NSInteger pressedMessagesAvatarIndex;
 @property (nonatomic, assign) NSUInteger lastMessagesDisplayedCount;
 
-// Live system observer snapshots (badges + modal/attention bounce PIDs)
+// Live system observer snapshots (badges + progress + modal/attention bounce PIDs)
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByBundleID;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByTitle;
+@property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *liveProgressByBundleID;
+@property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *liveProgressByTitle;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *folderProgressByPath;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, id> *folderProgressTrackers;
 @property (nonatomic, copy) NSSet<NSString *> *liveAttentionBundleIDs;
 @property (nonatomic, copy) NSSet<NSNumber *> *liveAttentionPIDs;
 @property (nonatomic, copy) NSSet<NSNumber *> *liveUnresponsivePIDs;
 @property (nonatomic, copy) NSSet<NSString *> *liveUnresponsiveBundleIDs;
+@property (nonatomic, strong, nullable) NSScreen *preferredScreen;
 
 // Exact Apple DockBar animated state
 @property (nonatomic, assign) DKFloatAnim fishAnim;      // 0..1 fisheye strength
@@ -289,10 +312,294 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, nullable) NSTimer *fullscreenPollTimer;
 @property (nonatomic, assign) BOOL previewOpenFreeze;
 
+// Spring-loading (Dock.app DragController + DRAGTimerInfo + SystemSpringingPreferencesMonitor)
+@property (nonatomic, assign, readwrite) BOOL springingEnabled;
+@property (nonatomic, assign, readwrite) NSTimeInterval springingDelay;
+@property (nonatomic, weak, nullable) DKTile *springTargetTile;
+@property (nonatomic, weak, nullable) DKTile *springCompletedTile;
+@property (nonatomic, assign) NSPoint springEnteredScreenPt;
+@property (nonatomic, strong, nullable) NSTimer *springHoverTimer;
+@property (nonatomic, strong, nullable) NSTimer *springBlinkTimer;
+@property (nonatomic, assign) NSUInteger springBlinkStep;
+@property (nonatomic, assign, readwrite, getter=isTrashShowingEject) BOOL trashShowingEject;
+
+// Keyboard Focus & VoiceOver AX (Dock.app DockKeyFocusController + DockBarKeyboardEventHandler)
+@property (nonatomic, assign, readwrite, getter=isKeyboardFocusActive) BOOL keyboardFocusActive;
+@property (nonatomic, assign) BOOL dontAcceptMouseEnterExit;
+@property (nonatomic, weak, nullable) DKTile *focusedTile;
+@property (nonatomic, strong, nullable) CALayer *keyboardFocusRingLayer;
+@property (nonatomic, strong, nullable) id globalKeyMonitor;
+@property (nonatomic, strong, nullable) id localKeyMonitor;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, id> *axElementCache;
+
 // CADisplayLink frame-synchronized animation pump (mirrors DockAnimationThread)
 @property (nonatomic, strong, nullable) CADisplayLink *displayLink;
 @property (nonatomic, assign) BOOL framePending;
 - (void)onDisplayLinkTick:(CADisplayLink *)link;
+@end
+
+// Mirrors Dock.app's AXDockItem subclasses (AXApplicationDockItem, AXFolderDockItem,
+// AXTrashDockItem, AXMinimizedWindowDockItem, AXSeparatorDockItem) with AXPress / AXShowMenu.
+@interface DKTileAccessibilityElement : NSAccessibilityElement
+@property (nonatomic, weak, nullable) DKTile *tile;
+@property (nonatomic, weak, nullable) DKDockBarController *controller;
+- (instancetype)initWithTile:(DKTile *)tile controller:(DKDockBarController *)controller;
+@end
+
+@implementation DKTileAccessibilityElement
+
+- (instancetype)initWithTile:(DKTile *)tile controller:(DKDockBarController *)controller {
+    self = [super init];
+    if (self) {
+        _tile = tile;
+        _controller = controller;
+        self.accessibilityParent = controller.dockWindow.contentView;
+    }
+    return self;
+}
+
+- (NSAccessibilityRole)accessibilityRole {
+    DKTile *t = self.tile;
+    if (!t) return NSAccessibilityUnknownRole;
+    if (t.kind == DKTileKindSeparator || t.kind == DKTileKindRecentSeparator || t.kind == DKTileKindSpacer) {
+        return NSAccessibilitySplitterRole;
+    }
+    return @"AXDockItem";
+}
+
+- (NSAccessibilitySubrole)accessibilitySubrole {
+    DKTile *t = self.tile;
+    if (!t) return nil;
+    switch (t.kind) {
+        case DKTileKindApplication:
+        case DKTileKindRecentApp:       return @"AXApplicationDockItem";
+        case DKTileKindFolder:
+        case DKTileKindAppGroup:        return @"AXFolderDockItem";
+        case DKTileKindTrash:           return @"AXTrashDockItem";
+        case DKTileKindMinimizedWindow: return @"AXMinimizedWindowDockItem";
+        case DKTileKindFile:            return @"AXFileDockItem";
+        case DKTileKindURL:             return @"AXURLDockItem";
+        case DKTileKindSeparator:
+        case DKTileKindRecentSeparator:
+        case DKTileKindSpacer:          return @"AXSeparatorDockItem";
+        default:                        return nil;
+    }
+}
+
+- (NSString *)accessibilityTitle {
+    return self.tile.label ?: @"";
+}
+
+- (NSString *)accessibilityLabel {
+    DKTile *t = self.tile;
+    if (!t) return @"";
+    if (t.statusLabel.length > 0) {
+        return [NSString stringWithFormat:@"%@, %@", t.label ?: @"", t.statusLabel];
+    }
+    return t.label ?: @"";
+}
+
+- (NSRect)accessibilityFrame {
+    DKTile *t = self.tile;
+    DKDockBarController *c = self.controller;
+    if (!t || !c || !c.dockWindow) return NSZeroRect;
+    NSRect wf = c.dockWindow.frame;
+    return NSOffsetRect(t.currentFrame, wf.origin.x, wf.origin.y);
+}
+
+- (id)accessibilityValue {
+    DKTile *t = self.tile;
+    if (!t) return nil;
+    if (t.progress >= 0.0f && t.progress < 1.0f) {
+        return @(t.progress);
+    }
+    return t.statusLabel;
+}
+
+- (BOOL)isAccessibilityEnabled { return self.tile != nil; }
+
+- (BOOL)isAccessibilityFocused {
+    DKDockBarController *c = self.controller;
+    return (c && c.isKeyboardFocusActive && c.focusedTile == self.tile);
+}
+
+- (BOOL)accessibilityPerformPress {
+    DKTile *t = self.tile;
+    DKDockBarController *c = self.controller;
+    if (!t || !c) return NO;
+    [c.actions performPrimaryActionForTile:t modifierFlags:0];
+    return YES;
+}
+
+- (BOOL)accessibilityPerformShowMenu {
+    DKTile *t = self.tile;
+    DKDockBarController *c = self.controller;
+    if (!t || !c) return NO;
+    NSMenu *menu = [c.actions contextMenuForTile:t];
+    if (!menu) return NO;
+    NSRect wf = c.dockWindow.frame;
+    NSPoint pt = NSMakePoint(NSMidX(t.currentFrame), NSMaxY(t.currentFrame) + 6.0);
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(pt.x, pt.y) inView:c.dockWindow.contentView];
+    (void)wf;
+    return YES;
+}
+
+- (NSArray *)accessibilityAttributeNames {
+    NSMutableArray *names = [NSMutableArray arrayWithArray:(@[
+        NSAccessibilityRoleAttribute,
+        NSAccessibilitySubroleAttribute,
+        NSAccessibilityTitleAttribute,
+        NSAccessibilityDescriptionAttribute,
+        NSAccessibilityParentAttribute,
+        NSAccessibilityEnabledAttribute,
+        NSAccessibilityFocusedAttribute,
+        @"AXStatusLabel",
+        @"AXIsApplicationRunning",
+        @"AXProgressValue",
+    ])];
+    return names;
+}
+
+- (id)accessibilityAttributeValue:(NSAccessibilityAttributeName)attribute {
+    DKTile *t = self.tile;
+    if ([attribute isEqualToString:@"AXIsApplicationRunning"]) {
+        return @(t ? t.running : NO);
+    }
+    if ([attribute isEqualToString:@"AXStatusLabel"]) {
+        return t.statusLabel;
+    }
+    if ([attribute isEqualToString:@"AXProgressValue"]) {
+        if (t && t.progress >= 0.0f && t.progress < 1.0f) return @(t.progress);
+        return nil;
+    }
+    if ([attribute isEqualToString:NSAccessibilityTitleAttribute]) return [self accessibilityTitle];
+    if ([attribute isEqualToString:NSAccessibilityDescriptionAttribute]) return [self accessibilityLabel];
+    if ([attribute isEqualToString:NSAccessibilityRoleAttribute]) return [self accessibilityRole];
+    if ([attribute isEqualToString:NSAccessibilitySubroleAttribute]) return [self accessibilitySubrole];
+    if ([attribute isEqualToString:NSAccessibilityEnabledAttribute]) return @([self isAccessibilityEnabled]);
+    if ([attribute isEqualToString:NSAccessibilityFocusedAttribute]) return @([self isAccessibilityFocused]);
+    if ([attribute isEqualToString:NSAccessibilityParentAttribute]) return self.accessibilityParent;
+    return nil;
+}
+
+@end
+
+// Mirrors Dock.app's DOCKDownloadDirectory NSProgress file-URL subscriber so folder
+// stacks (e.g. ~/Downloads) display aggregate download progress cleanly.
+static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
+
+@interface DKFolderProgressTracker : NSObject
+@property (nonatomic, copy, readonly) NSString *folderPath;
+@property (nonatomic, strong, nullable) id subscriber;
+@property (nonatomic, strong) NSMutableSet<NSProgress *> *activeProgresses;
+@property (nonatomic, copy, nullable) void (^onChange)(NSString *path, float progress);
+@property (nonatomic, assign) BOOL stopped;
+- (instancetype)initWithFolderPath:(NSString *)folderPath
+                          onChange:(void (^)(NSString *path, float progress))onChange;
+- (void)stop;
+@end
+
+@implementation DKFolderProgressTracker
+
+- (instancetype)initWithFolderPath:(NSString *)folderPath
+                          onChange:(void (^)(NSString *path, float progress))onChange {
+    self = [super init];
+    if (self) {
+        _folderPath = [folderPath copy];
+        _activeProgresses = [NSMutableSet set];
+        _onChange = [onChange copy];
+        NSURL *folderURL = [NSURL fileURLWithPath:folderPath isDirectory:YES];
+        __weak typeof(self) weakSelf = self;
+        _subscriber = [NSProgress addSubscriberForFileURL:folderURL
+                                    withPublishingHandler:^NSProgressUnpublishingHandler _Nullable(NSProgress * _Nonnull progress) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s || s.stopped) return;
+                [s attachProgress:progress];
+            });
+            return ^{
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) s = weakSelf;
+                    if (!s || s.stopped) return;
+                    [s detachProgress:progress];
+                });
+            };
+        }];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self stop];
+}
+
+- (void)attachProgress:(NSProgress *)progress {
+    if (!progress || [self.activeProgresses containsObject:progress]) return;
+    [self.activeProgresses addObject:progress];
+    [progress addObserver:self forKeyPath:@"fractionCompleted" options:NSKeyValueObservingOptionNew context:kDKFolderProgressKVOContext];
+    [progress addObserver:self forKeyPath:@"finished" options:NSKeyValueObservingOptionNew context:kDKFolderProgressKVOContext];
+    [progress addObserver:self forKeyPath:@"cancelled" options:NSKeyValueObservingOptionNew context:kDKFolderProgressKVOContext];
+    [self emitAggregate];
+}
+
+- (void)detachProgress:(NSProgress *)progress {
+    if (!progress || ![self.activeProgresses containsObject:progress]) return;
+    [self.activeProgresses removeObject:progress];
+    [progress removeObserver:self forKeyPath:@"fractionCompleted" context:kDKFolderProgressKVOContext];
+    [progress removeObserver:self forKeyPath:@"finished" context:kDKFolderProgressKVOContext];
+    [progress removeObserver:self forKeyPath:@"cancelled" context:kDKFolderProgressKVOContext];
+    [self emitAggregate];
+}
+
+- (void)observeValueForKeyPath:(nullable NSString *)keyPath
+                      ofObject:(nullable id)object
+                        change:(nullable NSDictionary<NSKeyValueChangeKey,id> *)change
+                       context:(nullable void *)context {
+    if (context != kDKFolderProgressKVOContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.stopped) return;
+        [s emitAggregate];
+    });
+}
+
+- (void)emitAggregate {
+    if (self.stopped || !self.onChange) return;
+    double sum = 0.0;
+    NSUInteger activeCount = 0;
+    for (NSProgress *p in [self.activeProgresses copy]) {
+        if (p.isCancelled || p.isFinished) continue;
+        double f = p.fractionCompleted;
+        if (isnan(f) || isinf(f) || f < 0.0) continue;
+        if (f >= 1.0) continue;
+        sum += f;
+        activeCount++;
+    }
+    float out = (activeCount > 0) ? (float)(sum / (double)activeCount) : -2.0f;
+    self.onChange(self.folderPath, out);
+}
+
+- (void)stop {
+    if (self.stopped) return;
+    self.stopped = YES;
+    self.onChange = nil;
+    if (self.subscriber) {
+        [NSProgress removeSubscriber:self.subscriber];
+        self.subscriber = nil;
+    }
+    NSArray<NSProgress *> *all = [self.activeProgresses allObjects];
+    [self.activeProgresses removeAllObjects];
+    for (NSProgress *p in all) {
+        [p removeObserver:self forKeyPath:@"fractionCompleted" context:kDKFolderProgressKVOContext];
+        [p removeObserver:self forKeyPath:@"finished" context:kDKFolderProgressKVOContext];
+        [p removeObserver:self forKeyPath:@"cancelled" context:kDKFolderProgressKVOContext];
+    }
+}
+
 @end
 
 @implementation DKDockBarController
@@ -375,6 +682,31 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                                                defaultStyle:s.model.preferences.appGroupStyle];
                     }
                 }
+            }
+        };
+        _appGroupController.onMoveAppInGroup = ^(DKTile *groupTile, NSUInteger fromIdx, NSUInteger toIdx) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s.model moveAppInGroupTile:groupTile fromIndex:fromIdx toIndex:toIdx];
+            [s relayoutImmediate];
+        };
+        _appGroupController.onDropFilesOntoApp = ^(DKTileRecord *record, NSArray<NSURL *> *fileURLs) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || !record || fileURLs.count == 0) return;
+            NSURL *appURL = nil;
+            if (record.path.length > 0) {
+                appURL = [NSURL fileURLWithPath:record.path];
+            } else if (record.bundleIdentifier.length > 0) {
+                appURL = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:record.bundleIdentifier];
+            }
+            if (appURL) {
+                NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+                cfg.activates = YES;
+                [NSWorkspace.sharedWorkspace openURLs:fileURLs
+                                 withApplicationAtURL:appURL
+                                        configuration:cfg
+                                    completionHandler:nil];
+                [s.appGroupController dismissAnimated:YES];
             }
         };
         _appGroupController.onRequestEditGroup = ^(DKTile *groupTile) {
@@ -487,10 +819,18 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         _labelWindow = [[DKLabelWindow alloc] init];
         _liveBadgesByBundleID = @{};
         _liveBadgesByTitle = @{};
+        _liveProgressByBundleID = @{};
+        _liveProgressByTitle = @{};
+        _folderProgressByPath = [NSMutableDictionary dictionary];
+        _folderProgressTrackers = [NSMutableDictionary dictionary];
         _liveAttentionBundleIDs = [NSSet set];
         _liveAttentionPIDs = [NSSet set];
         _liveUnresponsivePIDs = [NSSet set];
         _liveUnresponsiveBundleIDs = [NSSet set];
+        _axElementCache = [NSMutableDictionary dictionary];
+        _springingEnabled = YES;
+        _springingDelay = 0.5;
+        [self reloadSpringingPreferences];
 
         DKFloatAnimInit(&_fishAnim, 0.0f, DKAnimCurveCosine);
         DKFloatAnimInit(&_autoHideAnim, model.preferences.autohide ? 1.0f : 0.0f, DKAnimCurveCosine);
@@ -587,7 +927,24 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+- (nullable NSScreen *)screenAtPoint:(NSPoint)screenPt {
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSPointInRect(screenPt, s.frame)) {
+            return s;
+        }
+    }
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSPointInRect(screenPt, NSInsetRect(s.frame, -0.5, -0.5))) {
+            return s;
+        }
+    }
+    return nil;
+}
+
 - (NSScreen *)targetScreen {
+    if (self.preferredScreen && [NSScreen.screens containsObject:self.preferredScreen]) {
+        return self.preferredScreen;
+    }
     return NSScreen.mainScreen ?: NSScreen.screens.firstObject;
 }
 
@@ -608,12 +965,14 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         [self.dropShelfController startMonitoring];
     }
     [self syncTileSublayers];
+    [self syncFolderProgressSubscribers];
     [self relayoutImmediate];
     [self.dockWindow orderFrontRegardless];
 
     // Observe screen changes, appearance, and accessibility
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:@"AppleInterfaceThemeChangedNotification" object:nil];
+    [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(springingPreferencesDidChange:) name:@"com.apple.springing.prefchanged" object:nil];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     if (self.model.observeSystem) {
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(spaceOrAppChangedForFullscreen:) name:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
@@ -641,6 +1000,35 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.localMouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:pointerMask
                                                                    handler:^NSEvent * _Nullable(NSEvent *event) {
         [weakSelf handleGlobalMouseMoved:NSEvent.mouseLocation];
+        return event;
+    }];
+    // Control+F3 focuses Dock via keyboard (exact macOS DockKeyFocusController shortcut).
+    self.globalKeyMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                                   handler:^(NSEvent *event) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+        if (event.keyCode == 99 && (mods & NSEventModifierFlagControl) && !(mods & (NSEventModifierFlagCommand | NSEventModifierFlagOption))) {
+            [s focusDockWithKeyboard];
+        }
+    }];
+    self.localKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                                 handler:^NSEvent * _Nullable(NSEvent *event) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return event;
+        NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+        if (event.keyCode == 99 && (mods & NSEventModifierFlagControl) && !(mods & (NSEventModifierFlagCommand | NSEventModifierFlagOption))) {
+            [s focusDockWithKeyboard];
+            return nil;
+        }
+        // Spacebar during file drag triggers immediate spring-loading (Dock.app 0x10006d280)
+        if (event.keyCode == 49 && s.springTargetTile != nil && s.springHoverTimer != nil) {
+            [s triggerSpringActionImmediately];
+            return nil;
+        }
+        if (s.keyboardFocusActive && [s handleKeyboardEvent:event]) {
+            return nil;
+        }
         return event;
     }];
 }
@@ -687,6 +1075,17 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         [NSEvent removeMonitor:self.localMouseMonitor];
         self.localMouseMonitor = nil;
     }
+    if (self.globalKeyMonitor) {
+        [NSEvent removeMonitor:self.globalKeyMonitor];
+        self.globalKeyMonitor = nil;
+    }
+    if (self.localKeyMonitor) {
+        [NSEvent removeMonitor:self.localKeyMonitor];
+        self.localKeyMonitor = nil;
+    }
+    [self cancelSpringLoading];
+    [self setTrashShowingEjectState:NO];
+    [self clearKeyboardFocus];
     [self.windowPreviewController dismissAnimated:NO];
     [self.dropShelfController stopMonitoring];
     [self.dropShelfController dismissAnimated:NO];
@@ -697,6 +1096,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self.messagesMonitor stopMonitoring];
     [self.windowMinimizeManager stop];
     [self.systemObserver stop];
+    [self stopAllFolderProgressSubscribers];
     [self.model stop];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
@@ -706,6 +1106,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (void)screenOrAppearanceChanged:(NSNotification *)note {
     (void)note;
+    if (self.preferredScreen && ![NSScreen.screens containsObject:self.preferredScreen]) {
+        self.preferredScreen = nil;
+    }
     BOOL dark = [self isDarkAppearance];
     self.model.darkAppearance = dark;
     self.floorView.darkAppearance = dark;
@@ -718,6 +1121,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         gv.darkAppearance = dark;
         [gv refreshOptics];
     }
+    [self refreshFullscreenState];
     [self relayoutImmediate];
 }
 
@@ -729,6 +1133,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
     if (self.messagesPillLayer) {
         [wanted addObject:self.messagesPillLayer];
+    }
+    if (self.keyboardFocusRingLayer) {
+        [wanted addObject:self.keyboardFocusRingLayer];
     }
     NSArray<CALayer *> *existing = [self.hostView.tilesContainerLayer.sublayers copy];
     for (CALayer *sub in existing) {
@@ -1466,6 +1873,28 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     NSScreen *screen = [self targetScreen];
     if (!screen) return;
 
+    // Multi-monitor Dock switching: pushing the pointer against the trigger edge of another
+    // display moves Cove there and immediately re-evaluates per-display fullscreen state.
+    if (NSScreen.screens.count > 1 &&
+        !self.draggedTile &&
+        !self.draggingSeparatorResize &&
+        !self.stackController.isExpanded &&
+        !self.appGroupController.isExpanded &&
+        !self.windowPreviewController.isVisible &&
+        !self.dropShelfController.isVisible) {
+        NSScreen *pointerScreen = [self screenAtPoint:screenPt];
+        if (pointerScreen && pointerScreen != screen &&
+            [self isPointAtAutohideTriggerEdge:screenPt screen:pointerScreen]) {
+            self.preferredScreen = pointerScreen;
+            screen = pointerScreen;
+            [self refreshFullscreenState];
+            [self relayoutImmediate];
+            if ([self effectiveAutoHideEnabled] && !self.autoHideRevealed) {
+                [self startAutoShow];
+            }
+        }
+    }
+
     NSRect interactiveRect = [self dockInteractiveScreenRect];
     BOOL inPreviewBridge = [self.windowPreviewController containsOrBridgesScreenPoint:screenPt];
     BOOL inStackBridge = [self.stackController containsOrBridgesScreenPoint:screenPt];
@@ -1981,6 +2410,12 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 #pragma mark - DKDockHostViewDelegate (Mouse, Drag Reorder, Resize, External DnD)
 
 - (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt {
+    if (self.dontAcceptMouseEnterExit && self.keyboardFocusActive) {
+        if (hypot(screenPt.x - self.lastScreenMouse.x, screenPt.y - self.lastScreenMouse.y) < 12.0) {
+            return;
+        }
+        [self clearKeyboardFocus];
+    }
     [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
     if (self.isMagnificationFrozen) {
         return;
@@ -2677,12 +3112,35 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self dockViewMouseMovedAtScreenPoint:screenPt];
 
     NSArray<NSURL *> *urls = [self fileURLsFromDraggingInfo:sender];
-    if (urls.count == 0) return NSDragOperationNone;
+    if (urls.count == 0) {
+        [self cancelSpringLoading];
+        [self setTrashShowingEjectState:NO];
+        return NSDragOperationNone;
+    }
 
     [self.dropShelfController notifyExternalFileDragNearDock];
 
+    BOOL allVolumes = YES;
+    for (NSURL *u in urls) {
+        if (![DKActions isRemovableVolumeURL:u]) {
+            allVolumes = NO;
+            break;
+        }
+    }
+    [self setTrashShowingEjectState:allVolumes];
+
     DKTile *hit = [self tileAtLocalPoint:sender.draggingLocation];
+    [self updateSpringLoadingForTile:hit atScreenPoint:screenPt];
+
+    // Check live Spacebar press during drag (Dock.app 0x10006d280 CGSInputModifierKeyState)
+    if (hit && self.springTargetTile == hit && CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, 49)) {
+        [self triggerSpringActionImmediately];
+    }
+
     if (hit && hit.acceptsFileDrop) {
+        if (hit.kind == DKTileKindTrash && allVolumes) {
+            return NSDragOperationMove;
+        }
         return (hit.kind == DKTileKindTrash || hit.kind == DKTileKindFolder) ? NSDragOperationMove : NSDragOperationCopy;
     }
     return NSDragOperationCopy; // pin dropped app/folder/file to Dock
@@ -2690,19 +3148,29 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (void)dockViewDraggingExited:(id<NSDraggingInfo>)sender {
     (void)sender;
+    [self cancelSpringLoading];
+    self.springCompletedTile = nil;
+    [self setTrashShowingEjectState:NO];
     [self dockViewMouseExited];
 }
 
 - (BOOL)dockViewPerformDragOperation:(id<NSDraggingInfo>)sender {
+    [self cancelSpringLoading];
+    self.springCompletedTile = nil;
     NSArray<NSURL *> *urls = [self fileURLsFromDraggingInfo:sender];
-    if (urls.count == 0) return NO;
+    if (urls.count == 0) {
+        [self setTrashShowingEjectState:NO];
+        return NO;
+    }
 
     DKTile *hit = [self tileAtLocalPoint:sender.draggingLocation];
     if (hit && hit.acceptsFileDrop) {
         BOOL handled = [self.actions handleFileDrop:urls ontoTile:hit confirmTrash:YES];
+        [self setTrashShowingEjectState:NO];
         [self dockViewMouseExited];
         return handled;
     }
+    [self setTrashShowingEjectState:NO];
 
     // Pin dropped URLs into Dock at nearest index
     NSUInteger insertIdx = self.model.allTiles.count;
@@ -2728,7 +3196,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 - (void)dockModelDidChangeTiles:(DKDockModel *)model animate:(BOOL)animate {
     (void)model;
     [self syncTileSublayers];
+    [self syncFolderProgressSubscribers];
     [self applyLiveBadgesAndLayout:NO];
+    [self applyLiveProgressAndLayout:NO];
     [self applyLiveAttention];
     [self applyLiveUnresponsive];
     if (animate) {
@@ -2822,6 +3292,103 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (shouldWake) {
         [self wakeupAnimationLoop];
     }
+}
+
+- (void)stopAllFolderProgressSubscribers {
+    for (DKFolderProgressTracker *tracker in self.folderProgressTrackers.allValues) {
+        [tracker stop];
+    }
+    [self.folderProgressTrackers removeAllObjects];
+    [self.folderProgressByPath removeAllObjects];
+}
+
+- (void)syncFolderProgressSubscribers {
+    if (!self.model.observeSystem) {
+        [self stopAllFolderProgressSubscribers];
+        return;
+    }
+    NSMutableSet<NSString *> *wantedPaths = [NSMutableSet set];
+    for (DKTile *t in self.model.allTiles) {
+        if (t.kind != DKTileKindFolder || t.path.length == 0) continue;
+        NSString *stdPath = [[t.path stringByStandardizingPath] stringByResolvingSymlinksInPath];
+        if (stdPath.length > 0) [wantedPaths addObject:stdPath];
+    }
+    for (NSString *existingPath in [self.folderProgressTrackers.allKeys copy]) {
+        if (![wantedPaths containsObject:existingPath]) {
+            DKFolderProgressTracker *tracker = self.folderProgressTrackers[existingPath];
+            [tracker stop];
+            [self.folderProgressTrackers removeObjectForKey:existingPath];
+            [self.folderProgressByPath removeObjectForKey:existingPath];
+        }
+    }
+    __weak typeof(self) weakSelf = self;
+    for (NSString *path in wantedPaths) {
+        if (self.folderProgressTrackers[path]) continue;
+        DKFolderProgressTracker *tracker = [[DKFolderProgressTracker alloc] initWithFolderPath:path onChange:^(NSString *p, float prog) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (prog >= 0.0f && prog < 1.0f) {
+                s.folderProgressByPath[p] = @(prog);
+            } else {
+                [s.folderProgressByPath removeObjectForKey:p];
+            }
+            [s applyLiveProgressAndLayout:YES];
+        }];
+        self.folderProgressTrackers[path] = tracker;
+    }
+}
+
+- (void)applyLiveProgressAndLayout:(BOOL)shouldLayout {
+    BOOL changed = NO;
+    for (DKTile *t in self.model.allTiles) {
+        if (t.kind != DKTileKindApplication &&
+            t.kind != DKTileKindRecentApp &&
+            t.kind != DKTileKindFolder) {
+            continue;
+        }
+        NSNumber *progNum = nil;
+        if (t.kind == DKTileKindFolder) {
+            if (t.path.length > 0) {
+                NSString *stdPath = [[t.path stringByStandardizingPath] stringByResolvingSymlinksInPath];
+                progNum = self.folderProgressByPath[stdPath];
+            }
+            if (!progNum && t.label.length > 0) {
+                progNum = self.liveProgressByTitle[t.label];
+            }
+        } else {
+            if (t.bundleIdentifier.length > 0) {
+                progNum = self.liveProgressByBundleID[t.bundleIdentifier];
+            }
+            if (!progNum && t.label.length > 0) {
+                progNum = self.liveProgressByTitle[t.label];
+            }
+        }
+        float next = -2.0f;
+        if (progNum) {
+            float v = progNum.floatValue;
+            if (!isnan(v) && !isinf(v) && v >= 0.0f && v < 1.0f) {
+                next = v;
+            }
+        }
+        BOOL curHidden = (t.progress < 0.0f || t.progress >= 1.0f);
+        BOOL nextHidden = (next < 0.0f || next >= 1.0f);
+        if (curHidden != nextHidden || (!nextHidden && fabsf(t.progress - next) > 0.002f)) {
+            t.progress = next;
+            changed = YES;
+        }
+    }
+    if (changed && shouldLayout) {
+        [self relayoutImmediate];
+    }
+}
+
+- (void)systemObserver:(DKSystemObserver *)observer
+    didUpdateProgressByBundleID:(NSDictionary<NSString *, NSNumber *> *)progressByBundleID
+                        byTitle:(NSDictionary<NSString *, NSNumber *> *)progressByTitle {
+    (void)observer;
+    self.liveProgressByBundleID = progressByBundleID ?: @{};
+    self.liveProgressByTitle = progressByTitle ?: @{};
+    [self applyLiveProgressAndLayout:YES];
 }
 
 - (void)systemObserver:(DKSystemObserver *)observer
@@ -2931,6 +3498,34 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                                               controlHeld:(flags & NSEventModifierFlagControl) != 0
                                                optionHeld:(flags & NSEventModifierFlagOption) != 0
                                               commandHeld:(flags & NSEventModifierFlagCommand) != 0];
+}
+
+- (BOOL)actions:(DKActions *)actions didRequestRestoreWindowID:(CGWindowID)windowID forPID:(pid_t)pid {
+    (void)actions;
+    if (windowID == kCGNullWindowID) return NO;
+    DKMinimizedWindowEntry *entry = [self.windowMinimizeManager entryForWindowID:windowID];
+    if (!entry) return NO;
+    if (pid > 0 && entry.ownerPID > 0 && entry.ownerPID != pid) return NO;
+    return [self.windowMinimizeManager restoreMinimizedWindowWithID:windowID
+                                                          shiftHeld:NO
+                                                        controlHeld:NO];
+}
+
+- (NSArray<NSDictionary *> *)actions:(DKActions *)actions minimizedWindowSummariesForPID:(pid_t)pid {
+    (void)actions;
+    if (pid <= 0) return @[];
+    NSArray<DKMinimizedWindowEntry *> *entries = [self.windowMinimizeManager entriesForPID:pid];
+    if (entries.count == 0) return @[];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:entries.count];
+    for (DKMinimizedWindowEntry *e in entries) {
+        NSString *title = e.windowTitle.length > 0 ? e.windowTitle : (e.appName.length > 0 ? e.appName : @"Window");
+        [out addObject:@{
+            @"title": title,
+            @"wid": @(e.windowID),
+            @"minimized": @YES,
+        }];
+    }
+    return out;
 }
 
 - (BOOL)actions:(DKActions *)actions didRequestRestoreMinimizedWindowForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags {
@@ -3189,6 +3784,396 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     (void)actions;
     [self stop];
     [NSApp terminate:nil];
+}
+
+#pragma mark - Spring-Loading (Dock.app DragController + DRAGTimerInfo + SystemSpringingPreferencesMonitor)
+
+- (void)reloadSpringingPreferences {
+    CFBooleanRef enabledRef = (CFBooleanRef)CFPreferencesCopyValue(CFSTR("com.apple.springing.enabled"),
+                                                                     kCFPreferencesAnyApplication,
+                                                                     kCFPreferencesCurrentUser,
+                                                                     kCFPreferencesAnyHost);
+    BOOL enabled = YES;
+    if (enabledRef) {
+        if (CFGetTypeID(enabledRef) == CFBooleanGetTypeID()) {
+            enabled = CFBooleanGetValue(enabledRef);
+        }
+        CFRelease(enabledRef);
+    }
+
+    CFPropertyListRef delayRef = CFPreferencesCopyValue(CFSTR("com.apple.springing.delay"),
+                                                        kCFPreferencesAnyApplication,
+                                                        kCFPreferencesCurrentUser,
+                                                        kCFPreferencesAnyHost);
+    double delay = 0.5;
+    if (delayRef) {
+        if (CFGetTypeID(delayRef) == CFNumberGetTypeID()) {
+            double v = 0.5;
+            if (CFNumberGetValue((CFNumberRef)delayRef, kCFNumberDoubleType, &v) && !isnan(v) && !isinf(v)) {
+                delay = MAX(0.15, MIN(2.0, v));
+            }
+        }
+        CFRelease(delayRef);
+    }
+
+    self.springingEnabled = enabled;
+    self.springingDelay = delay;
+}
+
+- (void)springingPreferencesDidChange:(NSNotification *)note {
+    (void)note;
+    [self reloadSpringingPreferences];
+}
+
+- (BOOL)isTileSpringable:(nullable DKTile *)tile {
+    if (!tile) return NO;
+    return (tile.kind == DKTileKindApplication ||
+            tile.kind == DKTileKindRecentApp ||
+            tile.kind == DKTileKindFolder ||
+            tile.kind == DKTileKindAppGroup);
+}
+
+- (void)cancelSpringLoading {
+    [self.springHoverTimer invalidate];
+    self.springHoverTimer = nil;
+    [self.springBlinkTimer invalidate];
+    self.springBlinkTimer = nil;
+    if (self.springTargetTile) {
+        [self.springTargetTile.layer setPressedDimmed:NO animated:NO];
+    }
+    self.springTargetTile = nil;
+    self.springBlinkStep = 0;
+}
+
+- (void)updateSpringLoadingForTile:(nullable DKTile *)tile atScreenPoint:(NSPoint)screenPt {
+    if (!self.springingEnabled || ![self isTileSpringable:tile]) {
+        if (self.springTargetTile) {
+            [self cancelSpringLoading];
+        }
+        if (tile != self.springCompletedTile) {
+            self.springCompletedTile = nil;
+        }
+        return;
+    }
+    if (tile == self.springCompletedTile) {
+        return;
+    }
+    if (tile == self.springTargetTile) {
+        self.springEnteredScreenPt = screenPt;
+        return;
+    }
+
+    [self cancelSpringLoading];
+    self.springTargetTile = tile;
+    self.springEnteredScreenPt = screenPt;
+    self.springCompletedTile = nil;
+
+    __weak typeof(self) weakSelf = self;
+    NSTimeInterval delay = MAX(0.15, MIN(2.0, self.springingDelay));
+    self.springHoverTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.springTargetTile) return;
+        s.springHoverTimer = nil;
+        [s startSpringBlinkForTile:s.springTargetTile];
+    }];
+}
+
+- (void)startSpringBlinkForTile:(DKTile *)tile {
+    if (!tile || tile != self.springTargetTile) return;
+    [self.springBlinkTimer invalidate];
+    self.springBlinkStep = 0;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        [self executeSpringActionForTile:tile];
+        return;
+    }
+    // Exact Dock.app DRAGTimerInfo (0x10006d204 cmp w0, #0x3): 3 visual blink cycles before spring open.
+    __weak typeof(self) weakSelf = self;
+    __weak DKTile *weakTile = tile;
+    self.springBlinkTimer = [NSTimer scheduledTimerWithTimeInterval:0.075 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        __strong typeof(weakSelf) s = weakSelf;
+        __strong DKTile *t = weakTile;
+        if (!s || !t || t != s.springTargetTile) {
+            [timer invalidate];
+            return;
+        }
+        s.springBlinkStep++;
+        BOOL dim = (s.springBlinkStep % 2 == 1);
+        [t.layer setPressedDimmed:dim animated:NO];
+        if (s.springBlinkStep >= 6) { // 3 full on/off blinks
+            [timer invalidate];
+            s.springBlinkTimer = nil;
+            [t.layer setPressedDimmed:NO animated:NO];
+            [s executeSpringActionForTile:t];
+        }
+    }];
+}
+
+- (void)triggerSpringActionImmediately {
+    DKTile *tile = self.springTargetTile;
+    if (!tile) return;
+    [self cancelSpringLoading];
+    [self executeSpringActionForTile:tile];
+}
+
+- (void)executeSpringActionForTile:(DKTile *)tile {
+    if (!tile) return;
+    self.springCompletedTile = tile;
+    self.springTargetTile = nil;
+
+    if (tile.kind == DKTileKindFolder) {
+        [self actions:self.actions didRequestShowFolderStack:tile];
+        return;
+    }
+    if (tile.kind == DKTileKindAppGroup) {
+        [self actions:self.actions didRequestShowAppGroup:tile];
+        return;
+    }
+    if (tile.kind == DKTileKindApplication || tile.kind == DKTileKindRecentApp) {
+        NSRunningApplication *app = nil;
+        if (tile.processPID > 0) {
+            app = [NSRunningApplication runningApplicationWithProcessIdentifier:tile.processPID];
+        }
+        if (!app && tile.bundleIdentifier.length > 0) {
+            app = [NSRunningApplication runningApplicationsWithBundleIdentifier:tile.bundleIdentifier].firstObject;
+        }
+        if (app && !app.isTerminated) {
+            [app unhide];
+            [app activateWithOptions:NSApplicationActivateAllWindows];
+        } else if (tile.path.length > 0) {
+            NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+            cfg.activates = YES;
+            [NSWorkspace.sharedWorkspace openApplicationAtURL:[NSURL fileURLWithPath:tile.path]
+                                                configuration:cfg
+                                            completionHandler:nil];
+        }
+    }
+}
+
+#pragma mark - Trash <-> Eject Media Icon Swap (Dock.app DOCKTrashTile + ejectmedia@2x.png)
+
+- (void)setTrashShowingEjectState:(BOOL)showingEject {
+    if (self.trashShowingEject == showingEject) return;
+    self.trashShowingEject = showingEject;
+    DKTile *trash = nil;
+    for (DKTile *t in self.model.allTiles) {
+        if (t.kind == DKTileKindTrash) {
+            trash = t;
+            break;
+        }
+    }
+    if (!trash) return;
+    BOOL dark = [self isDarkAppearance];
+    if (showingEject) {
+        trash.label = NSLocalizedString(@"Eject", nil);
+        NSImage *ejectImg = [DKTrashMonitor ejectIconForDarkAppearance:dark];
+        [trash.layer setIconImage:ejectImg];
+    } else {
+        trash.label = NSLocalizedString(@"Trash", nil);
+        [trash refreshIconForDarkAppearance:dark trashFull:self.model.trashMonitor.isTrashFull];
+    }
+    if (self.hoveredTile == trash) {
+        NSScreen *screen = [self targetScreen];
+        if (screen) {
+            NSRect wf = self.dockWindow.frame;
+            NSRect sr = NSOffsetRect(trash.currentFrame, wf.origin.x, wf.origin.y);
+            [self.labelWindow showLabel:trash.label
+                         secondaryLabel:nil
+                            forTileRect:sr
+                            orientation:self.model.preferences.orientation
+                                 screen:screen];
+        }
+    }
+}
+
+#pragma mark - Accessibility (AXDockItem) & Keyboard Navigation (Dock.app DockKeyFocusController)
+
+- (NSArray<DKTile *> *)focusableTiles {
+    NSMutableArray<DKTile *> *list = [NSMutableArray array];
+    for (DKTile *t in self.model.allTiles) {
+        if (t.kind == DKTileKindSeparator ||
+            t.kind == DKTileKindRecentSeparator ||
+            t.kind == DKTileKindSpacer) {
+            continue;
+        }
+        if (t.layer.hidden) continue;
+        [list addObject:t];
+    }
+    return list;
+}
+
+- (DKTileAccessibilityElement *)accessibilityElementForTile:(DKTile *)tile {
+    NSString *key = tile.identifier.length > 0 ? tile.identifier : [NSString stringWithFormat:@"%p", tile];
+    DKTileAccessibilityElement *el = self.axElementCache[key];
+    if (!el || el.tile != tile) {
+        el = [[DKTileAccessibilityElement alloc] initWithTile:tile controller:self];
+        self.axElementCache[key] = el;
+    }
+    return el;
+}
+
+- (NSArray *)dockViewAccessibilityChildren {
+    NSMutableArray *children = [NSMutableArray array];
+    NSMutableSet<NSString *> *aliveKeys = [NSMutableSet set];
+    for (DKTile *t in self.model.allTiles) {
+        if (t.layer.hidden) continue;
+        DKTileAccessibilityElement *el = [self accessibilityElementForTile:t];
+        [children addObject:el];
+        NSString *key = t.identifier.length > 0 ? t.identifier : [NSString stringWithFormat:@"%p", t];
+        [aliveKeys addObject:key];
+    }
+    for (NSString *k in [self.axElementCache.allKeys copy]) {
+        if (![aliveKeys containsObject:k]) {
+            [self.axElementCache removeObjectForKey:k];
+        }
+    }
+    return children;
+}
+
+- (nullable id)dockViewAccessibilityFocusedElement {
+    if (!self.keyboardFocusActive || !self.focusedTile) return nil;
+    return [self accessibilityElementForTile:self.focusedTile];
+}
+
+- (BOOL)dockViewHandleKeyDown:(NSEvent *)event {
+    return [self handleKeyboardEvent:event];
+}
+
+- (void)ensureKeyboardFocusRingLayer {
+    if (self.keyboardFocusRingLayer) return;
+    CALayer *ring = [CALayer layer];
+    ring.borderWidth = 2.0;
+    ring.borderColor = [NSColor colorWithWhite:1.0 alpha:0.90].CGColor;
+    ring.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.08].CGColor;
+    ring.cornerCurve = kCACornerCurveContinuous;
+    ring.shadowColor = NSColor.blackColor.CGColor;
+    ring.shadowOpacity = 0.25f;
+    ring.shadowRadius = 4.0;
+    ring.shadowOffset = CGSizeZero;
+    ring.hidden = YES;
+    ring.zPosition = 5.0;
+    [self.hostView.tilesContainerLayer addSublayer:ring];
+    self.keyboardFocusRingLayer = ring;
+}
+
+- (void)updateKeyboardFocusVisual {
+    if (!self.keyboardFocusActive || !self.focusedTile) {
+        self.keyboardFocusRingLayer.hidden = YES;
+        [self.labelWindow hideTooltip];
+        return;
+    }
+    DKTile *t = self.focusedTile;
+    [self ensureKeyboardFocusRingLayer];
+    CGRect f = CGRectInset(t.currentFrame, -3.0, -3.0);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.keyboardFocusRingLayer.frame = f;
+    self.keyboardFocusRingLayer.cornerRadius = MAX(8.0, MIN(f.size.width, f.size.height) * 0.24);
+    self.keyboardFocusRingLayer.hidden = CGRectIsEmpty(t.currentFrame);
+    [CATransaction commit];
+
+    NSScreen *screen = [self targetScreen];
+    if (screen && !CGRectIsEmpty(t.currentFrame)) {
+        NSRect wf = self.dockWindow.frame;
+        NSRect sr = NSOffsetRect(t.currentFrame, wf.origin.x, wf.origin.y);
+        [self.labelWindow showLabel:t.label
+                     secondaryLabel:t.secondaryLabel
+                        forTileRect:sr
+                        orientation:self.model.preferences.orientation
+                             screen:screen];
+    }
+    DKTileAccessibilityElement *axEl = [self accessibilityElementForTile:t];
+    NSAccessibilityPostNotification(axEl, NSAccessibilityFocusedUIElementChangedNotification);
+}
+
+- (void)focusDockWithKeyboard {
+    NSArray<DKTile *> *tiles = [self focusableTiles];
+    if (tiles.count == 0) return;
+
+    self.keyboardFocusActive = YES;
+    self.dontAcceptMouseEnterExit = YES;
+    if ([self effectiveAutoHideEnabled] && !self.autoHideRevealed) {
+        [self startAutoShow];
+    }
+    if (!self.focusedTile || ![tiles containsObject:self.focusedTile]) {
+        self.focusedTile = tiles.firstObject;
+    }
+    [self.dockWindow makeFirstResponder:self.hostView];
+    [self updateKeyboardFocusVisual];
+}
+
+- (void)clearKeyboardFocus {
+    if (!self.keyboardFocusActive && !self.focusedTile) return;
+    self.keyboardFocusActive = NO;
+    self.dontAcceptMouseEnterExit = NO;
+    self.focusedTile = nil;
+    self.keyboardFocusRingLayer.hidden = YES;
+    [self.labelWindow hideTooltip];
+    if ([self effectiveAutoHideEnabled] && !self.pointerInsideDock) {
+        [self scheduleAutoHideIfNeeded];
+    }
+}
+
+- (BOOL)handleKeyboardEvent:(NSEvent *)event {
+    if (!self.keyboardFocusActive) return NO;
+    NSArray<DKTile *> *tiles = [self focusableTiles];
+    if (tiles.count == 0) {
+        [self clearKeyboardFocus];
+        return NO;
+    }
+    NSUInteger idx = self.focusedTile ? [tiles indexOfObject:self.focusedTile] : NSNotFound;
+    if (idx == NSNotFound) idx = 0;
+
+    unsigned short kc = event.keyCode;
+    NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    BOOL isBottom = (self.model.preferences.orientation == DKOrientationBottom);
+
+    // Exact Dock.app 0x10008278c..0x100082794: Escape (0x35) or Cmd+. (0x2f + Cmd) cancels focus
+    if (kc == 53 || (kc == 47 && (mods & NSEventModifierFlagCommand))) {
+        [self clearKeyboardFocus];
+        return YES;
+    }
+    // Navigation arrows matching Dock orientation
+    if ((isBottom && kc == 123) || (!isBottom && kc == 126)) { // Prev (Left / Up)
+        NSUInteger next = (idx == 0) ? (tiles.count - 1) : (idx - 1);
+        self.focusedTile = tiles[next];
+        [self updateKeyboardFocusVisual];
+        return YES;
+    }
+    if ((isBottom && kc == 124) || (!isBottom && kc == 125)) { // Next (Right / Down)
+        NSUInteger next = (idx + 1) % tiles.count;
+        self.focusedTile = tiles[next];
+        [self updateKeyboardFocusVisual];
+        return YES;
+    }
+    if (kc == 115) { // Home
+        self.focusedTile = tiles.firstObject;
+        [self updateKeyboardFocusVisual];
+        return YES;
+    }
+    if (kc == 119) { // End
+        self.focusedTile = tiles.lastObject;
+        [self updateKeyboardFocusVisual];
+        return YES;
+    }
+    // Open context menu: Up/Down on bottom Dock, or Ctrl+Return, or Shift+F10 (109)
+    if ((isBottom && (kc == 125 || kc == 126)) ||
+        (kc == 36 && (mods & NSEventModifierFlagControl)) ||
+        (kc == 109 && (mods & NSEventModifierFlagShift))) {
+        DKTile *t = tiles[idx];
+        DKTileAccessibilityElement *axEl = [self accessibilityElementForTile:t];
+        [self clearKeyboardFocus];
+        [axEl accessibilityPerformShowMenu];
+        return YES;
+    }
+    // Exact Dock.app 0x1000827d8: Space (0x31) / Return (36) / Enter (76) triggers primary action
+    if (kc == 49 || kc == 36 || kc == 76) {
+        DKTile *t = tiles[idx];
+        [self clearKeyboardFocus];
+        [self.actions performPrimaryActionForTile:t modifierFlags:mods];
+        return YES;
+    }
+    return NO;
 }
 
 @end

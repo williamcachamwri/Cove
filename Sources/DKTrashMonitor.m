@@ -186,6 +186,30 @@
     return fallback ?: [[NSImage alloc] initWithSize:NSMakeSize(128, 128)];
 }
 
++ (NSImage *)ejectIconForDarkAppearance:(BOOL)dark {
+    (void)dark;
+    NSString *resDir = @"/System/Library/CoreServices/Dock.app/Contents/Resources";
+    NSArray<NSString *> *candidates = @[ @"ejectmedia@2x.png", @"ejectmedia.png" ];
+    for (NSString *file in candidates) {
+        NSString *fullPath = [resDir stringByAppendingPathComponent:file];
+        if ([NSFileManager.defaultManager fileExistsAtPath:fullPath]) {
+            NSImage *img = [[NSImage alloc] initWithContentsOfFile:fullPath];
+            if (img && img.size.width > 0) {
+                return img;
+            }
+        }
+    }
+    if (@available(macOS 11.0, *)) {
+        NSImage *sym = [NSImage imageWithSystemSymbolName:@"eject.fill" accessibilityDescription:@"Eject"];
+        if (sym) {
+            NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:72.0 weight:NSFontWeightMedium];
+            NSImage *configured = [sym imageWithSymbolConfiguration:cfg];
+            if (configured) return configured;
+        }
+    }
+    return [[NSImage alloc] initWithSize:NSMakeSize(128, 128)];
+}
+
 + (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size {
     CGFloat pt = (size >= 128.0) ? size : 256.0;
     NSImage *image = [NSImage imageWithSize:NSMakeSize(pt, pt) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {

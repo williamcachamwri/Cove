@@ -18,6 +18,9 @@ NS_ASSUME_NONNULL_BEGIN
 // Loads the native macOS Trash icon (adaptive light/dark) or AppKit fallback.
 + (NSImage *)trashIconForFull:(BOOL)full darkAppearance:(BOOL)dark;
 
+// Loads the native macOS Dock Eject media icon (ejectmedia@2x.png) shown when dragging removable volumes to Trash.
++ (NSImage *)ejectIconForDarkAppearance:(BOOL)dark;
+
 // Renders a crisp dynamic macOS Calendar icon for any given NSDate in the user's locale.
 + (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size;
 

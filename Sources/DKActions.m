@@ -1,8 +1,389 @@
 #import "DKActions.h"
 #import "DKSystemObserver.h"
 #import <CoreServices/CoreServices.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <dlfcn.h>
 #import <signal.h>
+
+typedef AXError (*DKActionAXGetWindowFn)(AXUIElementRef element, CGWindowID *windowID);
+
+static NSURL * _Nullable DKResolveURLForTile(DKTile *tile) {
+    if (!tile) return nil;
+    if (tile.path.length > 0) {
+        return [NSURL fileURLWithPath:tile.path];
+    }
+    if (tile.bundleIdentifier.length > 0) {
+        return [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:tile.bundleIdentifier];
+    }
+    if (tile.running && tile.processPID > 0) {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:tile.processPID];
+        if (app.bundleURL) return app.bundleURL;
+    }
+    return nil;
+}
+
+static NSString * _Nullable DKCanonicalFilePath(NSURL * _Nullable url) {
+    if (!url || !url.isFileURL) return nil;
+    return [url.URLByStandardizingPath.URLByResolvingSymlinksInPath path];
+}
+
+typedef CFTypeRef (*DKLSSharedFileListCreateFn)(CFAllocatorRef allocator, CFStringRef listType, CFTypeRef listOptions);
+typedef CFArrayRef (*DKLSSharedFileListCopySnapshotFn)(CFTypeRef list, UInt32 *outSeed);
+typedef CFURLRef (*DKLSSharedFileListItemCopyResolvedURLFn)(CFTypeRef item, UInt32 flags, CFErrorRef *error);
+typedef CFTypeRef (*DKLSSharedFileListInsertItemURLFn)(CFTypeRef list, CFTypeRef insertAfter, CFStringRef displayName, CFTypeRef iconRef, CFURLRef url, CFDictionaryRef propertiesToSet, CFArrayRef propertiesToClear);
+typedef OSStatus (*DKLSSharedFileListItemRemoveFn)(CFTypeRef list, CFTypeRef item);
+
+static BOOL DKPerformNativeAppExposeForBundleID(NSString * _Nullable bundleID, pid_t pid) {
+    if (!AXIsProcessTrusted()) return NO;
+    NSString *targetName = nil;
+    if (pid > 0) {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        targetName = app.localizedName;
+    }
+    if (targetName.length == 0 && bundleID.length > 0) {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleID].firstObject;
+        targetName = app.localizedName;
+    }
+    if (targetName.length == 0) return NO;
+
+    NSRunningApplication *dockApp = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"].firstObject;
+    if (!dockApp) return NO;
+
+    AXUIElementRef dockEl = AXUIElementCreateApplication(dockApp.processIdentifier);
+    if (!dockEl) return NO;
+    AXUIElementSetMessagingTimeout(dockEl, 0.12f);
+
+    BOOL performed = NO;
+    CFTypeRef childrenVal = NULL;
+    if (AXUIElementCopyAttributeValue(dockEl, kAXChildrenAttribute, &childrenVal) == kAXErrorSuccess && childrenVal) {
+        if (CFGetTypeID(childrenVal) == CFArrayGetTypeID()) {
+            CFArrayRef children = (CFArrayRef)childrenVal;
+            for (CFIndex c = 0; c < CFArrayGetCount(children) && !performed; ++c) {
+                AXUIElementRef listEl = (AXUIElementRef)CFArrayGetValueAtIndex(children, c);
+                CFTypeRef itemsVal = NULL;
+                if (AXUIElementCopyAttributeValue(listEl, kAXChildrenAttribute, &itemsVal) != kAXErrorSuccess || !itemsVal) continue;
+                if (CFGetTypeID(itemsVal) == CFArrayGetTypeID()) {
+                    CFArrayRef items = (CFArrayRef)itemsVal;
+                    for (CFIndex i = 0; i < CFArrayGetCount(items); ++i) {
+                        AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(items, i);
+                        CFTypeRef subroleVal = NULL;
+                        BOOL isAppItem = NO;
+                        if (AXUIElementCopyAttributeValue(item, kAXSubroleAttribute, &subroleVal) == kAXErrorSuccess && subroleVal) {
+                            if (CFGetTypeID(subroleVal) == CFStringGetTypeID()) {
+                                isAppItem = [(__bridge NSString *)subroleVal isEqualToString:@"AXApplicationDockItem"];
+                            }
+                            CFRelease(subroleVal);
+                        }
+                        if (!isAppItem) continue;
+
+                        BOOL matches = NO;
+                        CFTypeRef urlVal = NULL;
+                        if (bundleID.length > 0 && AXUIElementCopyAttributeValue(item, kAXURLAttribute, &urlVal) == kAXErrorSuccess && urlVal) {
+                            NSURL *u = nil;
+                            if (CFGetTypeID(urlVal) == CFURLGetTypeID()) {
+                                u = (__bridge NSURL *)urlVal;
+                            } else if (CFGetTypeID(urlVal) == CFStringGetTypeID()) {
+                                u = [NSURL URLWithString:(__bridge NSString *)urlVal];
+                            }
+                            if (u.isFileURL) {
+                                NSBundle *b = [NSBundle bundleWithURL:u];
+                                if (b.bundleIdentifier && [b.bundleIdentifier isEqualToString:bundleID]) {
+                                    matches = YES;
+                                }
+                            }
+                            CFRelease(urlVal);
+                        }
+                        if (!matches) {
+                            CFTypeRef titleVal = NULL;
+                            if (AXUIElementCopyAttributeValue(item, kAXTitleAttribute, &titleVal) == kAXErrorSuccess && titleVal) {
+                                if (CFGetTypeID(titleVal) == CFStringGetTypeID()) {
+                                    matches = [(__bridge NSString *)titleVal isEqualToString:targetName];
+                                }
+                                CFRelease(titleVal);
+                            }
+                        }
+                        if (matches) {
+                            // Exact Dock.app AX action for DockMenus.plist cmd 1043 (SHOW_ALL_WINDOWS)
+                            if (AXUIElementPerformAction(item, CFSTR("AXExposeShowAllWindows")) == kAXErrorSuccess) {
+                                performed = YES;
+                                break;
+                            }
+                        }
+                    }
+                }
+                CFRelease(itemsVal);
+            }
+        }
+        CFRelease(childrenVal);
+    }
+    CFRelease(dockEl);
+    return performed;
+}
+
+static BOOL DKIsAppURLInLoginItems(NSURL * _Nullable appURL) {
+    NSString *targetPath = DKCanonicalFilePath(appURL);
+    if (targetPath.length == 0) return NO;
+
+    DKLSSharedFileListCreateFn createFn = (DKLSSharedFileListCreateFn)dlsym(RTLD_DEFAULT, "LSSharedFileListCreate");
+    DKLSSharedFileListCopySnapshotFn snapFn = (DKLSSharedFileListCopySnapshotFn)dlsym(RTLD_DEFAULT, "LSSharedFileListCopySnapshot");
+    DKLSSharedFileListItemCopyResolvedURLFn resFn = (DKLSSharedFileListItemCopyResolvedURLFn)dlsym(RTLD_DEFAULT, "LSSharedFileListItemCopyResolvedURL");
+    CFStringRef *listKeyPtr = (CFStringRef *)dlsym(RTLD_DEFAULT, "kLSSharedFileListSessionLoginItems");
+    if (!createFn || !snapFn || !resFn || !listKeyPtr || !*listKeyPtr) return NO;
+
+    CFTypeRef list = createFn(kCFAllocatorDefault, *listKeyPtr, NULL);
+    if (!list) return NO;
+
+    BOOL found = NO;
+    UInt32 seed = 0;
+    CFArrayRef items = snapFn(list, &seed);
+    if (items) {
+        for (CFIndex i = 0; i < CFArrayGetCount(items); ++i) {
+            CFTypeRef item = CFArrayGetValueAtIndex(items, i);
+            CFURLRef u = resFn(item, 0x3u, NULL);
+            if (u) {
+                NSString *cand = DKCanonicalFilePath((__bridge NSURL *)u);
+                CFRelease(u);
+                if (cand && [cand isEqualToString:targetPath]) {
+                    found = YES;
+                    break;
+                }
+            }
+        }
+        CFRelease(items);
+    }
+    CFRelease(list);
+    return found;
+}
+
+static BOOL DKSetAppURLInLoginItems(NSURL * _Nullable appURL, BOOL enabled) {
+    NSString *targetPath = DKCanonicalFilePath(appURL);
+    if (targetPath.length == 0 || !appURL) return NO;
+
+    DKLSSharedFileListCreateFn createFn = (DKLSSharedFileListCreateFn)dlsym(RTLD_DEFAULT, "LSSharedFileListCreate");
+    DKLSSharedFileListCopySnapshotFn snapFn = (DKLSSharedFileListCopySnapshotFn)dlsym(RTLD_DEFAULT, "LSSharedFileListCopySnapshot");
+    DKLSSharedFileListItemCopyResolvedURLFn resFn = (DKLSSharedFileListItemCopyResolvedURLFn)dlsym(RTLD_DEFAULT, "LSSharedFileListItemCopyResolvedURL");
+    DKLSSharedFileListInsertItemURLFn insertFn = (DKLSSharedFileListInsertItemURLFn)dlsym(RTLD_DEFAULT, "LSSharedFileListInsertItemURL");
+    DKLSSharedFileListItemRemoveFn removeFn = (DKLSSharedFileListItemRemoveFn)dlsym(RTLD_DEFAULT, "LSSharedFileListItemRemove");
+    CFStringRef *listKeyPtr = (CFStringRef *)dlsym(RTLD_DEFAULT, "kLSSharedFileListSessionLoginItems");
+    CFTypeRef *lastPtr = (CFTypeRef *)dlsym(RTLD_DEFAULT, "kLSSharedFileListItemLast");
+    if (!createFn || !snapFn || !resFn || !insertFn || !removeFn || !listKeyPtr || !*listKeyPtr) return NO;
+
+    CFTypeRef list = createFn(kCFAllocatorDefault, *listKeyPtr, NULL);
+    if (!list) return NO;
+
+    BOOL ok = NO;
+    UInt32 seed = 0;
+    CFArrayRef items = snapFn(list, &seed);
+    CFTypeRef matchingItem = NULL;
+    if (items) {
+        for (CFIndex i = 0; i < CFArrayGetCount(items); ++i) {
+            CFTypeRef item = CFArrayGetValueAtIndex(items, i);
+            CFURLRef u = resFn(item, 0x3u, NULL);
+            if (u) {
+                NSString *cand = DKCanonicalFilePath((__bridge NSURL *)u);
+                CFRelease(u);
+                if (cand && [cand isEqualToString:targetPath]) {
+                    matchingItem = CFRetain(item);
+                    break;
+                }
+            }
+        }
+        CFRelease(items);
+    }
+
+    if (enabled) {
+        if (matchingItem) {
+            ok = YES;
+        } else if (lastPtr && *lastPtr) {
+            CFTypeRef inserted = insertFn(list, *lastPtr, NULL, NULL, (__bridge CFURLRef)appURL, NULL, NULL);
+            if (inserted) {
+                CFRelease(inserted);
+                ok = YES;
+            }
+        }
+    } else {
+        if (matchingItem) {
+            ok = (removeFn(list, matchingItem) == noErr);
+        } else {
+            ok = YES;
+        }
+    }
+
+    if (matchingItem) CFRelease(matchingItem);
+    CFRelease(list);
+    return ok;
+}
+
+static NSArray<NSURL *> *DKRecentDocumentURLsForBundleID(NSString * _Nullable bundleID, NSUInteger maxCount) {
+    if (bundleID.length == 0 || maxCount == 0) return @[];
+
+    DKLSSharedFileListCreateFn createFn = (DKLSSharedFileListCreateFn)dlsym(RTLD_DEFAULT, "LSSharedFileListCreate");
+    DKLSSharedFileListCopySnapshotFn snapFn = (DKLSSharedFileListCopySnapshotFn)dlsym(RTLD_DEFAULT, "LSSharedFileListCopySnapshot");
+    DKLSSharedFileListItemCopyResolvedURLFn resFn = (DKLSSharedFileListItemCopyResolvedURLFn)dlsym(RTLD_DEFAULT, "LSSharedFileListItemCopyResolvedURL");
+    CFStringRef *recentKeyPtr = (CFStringRef *)dlsym(RTLD_DEFAULT, "kLSSharedFileListApplicationRecentDocuments");
+    if (!createFn || !snapFn || !resFn || !recentKeyPtr || !*recentKeyPtr) return @[];
+
+    // First try LSSharedFileList with bundle identifier options
+    CFTypeRef list = createFn(kCFAllocatorDefault, *recentKeyPtr, (__bridge CFStringRef)bundleID);
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    if (list) {
+        UInt32 seed = 0;
+        CFArrayRef items = snapFn(list, &seed);
+        if (items) {
+            for (CFIndex i = 0; i < CFArrayGetCount(items) && urls.count < maxCount; ++i) {
+                CFTypeRef item = CFArrayGetValueAtIndex(items, i);
+                CFURLRef u = resFn(item, 0x3u, NULL);
+                if (!u) continue;
+                NSURL *url = (__bridge_transfer NSURL *)u;
+                NSString *path = url.path;
+                if (url.isFileURL && path.length > 0 && ![seen containsObject:path] &&
+                    [NSFileManager.defaultManager fileExistsAtPath:path]) {
+                    [seen addObject:path];
+                    [urls addObject:url];
+                }
+            }
+            CFRelease(items);
+        }
+        CFRelease(list);
+    }
+
+    // Fallback: macOS .sfl3 / .sfl4 SharedFileList is managed by sharedfilelistd;
+    // when LSSharedFileList returns empty (common on macOS 26 for sandboxed apps),
+    // inspect the app's own sfl plist safely only for file URL bookmarks if present.
+    if (urls.count == 0) {
+        NSString *sflDir = [NSHomeDirectory() stringByAppendingPathComponent:
+            @"Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments"];
+        NSArray<NSString *> *candidates = @[
+            [bundleID.lowercaseString stringByAppendingString:@".sfl4"],
+            [bundleID.lowercaseString stringByAppendingString:@".sfl3"],
+            [bundleID.lowercaseString stringByAppendingString:@".sfl2"],
+        ];
+        for (NSString *name in candidates) {
+            NSString *p = [sflDir stringByAppendingPathComponent:name];
+            NSData *data = [NSData dataWithContentsOfFile:p options:NSDataReadingMappedIfSafe error:nil];
+            if (!data || data.length == 0 || data.length > 4 * 1024 * 1024) continue;
+            NSDictionary *dict = [NSKeyedUnarchiver unarchivedObjectOfClasses:
+                [NSSet setWithArray:@[NSDictionary.class, NSArray.class, NSString.class, NSData.class, NSNumber.class, NSUUID.class, NSURL.class]]
+                                                                    fromData:data
+                                                                       error:nil];
+            NSArray *entries = [dict isKindOfClass:[NSDictionary class]] ? dict[@"items"] : nil;
+            if (![entries isKindOfClass:[NSArray class]]) continue;
+            for (id entry in entries) {
+                if (urls.count >= maxCount) break;
+                if (![entry isKindOfClass:[NSDictionary class]]) continue;
+                NSData *bm = entry[@"Bookmark"];
+                if (![bm isKindOfClass:[NSData class]] || bm.length == 0) continue;
+                BOOL stale = NO;
+                NSURL *u = [NSURL URLByResolvingBookmarkData:bm
+                                                     options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutMounting
+                                               relativeToURL:nil
+                                         bookmarkDataIsStale:&stale
+                                                       error:nil];
+                NSString *path = u.path;
+                if (u.isFileURL && path.length > 0 && ![seen containsObject:path] &&
+                    [NSFileManager.defaultManager fileExistsAtPath:path]) {
+                    [seen addObject:path];
+                    [urls addObject:u];
+                }
+            }
+            if (urls.count > 0) break;
+        }
+    }
+    return urls;
+}
+
+static NSArray<NSDictionary *> *DKOpenWindowSummariesForPID(pid_t pid, NSUInteger maxCount) {
+    if (pid <= 0 || maxCount == 0) return @[];
+    NSMutableArray<NSDictionary *> *results = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *seenWIDs = [NSMutableSet set];
+
+    if (AXIsProcessTrusted()) {
+        AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+        if (appEl) {
+            AXUIElementSetMessagingTimeout(appEl, 0.1f);
+            CFTypeRef winsVal = NULL;
+            DKActionAXGetWindowFn getWID = (DKActionAXGetWindowFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+            if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
+                if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
+                    CFArrayRef arr = (CFArrayRef)winsVal;
+                    CFIndex count = MIN(CFArrayGetCount(arr), (CFIndex)(maxCount * 2));
+                    for (CFIndex i = 0; i < count && results.count < maxCount; ++i) {
+                        AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                        CFTypeRef subroleVal = NULL;
+                        if (AXUIElementCopyAttributeValue(w, kAXSubroleAttribute, &subroleVal) == kAXErrorSuccess && subroleVal) {
+                            BOOL standard = YES;
+                            if (CFGetTypeID(subroleVal) == CFStringGetTypeID()) {
+                                NSString *sr = (__bridge NSString *)subroleVal;
+                                if (![sr isEqualToString:@"AXStandardWindow"] && ![sr isEqualToString:@"AXDialog"]) {
+                                    standard = NO;
+                                }
+                            }
+                            CFRelease(subroleVal);
+                            if (!standard) continue;
+                        }
+                        NSString *title = nil;
+                        CFTypeRef tv = NULL;
+                        if (AXUIElementCopyAttributeValue(w, kAXTitleAttribute, &tv) == kAXErrorSuccess && tv) {
+                            if (CFGetTypeID(tv) == CFStringGetTypeID()) {
+                                title = [(__bridge NSString *)tv stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                            }
+                            CFRelease(tv);
+                        }
+                        BOOL isMin = NO;
+                        CFTypeRef mv = NULL;
+                        if (AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute, &mv) == kAXErrorSuccess && mv) {
+                            if (CFGetTypeID(mv) == CFBooleanGetTypeID()) {
+                                isMin = CFBooleanGetValue((CFBooleanRef)mv);
+                            }
+                            CFRelease(mv);
+                        }
+                        CGWindowID wid = kCGNullWindowID;
+                        if (getWID) getWID(w, &wid);
+                        if (wid != kCGNullWindowID) {
+                            if ([seenWIDs containsObject:@(wid)]) continue;
+                            [seenWIDs addObject:@(wid)];
+                        }
+                        if (title.length == 0) continue;
+                        [results addObject:@{
+                            @"title": title,
+                            @"wid": @(wid),
+                            @"minimized": @(isMin),
+                        }];
+                    }
+                }
+                CFRelease(winsVal);
+            }
+            CFRelease(appEl);
+        }
+    }
+
+    if (results.count == 0) {
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListExcludeDesktopElements | kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+        if (list) {
+            for (CFIndex i = 0; i < CFArrayGetCount(list) && results.count < maxCount; ++i) {
+                CFDictionaryRef info = (CFDictionaryRef)CFArrayGetValueAtIndex(list, i);
+                if (CFGetTypeID(info) != CFDictionaryGetTypeID()) continue;
+                NSDictionary *d = (__bridge NSDictionary *)info;
+                if ([d[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid) continue;
+                if ([d[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+                NSString *name = d[(__bridge NSString *)kCGWindowName];
+                if (![name isKindOfClass:[NSString class]] || name.length == 0) continue;
+                CGWindowID wid = [d[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+                if (wid != kCGNullWindowID && [seenWIDs containsObject:@(wid)]) continue;
+                if (wid != kCGNullWindowID) [seenWIDs addObject:@(wid)];
+                [results addObject:@{
+                    @"title": name,
+                    @"wid": @(wid),
+                    @"minimized": @NO,
+                }];
+            }
+            CFRelease(list);
+        }
+    }
+    return results;
+}
 
 static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectDisplayID displayID) {
     // Exact disassembly of Dock.app 0x100086e54 -> 0x100086b14:
@@ -271,6 +652,23 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }
 
     if (tile.kind == DKTileKindFolder) {
+        // Exact DockMenus.plist "volume" template when folder points to a removable/ejectable volume:
+        // 10000 OPTIONS (1004 REMOVE_FROM_DOCK, 1005 SHOW_IN_FINDER), 1033 EJECT, 2000 sep, 1000 OPEN
+        if (tile.path.length > 0 && [DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:tile.path]]) {
+            NSMenuItem *optItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Options", nil) action:nil keyEquivalent:@""];
+            optItem.tag = DKMenuCommandOptions;
+            NSMenu *optSub = [[NSMenu alloc] initWithTitle:NSLocalizedString(@"Options", nil)];
+            optSub.autoenablesItems = NO;
+            [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Remove from Dock", nil) tag:DKMenuCommandRemoveFromDock keyEquivalent:@"" alternate:NO]];
+            [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Show in Finder", nil) tag:DKMenuCommandShowInFinder keyEquivalent:@"" alternate:NO]];
+            optItem.submenu = optSub;
+            [menu addItem:optItem];
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Eject", nil) tag:DKMenuCommandEject keyEquivalent:@"" alternate:NO]];
+            [menu addItem:NSMenuItem.separatorItem];
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Open", nil) tag:DKMenuCommandOpen keyEquivalent:@"" alternate:NO]];
+            return menu;
+        }
+
         // Exact DockMenus.plist "directory" template:
         // 3000 SORT_BY (3001..3006), 7000 DISPLAY_AS (7001..7002), 6000 SHOW_AS (6002..6001), 10000 OPTIONS, 1000 OPEN
         NSMenuItem *sortHdr = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Sort by", nil) action:nil keyEquivalent:@""];
@@ -359,6 +757,78 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     // Application / Process / Finder menus (matching DockMenus.plist "process", "fileapp", "finder-running")
     BOOL notResponding = [self isTileNotResponding:tile];
 
+    // 1. Live open windows + Cove-minimized windows list at top (exact macOS Dock behavior)
+    if (tile.running && !notResponding) {
+        NSRunningApplication *runApp = [self runningAppForTile:tile];
+        pid_t appPID = runApp ? runApp.processIdentifier : tile.processPID;
+        NSMutableArray<NSDictionary *> *winEntries = [NSMutableArray array];
+        NSMutableSet<NSNumber *> *addedWIDs = [NSMutableSet set];
+        if (appPID > 0) {
+            for (NSDictionary *w in DKOpenWindowSummariesForPID(appPID, 10)) {
+                [winEntries addObject:w];
+                uint32_t wid = [w[@"wid"] unsignedIntValue];
+                if (wid != kCGNullWindowID) [addedWIDs addObject:@(wid)];
+            }
+            if ([self.delegate respondsToSelector:@selector(actions:minimizedWindowSummariesForPID:)]) {
+                for (NSDictionary *m in [self.delegate actions:self minimizedWindowSummariesForPID:appPID]) {
+                    uint32_t wid = [m[@"wid"] unsignedIntValue];
+                    if (wid != kCGNullWindowID && [addedWIDs containsObject:@(wid)]) continue;
+                    if (wid != kCGNullWindowID) [addedWIDs addObject:@(wid)];
+                    [winEntries addObject:m];
+                }
+            }
+        }
+        if (winEntries.count > 0) {
+            for (NSDictionary *w in winEntries) {
+                NSString *wTitle = [w[@"title"] isKindOfClass:[NSString class]] ? w[@"title"] : @"Window";
+                BOOL isMin = [w[@"minimized"] boolValue];
+                NSString *display = isMin ? [NSString stringWithFormat:@"◆ %@", wTitle] : wTitle;
+                if (display.length > 52) {
+                    display = [[display substringToIndex:51] stringByAppendingString:@"…"];
+                }
+                NSMenuItem *wi = [[NSMenuItem alloc] initWithTitle:display
+                                                            action:@selector(menuOpenSpecificWindow:)
+                                                     keyEquivalent:@""];
+                wi.target = self;
+                wi.representedObject = @{
+                    @"pid": @(appPID),
+                    @"wid": w[@"wid"] ?: @0,
+                    @"title": wTitle,
+                    @"tile": tile,
+                };
+                [menu addItem:wi];
+            }
+            [menu addItem:NSMenuItem.separatorItem];
+        }
+    }
+
+    // 2. Recent Documents (from Dock.app's exact kLSSharedFileListApplicationRecentDocuments)
+    if (!tile.isFinder && !notResponding && tile.bundleIdentifier.length > 0) {
+        NSArray<NSURL *> *recents = DKRecentDocumentURLsForBundleID(tile.bundleIdentifier, 6);
+        if (recents.count > 0) {
+            NSMenuItem *recHdr = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Recent Documents", nil) action:nil keyEquivalent:@""];
+            recHdr.enabled = NO;
+            [menu addItem:recHdr];
+            for (NSURL *docURL in recents) {
+                NSMenuItem *di = [[NSMenuItem alloc] initWithTitle:docURL.lastPathComponent
+                                                            action:@selector(menuOpenRecentDocument:)
+                                                     keyEquivalent:@""];
+                di.target = self;
+                NSImage *ic = [NSWorkspace.sharedWorkspace iconForFile:docURL.path];
+                if (ic) {
+                    ic.size = NSMakeSize(16.0, 16.0);
+                    di.image = ic;
+                }
+                di.representedObject = @{
+                    @"url": docURL,
+                    @"tile": tile,
+                };
+                [menu addItem:di];
+            }
+            [menu addItem:NSMenuItem.separatorItem];
+        }
+    }
+
     if (tile.isFinder) {
         if (notResponding) {
             NSMenuItem *nr = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Application Not Responding", nil) action:nil keyEquivalent:@""];
@@ -396,6 +866,9 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     } else {
         [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Keep in Dock", nil) tag:DKMenuCommandKeepInDock keyEquivalent:@"" alternate:NO]];
     }
+    NSMenuItem *loginIt = [self itemWithTitle:NSLocalizedString(@"Open at Login", nil) tag:DKMenuCommandOpenAtLogin keyEquivalent:@"" alternate:NO];
+    loginIt.state = DKIsAppURLInLoginItems(DKResolveURLForTile(tile)) ? NSControlStateValueOn : NSControlStateValueOff;
+    [optSub addItem:loginIt];
     [optSub addItem:[self itemWithTitle:NSLocalizedString(@"Show in Finder", nil) tag:DKMenuCommandShowInFinder keyEquivalent:@"" alternate:NO]];
     optItem.submenu = optSub;
     [menu addItem:optItem];
@@ -424,6 +897,78 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }
 
     return menu;
+}
+
+- (void)menuOpenSpecificWindow:(NSMenuItem *)sender {
+    NSDictionary *info = sender.representedObject;
+    if (![info isKindOfClass:[NSDictionary class]]) return;
+    pid_t pid = (pid_t)[info[@"pid"] intValue];
+    CGWindowID wid = (CGWindowID)[info[@"wid"] unsignedIntValue];
+    NSString *title = [info[@"title"] isKindOfClass:[NSString class]] ? info[@"title"] : nil;
+    if (pid <= 0) return;
+
+    if (wid != kCGNullWindowID &&
+        [self.delegate respondsToSelector:@selector(actions:didRequestRestoreWindowID:forPID:)] &&
+        [self.delegate actions:self didRequestRestoreWindowID:wid forPID:pid]) {
+        return;
+    }
+
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (app && !app.isTerminated) {
+        [app unhide];
+        [app activateWithOptions:0];
+    }
+    if (!AXIsProcessTrusted()) return;
+    AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(appEl, 0.12f);
+    CFTypeRef winsVal = NULL;
+    DKActionAXGetWindowFn getWID = (DKActionAXGetWindowFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+    if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
+        if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)winsVal;
+            for (CFIndex i = 0; i < CFArrayGetCount(arr); ++i) {
+                AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                BOOL match = NO;
+                if (wid != kCGNullWindowID && getWID) {
+                    CGWindowID cand = kCGNullWindowID;
+                    if (getWID(w, &cand) == kAXErrorSuccess && cand == wid) match = YES;
+                }
+                if (!match && title.length > 0) {
+                    CFTypeRef tv = NULL;
+                    if (AXUIElementCopyAttributeValue(w, kAXTitleAttribute, &tv) == kAXErrorSuccess && tv) {
+                        if (CFGetTypeID(tv) == CFStringGetTypeID()) {
+                            match = [(__bridge NSString *)tv isEqualToString:title];
+                        }
+                        CFRelease(tv);
+                    }
+                }
+                if (match) {
+                    AXUIElementSetAttributeValue(w, kAXMinimizedAttribute, kCFBooleanFalse);
+                    AXUIElementSetAttributeValue(w, kAXMainAttribute, kCFBooleanTrue);
+                    AXUIElementPerformAction(w, kAXRaiseAction);
+                    break;
+                }
+            }
+        }
+        CFRelease(winsVal);
+    }
+    CFRelease(appEl);
+}
+
+- (void)menuOpenRecentDocument:(NSMenuItem *)sender {
+    NSDictionary *info = sender.representedObject;
+    if (![info isKindOfClass:[NSDictionary class]]) return;
+    NSURL *docURL = info[@"url"];
+    DKTile *tile = info[@"tile"];
+    if (![docURL isKindOfClass:[NSURL class]] || !tile) return;
+    NSURL *appURL = DKResolveURLForTile(tile);
+    if (appURL) {
+        NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+        cfg.activates = YES;
+        [NSWorkspace.sharedWorkspace openURLs:@[docURL] withApplicationAtURL:appURL configuration:cfg completionHandler:nil];
+    } else {
+        [NSWorkspace.sharedWorkspace openURL:docURL];
+    }
 }
 
 #pragma mark - Primary Click & File Drops
@@ -694,6 +1239,20 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
     if (fileURLs.count == 0 || !tile) return NO;
 
     if (tile.kind == DKTileKindTrash) {
+        // Exact macOS Dock behavior: dropping removable volumes/DMGs onto Trash ejects them!
+        BOOL allVolumes = YES;
+        for (NSURL *u in fileURLs) {
+            if (![DKActions isRemovableVolumeURL:u]) {
+                allVolumes = NO;
+                break;
+            }
+        }
+        if (allVolumes) {
+            for (NSURL *volURL in fileURLs) {
+                [DKActions ejectVolumeAtURL:volURL completion:nil];
+            }
+            return YES;
+        }
         if (confirmTrash) {
             NSAlert *alert = [[NSAlert alloc] init];
             alert.alertStyle = NSAlertStyleWarning;
@@ -860,10 +1419,21 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
             return YES;
         }
 
+        case DKMenuCommandOpenAtLogin: {
+            NSURL *appURL = tile ? DKResolveURLForTile(tile) : nil;
+            if (!appURL) return NO;
+            BOOL cur = DKIsAppURLInLoginItems(appURL);
+            return DKSetAppURLInLoginItems(appURL, !cur);
+        }
+
         case DKMenuCommandShowAllWindows: {
             NSRunningApplication *app = tile ? [self runningAppForTile:tile] : nil;
             if (!app) return NO;
             [app unhide];
+            // Exact Dock.app action: AXExposeShowAllWindows on com.apple.dock AXApplicationDockItem
+            if (DKPerformNativeAppExposeForBundleID(tile.bundleIdentifier ?: app.bundleIdentifier, app.processIdentifier)) {
+                return YES;
+            }
             [app activateWithOptions:NSApplicationActivateAllWindows];
             return YES;
         }
@@ -1168,9 +1738,209 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
             }
             return YES;
 
+        case DKMenuCommandEject: {
+            if (!tile || tile.path.length == 0) return NO;
+            NSURL *volURL = [NSURL fileURLWithPath:tile.path];
+            if (![DKActions isRemovableVolumeURL:volURL]) return NO;
+            __weak typeof(self) weakSelf = self;
+            [DKActions ejectVolumeAtURL:volURL completion:^(BOOL success, NSString * _Nullable errorMessage) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (success && s) {
+                    [s.model removeTile:tile];
+                } else if (!success && errorMessage.length > 0) {
+                    NSAlert *alert = [[NSAlert alloc] init];
+                    alert.alertStyle = NSAlertStyleWarning;
+                    alert.messageText = [NSString stringWithFormat:NSLocalizedString(@"The disk “%@” wasn’t ejected because one or more programs may be using it.", nil), tile.label ?: volURL.lastPathComponent];
+                    alert.informativeText = errorMessage;
+                    [alert addButtonWithTitle:NSLocalizedString(@"OK", nil)];
+                    [alert runModal];
+                }
+            }];
+            return YES;
+        }
+
         default:
             return NO;
     }
+}
+
+#pragma mark - Removable Volumes & Exact Dock.app DiskArbitration Eject (0x100051980)
+
+typedef CFTypeRef DKDASessionRef;
+typedef CFTypeRef DKDADiskRef;
+typedef CFTypeRef DKDADissenterRef;
+typedef void (*DKDADiskCB)(DKDADiskRef disk, DKDADissenterRef dissenter, void *context);
+typedef DKDASessionRef (*DKDASessionCreateFn)(CFAllocatorRef allocator);
+typedef void (*DKDASessionSetDispatchQueueFn)(DKDASessionRef session, dispatch_queue_t queue);
+typedef DKDADiskRef (*DKDADiskCreateFromVolumePathFn)(CFAllocatorRef allocator, DKDASessionRef session, CFURLRef path);
+typedef DKDADiskRef (*DKDADiskCopyWholeDiskFn)(DKDADiskRef disk);
+typedef void (*DKDADiskUnmountFn)(DKDADiskRef disk, uint32_t options, DKDADiskCB callback, void *context);
+typedef void (*DKDADiskEjectFn)(DKDADiskRef disk, uint32_t options, DKDADiskCB callback, void *context);
+typedef CFStringRef (*DKDADissenterGetStatusStringFn)(DKDADissenterRef dissenter);
+
+typedef struct {
+    DKDASessionRef session;
+    DKDADiskRef targetDisk;
+    DKDADiskEjectFn ejectFn;
+    DKDASessionSetDispatchQueueFn setQueueFn;
+    DKDADissenterGetStatusStringFn statusStringFn;
+    CFTypeRef completionBlock;
+} DKEjectContext;
+
+static void DKEjectFinishContext(DKEjectContext *ctx, BOOL ok, NSString * _Nullable msg) {
+    if (!ctx) return;
+    if (ctx->setQueueFn && ctx->session) {
+        ctx->setQueueFn(ctx->session, NULL);
+    }
+    void (^cb)(BOOL, NSString * _Nullable) = ctx->completionBlock
+        ? (__bridge_transfer void (^)(BOOL, NSString * _Nullable))ctx->completionBlock
+        : nil;
+    ctx->completionBlock = NULL;
+    if (ctx->targetDisk) CFRelease(ctx->targetDisk);
+    if (ctx->session) CFRelease(ctx->session);
+    free(ctx);
+    if (cb) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cb(ok, msg);
+        });
+    }
+}
+
+static void DKEjectDoneCallback(DKDADiskRef disk, DKDADissenterRef dissenter, void *context) {
+    (void)disk;
+    DKEjectContext *ctx = (DKEjectContext *)context;
+    if (!ctx) return;
+    NSString *errStr = nil;
+    if (dissenter && ctx->statusStringFn) {
+        CFStringRef s = ctx->statusStringFn(dissenter);
+        if (s) errStr = [(__bridge NSString *)s copy];
+    }
+    DKEjectFinishContext(ctx, (dissenter == NULL), errStr);
+}
+
+static void DKUnmountDoneCallback(DKDADiskRef disk, DKDADissenterRef dissenter, void *context) {
+    DKEjectContext *ctx = (DKEjectContext *)context;
+    if (!ctx) return;
+    if (dissenter != NULL) {
+        NSString *errStr = nil;
+        if (ctx->statusStringFn) {
+            CFStringRef s = ctx->statusStringFn(dissenter);
+            if (s) errStr = [(__bridge NSString *)s copy];
+        }
+        DKEjectFinishContext(ctx, NO, errStr);
+        return;
+    }
+    // Mirror Dock.app 0x100051ac8: unmount succeeded -> DADiskEject(wholeDisk, 0, cb, ctx)
+    if (ctx->ejectFn && disk) {
+        ctx->ejectFn(disk, 0u, DKEjectDoneCallback, ctx);
+    } else {
+        DKEjectFinishContext(ctx, YES, nil);
+    }
+}
+
++ (BOOL)isRemovableVolumeURL:(NSURL *)url {
+    if (!url || !url.isFileURL) return NO;
+    NSString *stdPath = [url.URLByStandardizingPath path];
+    if (stdPath.length == 0 || [stdPath isEqualToString:@"/"]) return NO;
+    if ([stdPath hasPrefix:@"/System/Volumes/"]) return NO;
+
+    NSNumber *isVolume = nil;
+    [url getResourceValue:&isVolume forKey:NSURLIsVolumeKey error:nil];
+    if (!isVolume.boolValue) return NO;
+
+    NSNumber *isEjectable = nil;
+    NSNumber *isRemovable = nil;
+    NSNumber *isInternal = nil;
+    [url getResourceValue:&isEjectable forKey:NSURLVolumeIsEjectableKey error:nil];
+    [url getResourceValue:&isRemovable forKey:NSURLVolumeIsRemovableKey error:nil];
+    [url getResourceValue:&isInternal forKey:NSURLVolumeIsInternalKey error:nil];
+
+    if (isEjectable.boolValue || isRemovable.boolValue) return YES;
+    if (isInternal != nil && !isInternal.boolValue) return YES;
+    // Disk images mounted under /Volumes that aren't marked internal
+    if ([stdPath hasPrefix:@"/Volumes/"] && isInternal == nil) return YES;
+    return NO;
+}
+
++ (void)ejectVolumeAtURL:(NSURL *)volumeURL
+              completion:(void (^ _Nullable)(BOOL success, NSString * _Nullable errorMessage))completion {
+    if (!volumeURL || !volumeURL.isFileURL) {
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(NO, @"Invalid volume URL");
+            });
+        }
+        return;
+    }
+
+    static void *sDA = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sDA = dlopen("/System/Library/Frameworks/DiskArbitration.framework/DiskArbitration", RTLD_LAZY);
+    });
+
+    DKDASessionCreateFn createSession = sDA ? (DKDASessionCreateFn)dlsym(sDA, "DASessionCreate") : NULL;
+    DKDASessionSetDispatchQueueFn setQueue = sDA ? (DKDASessionSetDispatchQueueFn)dlsym(sDA, "DASessionSetDispatchQueue") : NULL;
+    DKDADiskCreateFromVolumePathFn createDisk = sDA ? (DKDADiskCreateFromVolumePathFn)dlsym(sDA, "DADiskCreateFromVolumePath") : NULL;
+    DKDADiskCopyWholeDiskFn copyWhole = sDA ? (DKDADiskCopyWholeDiskFn)dlsym(sDA, "DADiskCopyWholeDisk") : NULL;
+    DKDADiskUnmountFn unmountFn = sDA ? (DKDADiskUnmountFn)dlsym(sDA, "DADiskUnmount") : NULL;
+    DKDADiskEjectFn ejectFn = sDA ? (DKDADiskEjectFn)dlsym(sDA, "DADiskEject") : NULL;
+    DKDADissenterGetStatusStringFn statusStrFn = sDA ? (DKDADissenterGetStatusStringFn)dlsym(sDA, "DADissenterGetStatusString") : NULL;
+
+    if (!createSession || !setQueue || !createDisk || !unmountFn) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSError *err = nil;
+            BOOL ok = [NSWorkspace.sharedWorkspace unmountAndEjectDeviceAtURL:volumeURL error:&err];
+            if (completion) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(ok, err.localizedDescription);
+                });
+            }
+        });
+        return;
+    }
+
+    // Exact Dock.app 0x1000519a0: dedicated "eject-queue" serial queue
+    static dispatch_queue_t sEjectQueue = nil;
+    static dispatch_once_t qOnce;
+    dispatch_once(&qOnce, ^{
+        sEjectQueue = dispatch_queue_create("eject-queue", DISPATCH_QUEUE_SERIAL);
+    });
+
+    dispatch_async(sEjectQueue, ^{
+        DKDASessionRef session = createSession(kCFAllocatorDefault);
+        if (!session) {
+            if (completion) {
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, @"Unable to create DiskArbitration session"); });
+            }
+            return;
+        }
+        DKDADiskRef disk = createDisk(kCFAllocatorDefault, session, (__bridge CFURLRef)volumeURL);
+        if (!disk) {
+            CFRelease(session);
+            NSError *err = nil;
+            BOOL ok = [NSWorkspace.sharedWorkspace unmountAndEjectDeviceAtURL:volumeURL error:&err];
+            if (completion) {
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(ok, err.localizedDescription); });
+            }
+            return;
+        }
+        DKDADiskRef whole = copyWhole ? copyWhole(disk) : NULL;
+        DKDADiskRef target = whole ? whole : (DKDADiskRef)CFRetain(disk);
+        CFRelease(disk);
+
+        DKEjectContext *ctx = (DKEjectContext *)calloc(1, sizeof(DKEjectContext));
+        ctx->session = session;
+        ctx->targetDisk = target;
+        ctx->ejectFn = ejectFn;
+        ctx->setQueueFn = setQueue;
+        ctx->statusStringFn = statusStrFn;
+        ctx->completionBlock = completion ? CFBridgingRetain([completion copy]) : NULL;
+
+        setQueue(session, sEjectQueue);
+        // Exact Dock.app 0x100051a6c: kDADiskUnmountOptionWhole (0x1)
+        unmountFn(target, 0x1u, DKUnmountDoneCallback, ctx);
+    });
 }
 
 #pragma mark - Folder Sorting

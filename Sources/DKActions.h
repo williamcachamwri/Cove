@@ -16,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)actions:(DKActions *)actions didRequestMinimizeWindowForTile:(DKTile *)tile;
 - (BOOL)actions:(DKActions *)actions didRequestRestoreMinimizedWindowForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
 - (BOOL)actions:(DKActions *)actions didRequestRestoreHiddenAppForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
+- (BOOL)actions:(DKActions *)actions didRequestRestoreWindowID:(CGWindowID)windowID forPID:(pid_t)pid;
+- (NSArray<NSDictionary *> *)actions:(DKActions *)actions minimizedWindowSummariesForPID:(pid_t)pid;
 - (void)actionsDidChangeDockPreferences:(DKActions *)actions;
 - (void)actionsDidRequestOpenSettings:(DKActions *)actions;
 - (void)actionsDidRequestOpenAppGroupsSettings:(DKActions *)actions;
@@ -50,6 +52,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Folder enumeration sorted by DKStackSortBy (shared by Stack Fan/Grid/List & tests)
 + (NSArray<NSURL *> *)sortedContentsOfFolderAtPath:(NSString *)path sortBy:(DKStackSortBy)sortBy;
+
+// Removable volume detection & exact Dock.app DiskArbitration unmount+eject pipeline
++ (BOOL)isRemovableVolumeURL:(NSURL *)url;
++ (void)ejectVolumeAtURL:(NSURL *)volumeURL
+              completion:(void (^ _Nullable)(BOOL success, NSString * _Nullable errorMessage))completion;
 
 @end
 

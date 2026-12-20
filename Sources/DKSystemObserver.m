@@ -3,6 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <dlfcn.h>
 #import <math.h>
+#import <math.h>
 
 typedef int32_t (*DKCGSDefaultConnFn)(void);
 typedef Boolean (*DKCGSEventIsAppUnresponsiveFn)(int32_t cid, const ProcessSerialNumber *psn);
@@ -28,6 +29,22 @@ static BOOL DKCheckProcessUnresponsiveCGS(pid_t pid) {
     int32_t cid = sConnFn();
     if (cid == 0) return NO;
     return sUnrespFn(cid, &psn) ? YES : NO;
+}
+
+static float DKCopyAXFloatAttribute(AXUIElementRef element, CFStringRef attr, BOOL *outFound) {
+    if (outFound) *outFound = NO;
+    CFTypeRef val = NULL;
+    if (AXUIElementCopyAttributeValue(element, attr, &val) != kAXErrorSuccess || !val) {
+        return -1.0f;
+    }
+    float out = -1.0f;
+    if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+        if (CFNumberGetValue((CFNumberRef)val, kCFNumberFloatType, &out) && isfinite(out)) {
+            if (outFound) *outFound = YES;
+        }
+    }
+    CFRelease(val);
+    return out;
 }
 
 static NSString * _Nullable DKCopyAXStringAttribute(AXUIElementRef element, CFStringRef attr) {
@@ -111,6 +128,8 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
 // Guarded by pollQueue
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *lastBadgesByBundleID;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *lastBadgesByTitle;
+@property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *lastProgressByBundleID;
+@property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *lastProgressByTitle;
 @property (nonatomic, copy) NSSet<NSString *> *lastAttentionBundleIDs;
 @property (nonatomic, copy) NSSet<NSNumber *> *lastAttentionPIDs;
 @property (nonatomic, copy) NSSet<NSNumber *> *lastUnresponsivePIDs;
@@ -129,6 +148,8 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
         _pollQueue = dispatch_queue_create("com.dockclone.system-observer", DISPATCH_QUEUE_SERIAL);
         _lastBadgesByBundleID = @{};
         _lastBadgesByTitle = @{};
+        _lastProgressByBundleID = @{};
+        _lastProgressByTitle = @{};
         _lastAttentionBundleIDs = [NSSet set];
         _lastAttentionPIDs = [NSSet set];
         _lastUnresponsivePIDs = [NSSet set];
@@ -318,6 +339,8 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
 
     NSMutableDictionary<NSString *, NSString *> *badgesByBID = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, NSString *> *badgesByTitle = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSNumber *> *progressByBID = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSNumber *> *progressByTitle = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSNumber *> *modalCountByPID = [NSMutableDictionary dictionary];
     NSMutableSet<NSString *> *dockBouncingBIDs = [NSMutableSet set];
     NSMutableSet<NSNumber *> *unrespPIDs = [NSMutableSet set];
@@ -369,11 +392,26 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
                             for (CFIndex j = 0; j < itemCount; ++j) {
                                 AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(items, j);
                                 NSString *subrole = DKCopyAXStringAttribute(item, kAXSubroleAttribute);
-                                if (![subrole isEqualToString:@"AXApplicationDockItem"]) continue;
+                                BOOL isAppDockItem = [subrole isEqualToString:@"AXApplicationDockItem"];
+                                BOOL isFolderDockItem = [subrole isEqualToString:@"AXFolderDockItem"] ||
+                                                        [subrole isEqualToString:@"AXDirectoryDockItem"];
+                                if (!isAppDockItem && !isFolderDockItem) continue;
 
                                 NSString *title = DKCopyAXStringAttribute(item, kAXTitleAttribute);
                                 NSURL *url = DKCopyAXURLAttribute(item, kAXURLAttribute);
-                                NSString *bid = DKBundleIDFromURL(url);
+                                NSString *bid = isAppDockItem ? DKBundleIDFromURL(url) : nil;
+
+                                // Read Dock.app's exact AXProgressValue float (0.0..1.0) on both app & folder tiles
+                                BOOL hasProg = NO;
+                                float prog = DKCopyAXFloatAttribute(item, CFSTR("AXProgressValue"), &hasProg);
+                                if (hasProg && prog >= 0.0f && prog < 1.0f) {
+                                    NSNumber *pVal = @(fminf(1.0f, fmaxf(0.0f, prog)));
+                                    if (bid.length > 0) progressByBID[bid] = pVal;
+                                    if (title.length > 0) progressByTitle[title] = pVal;
+                                }
+
+                                if (!isAppDockItem) continue;
+
                                 NSString *status = DKCopyAXStringAttribute(item, CFSTR("AXStatusLabel"));
                                 if (status.length > 0) {
                                     if (bid.length > 0) badgesByBID[bid] = status;
@@ -563,6 +601,20 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
         }
         [nextAttnBIDs addObject:bid];
         [nextAttnPIDs addObject:@(app.processIdentifier)];
+    }
+
+    // Dispatch progress updates only on diff (Dock.app AXProgressValue)
+    if (![progressByBID isEqualToDictionary:self.lastProgressByBundleID] ||
+        ![progressByTitle isEqualToDictionary:self.lastProgressByTitle]) {
+        self.lastProgressByBundleID = [progressByBID copy];
+        self.lastProgressByTitle = [progressByTitle copy];
+        NSDictionary<NSString *, NSNumber *> *pBidCopy = self.lastProgressByBundleID;
+        NSDictionary<NSString *, NSNumber *> *pTitleCopy = self.lastProgressByTitle;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(systemObserver:didUpdateProgressByBundleID:byTitle:)]) {
+                [self.delegate systemObserver:self didUpdateProgressByBundleID:pBidCopy byTitle:pTitleCopy];
+            }
+        });
     }
 
     // Dispatch badge updates only on diff

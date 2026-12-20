@@ -23,6 +23,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onDismiss)(void);
 @property (nonatomic, copy, nullable) void (^onLaunchAppRecord)(DKTileRecord *record);
 @property (nonatomic, copy, nullable) void (^onRemoveAppAtIndex)(DKTile *groupTile, NSUInteger index, BOOL pinBackToDock);
+@property (nonatomic, copy, nullable) void (^onMoveAppInGroup)(DKTile *groupTile, NSUInteger fromIndex, NSUInteger toIndex);
+@property (nonatomic, copy, nullable) void (^onDropFilesOntoApp)(DKTileRecord *record, NSArray<NSURL *> *fileURLs);
 @property (nonatomic, copy, nullable) void (^onRequestEditGroup)(DKTile *groupTile);
 @property (nonatomic, copy, nullable) void (^onHoverTooltip)(NSString * _Nullable title, NSRect itemScreenRect, NSScreen * _Nullable screen);
 
