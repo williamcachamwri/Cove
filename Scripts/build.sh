@@ -88,13 +88,22 @@ exe="$app/Contents/MacOS/Cove"
 xcrun clang "${objc_flags[@]}" "${objects[@]}" "${link_flags[@]}" -o "$exe"
 xcrun dsymutil "$exe" -o "$out/Cove.dSYM"
 
-# Sign with stable Apple Development or Developer ID identity if available
+# Sign with a stable Developer ID or Apple Development identity so macOS TCC
+# permissions (Accessibility, Screen Recording, Full Disk Access, Contacts)
+# persist across rebuilds and updates instead of resetting on ad-hoc CDHash changes.
 sign_id="${CODESIGN_IDENTITY:-}"
+if [[ -z "$sign_id" && -f ".codesign-identity" ]]; then
+  sign_id=$(head -n 1 .codesign-identity | tr -d '\r\n')
+fi
 if [[ -z "$sign_id" ]]; then
-  sign_id=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2; exit}' || true)
+  sign_id=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/{print $2}' | LC_ALL=C sort | head -n 1 || true)
+fi
+if [[ -z "$sign_id" ]]; then
+  sign_id=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2}' | LC_ALL=C sort | head -n 1 || true)
 fi
 if [[ -z "$sign_id" ]]; then
   sign_id="-"
+  echo "warning: no codesigning identity found; falling back to ad-hoc signing (macOS TCC permissions will reset on every rebuild)." >&2
 fi
 
 sign_opts=(--force --sign "$sign_id")
@@ -103,20 +112,21 @@ if [[ "$sign_id" == "Developer ID Application:"* ]]; then
 fi
 
 if [[ -d "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" ]]; then
-  codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" >/dev/null 2>&1
-  codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapterTestClient" >/dev/null 2>&1
+  codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" >/dev/null
+  codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapterTestClient" >/dev/null
 fi
 if [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]]; then
   sp_ver="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
-  codesign "${sign_opts[@]}" "$sp_ver/XPCServices/Downloader.xpc" >/dev/null 2>&1
-  codesign "${sign_opts[@]}" "$sp_ver/XPCServices/Installer.xpc" >/dev/null 2>&1
-  codesign "${sign_opts[@]}" "$sp_ver/Autoupdate" >/dev/null 2>&1
-  codesign "${sign_opts[@]}" "$sp_ver/Updater.app" >/dev/null 2>&1
-  codesign "${sign_opts[@]}" "$app/Contents/Frameworks/Sparkle.framework" >/dev/null 2>&1
+  codesign "${sign_opts[@]}" "$sp_ver/XPCServices/Downloader.xpc" >/dev/null
+  codesign "${sign_opts[@]}" "$sp_ver/XPCServices/Installer.xpc" >/dev/null
+  codesign "${sign_opts[@]}" "$sp_ver/Autoupdate" >/dev/null
+  codesign "${sign_opts[@]}" "$sp_ver/Updater.app" >/dev/null
+  codesign "${sign_opts[@]}" "$app/Contents/Frameworks/Sparkle.framework" >/dev/null
 fi
-codesign "${sign_opts[@]}" "$app" >/dev/null 2>&1
+codesign "${sign_opts[@]}" "$app" >/dev/null
 codesign --verify --deep --strict "$app"
-echo "[$mode] Built and verified: $app ($(file -b "$exe"), signed: $sign_id)"
+team_id=$(codesign -dv "$app" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2; exit}')
+echo "[$mode] Built and verified: $app ($(file -b "$exe"), signed: $sign_id, team: ${team_id:-none})"
 
 if [[ ${2:-} == test ]]; then
   test_rpath="-Wl,-rpath,$PWD/build/Sparkle"

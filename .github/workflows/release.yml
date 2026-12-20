@@ -107,7 +107,7 @@ jobs:
       - name: Fetch Sparkle 2 framework & signing tools
         run: ./Scripts/fetch_sparkle.sh
 
-      - name: Import Developer ID signing certificate (optional)
+      - name: Import code signing certificate (Developer ID or Apple Development)
         id: sign_setup
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${MACOS_CERT_P12}" || -z "${MACOS_CERT_PASSWORD}" ]]; then
-            echo "No Developer ID certificate secret configured; falling back to ad-hoc signing."
+            echo "::warning::MACOS_CERT_P12 / MACOS_CERT_PASSWORD secrets are not configured; falling back to ad-hoc signing. Ad-hoc builds change CDHash every release and reset macOS TCC permissions on update."
             echo "identity=-" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -131,15 +131,19 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN"
           security list-keychain -d user -s "$KEYCHAIN"
           rm -f "$CERT_FILE"
-          IDENT=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -F'"' '/Developer ID Application:/{print $2; exit}')
+          IDENT=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -F'"' '/Developer ID Application:/{print $2}' | LC_ALL=C sort | head -n 1 || true)
           if [[ -z "$IDENT" ]]; then
-            echo "::error::Developer ID Application identity not found in MACOS_CERT_P12"
+            IDENT=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -F'"' '/Apple Development:/{print $2}' | LC_ALL=C sort | head -n 1 || true)
+          fi
+          if [[ -z "$IDENT" ]]; then
+            echo "::error::No Developer ID Application or Apple Development identity found in MACOS_CERT_P12"
             exit 1
           fi
           if [[ "$IDENT" == *$'\n'* || "$IDENT" == *$'\r'* ]]; then
             echo "::error::Unexpected multiline signing identity"
             exit 1
           fi
+          echo "Using stable signing identity: ${IDENT}"
           echo "identity=${IDENT}" >> "$GITHUB_OUTPUT"
 
       - name: Build & test Release Cove.app
@@ -166,8 +170,8 @@ jobs:
           DMG_NAME: ${{ steps.meta.outputs.dmg_name }}
         run: |
           set -euo pipefail
-          if [[ -z "${APPLE_ID}" || -z "${APPLE_APP_PASSWORD}" || -z "${APPLE_TEAM_ID}" || "${CODESIGN_IDENTITY}" == "-" ]]; then
-            echo "Notarization secrets not configured; skipping notarytool."
+          if [[ -z "${APPLE_ID}" || -z "${APPLE_APP_PASSWORD}" || -z "${APPLE_TEAM_ID}" || "${CODESIGN_IDENTITY}" != "Developer ID Application:"* ]]; then
+            echo "Notarization requires Developer ID Application signing + Apple credentials; skipping notarytool."
             exit 0
           fi
           DMG="build/${DMG_NAME}"
