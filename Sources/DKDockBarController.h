@@ -1,0 +1,44 @@
+#import <AppKit/AppKit.h>
+#import "DKTypes.h"
+#import "DKDockModel.h"
+#import "DKActions.h"
+#import "DKGlassFloorView.h"
+#import "DKStackController.h"
+#import "DKSystemObserver.h"
+#import "DKNowPlayingMonitor.h"
+#import "DKMiniPlayerLayer.h"
+#import "DKWindowMinimizeManager.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+// Mirrors DockBar + DockAnimationThread + DockVisibility + DragController + TileDragWindow.
+@interface DKDockBarController : NSObject <DKDockModelDelegate, DKActionsDelegate, DKSystemObserverDelegate, DKNowPlayingMonitorDelegate, DKWindowMinimizeManagerDelegate, NSMenuDelegate>
+
+@property (nonatomic, strong, readonly) DKDockModel *model;
+@property (nonatomic, strong, readonly) DKActions *actions;
+@property (nonatomic, strong, readonly) DKStackController *stackController;
+@property (nonatomic, strong, readonly) DKSystemObserver *systemObserver;
+@property (nonatomic, strong, readonly) DKNowPlayingMonitor *nowPlayingMonitor;
+@property (nonatomic, strong, readonly) DKMiniPlayerLayer *miniPlayerLayer;
+@property (nonatomic, strong, readonly) DKWindowMinimizeManager *windowMinimizeManager;
+@property (nonatomic, strong, readonly) NSPanel *dockWindow;
+@property (nonatomic, strong, readonly) DKGlassFloorView *floorView;
+@property (nonatomic, readonly, getter=isMagnificationFrozen) BOOL magnificationFrozen;
+@property (nonatomic, readonly) float currentFishStrength;
+@property (nonatomic, readonly) float currentFishCenter;
+@property (nonatomic, readonly) CGFloat miniPlayerRevealProgress;
+@property (nonatomic, readonly) CGRect miniPlayerCurrentFrame;
+
+- (instancetype)initWithModel:(DKDockModel *)model;
+- (void)start;
+- (void)stop;
+- (void)relayoutImmediate;
+
+// Explicit freeze lifecycle (matches DockBar.menuTile @ 0x10002fd2c & touch magnification freeze)
+- (void)beginContextMenuFreezeForTile:(nullable DKTile *)tile atScreenPoint:(NSPoint)screenPt;
+- (void)endContextMenuFreeze;
+- (void)reconcilePointerAtScreenPoint:(NSPoint)screenPt;
+
+@end
+
+NS_ASSUME_NONNULL_END
