@@ -1319,5 +1319,86 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+- (void)dockViewMouseUp:(NSEvent *)event {
+    NSPoint localPt = event.locationInWindow;
+    NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
+
+    if (self.miniPlayerPressedRegion != DKMiniPlayerHitNone) {
+        DKMiniPlayerHitRegion pressedReg = self.miniPlayerPressedRegion;
+        self.miniPlayerPressedRegion = DKMiniPlayerHitNone;
+        self.miniPlayerLayer.pressedRegion = DKMiniPlayerHitNone;
+
+        if (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, NSInsetRect(self.miniPlayerCurrentFrame, -6.0, -6.0))) {
+            CGPoint mpLocal = CGPointMake(localPt.x - self.miniPlayerCurrentFrame.origin.x,
+                                          localPt.y - self.miniPlayerCurrentFrame.origin.y);
+            if (pressedReg == DKMiniPlayerHitProgressBar) {
+                DKNowPlayingSnapshot *snap = self.nowPlayingMonitor.currentSnapshot;
+                if (snap && snap.duration > 0.5) {
+                    double frac = [self.miniPlayerLayer progressFractionAtLocalPoint:mpLocal];
+                    [self.nowPlayingMonitor seekToSeconds:frac * snap.duration];
+                }
+                return;
+            }
+            DKMiniPlayerHitRegion upReg = [self.miniPlayerLayer hitRegionAtLocalPoint:mpLocal];
+            if (upReg == pressedReg) {
+                if (pressedReg == DKMiniPlayerHitPrevious) {
+                    [self.nowPlayingMonitor sendCommand:DKMediaCommandPreviousTrack];
+                } else if (pressedReg == DKMiniPlayerHitPlayPause) {
+                    [self.nowPlayingMonitor sendCommand:DKMediaCommandTogglePlayPause];
+                } else if (pressedReg == DKMiniPlayerHitNext) {
+                    [self.nowPlayingMonitor sendCommand:DKMediaCommandNextTrack];
+                } else if (pressedReg == DKMiniPlayerHitLike) {
+                    [self.nowPlayingMonitor toggleFavorite];
+                } else if (pressedReg == DKMiniPlayerHitArtwork) {
+                    [self.nowPlayingMonitor activateSourceApplication];
+                }
+            }
+        }
+        return;
+    }
+
+    if (self.draggingSeparatorResize) {
+        self.draggingSeparatorResize = NO;
+        [self.model.preferences save];
+        [NSCursor.arrowCursor set];
+        return;
+    }
+
+    DKTile *pressed = self.pressedTile;
+    self.pressedTile = nil;
+
+    if (pressed) {
+        [pressed.layer setPressedDimmed:NO animated:YES];
+        if (self.model.preferences.enablePressScale) {
+            [pressed endPressScaleAtMs:CACurrentMediaTime() * 1000.0];
+            [self wakeupAnimationLoop];
+        }
+    }
+
+    if (self.draggedTile) {
+        DKTile *dragged = self.draggedTile;
+        self.draggedTile = nil;
+        [self.tileDragWindow orderOut:nil];
+        self.tileDragWindow = nil;
+
+        // If dragged far enough from the Dock floor, remove with Poof!
+        DKFloatRect ff = self.lastLayout.floorFrame;
+        NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
+        NSRect keepZone = NSInsetRect(floorRect, -110.0, -110.0);
+        if (!NSPointInRect(screenPt, keepZone) && dragged.isRemovable) {
+            if ([self.model removeTile:dragged]) {
+                DKShowPoofAtScreenPoint(screenPt);
+            }
+        }
+        [self relayoutImmediate];
+        return;
+    }
+
+    // Normal click on the same tile
+    if (pressed && NSPointInRect(localPt, NSInsetRect(pressed.currentFrame, -6.0, -6.0))) {
+        [self.actions performPrimaryActionForTile:pressed modifierFlags:event.modifierFlags];
+    }
+}
+
 
 @end
