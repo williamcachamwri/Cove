@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a new Dock capability, animation refinement, or customization
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or Dock interaction would this improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how it should look and behave on macOS.
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: Visual references (optional)
+      description: Links or screenshots illustrating the native macOS interaction or design.

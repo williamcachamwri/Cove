@@ -1678,6 +1678,9 @@ private struct CoveFocusEffectDisabledModifier: ViewModifier {
 private struct CoveAboutSettingsView: View {
     @ObservedObject var store: CoveSettingsStore
 
+    @State private var autoCheckUpdates: Bool = DKSparkleUpdater.shared().automaticallyChecksForUpdates
+    @State private var autoDownloadUpdates: Bool = DKSparkleUpdater.shared().automaticallyDownloadsUpdates
+
     private var appVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
@@ -1689,6 +1692,7 @@ private struct CoveAboutSettingsView: View {
             ScrollView {
                 VStack(spacing: 20) {
                     heroSection
+                    updatesCard
                     attributionCard
                     actionsAndLinksCard
                     Spacer(minLength: 24)
@@ -1699,6 +1703,71 @@ private struct CoveAboutSettingsView: View {
                 .padding(.bottom, 28)
             }
         }
+        .onAppear {
+            autoCheckUpdates = DKSparkleUpdater.shared().automaticallyChecksForUpdates
+            autoDownloadUpdates = DKSparkleUpdater.shared().automaticallyDownloadsUpdates
+        }
+    }
+
+    private var updatesCard: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Software Updates")
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(Color.primary)
+                    Text("Signed with Sparkle 2 EdDSA")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.secondary)
+                }
+                Spacer()
+                Button("Check for Updates…") {
+                    DKSparkleUpdater.shared().checkForUpdates()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+            }
+            .id("Software Updates")
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            cardDivider
+
+            HStack(alignment: .center) {
+                Text("Automatically Check for Updates")
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(Color.primary)
+                Spacer()
+                Toggle("", isOn: $autoCheckUpdates)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .onChange(of: autoCheckUpdates) { _, newValue in
+                        DKSparkleUpdater.shared().automaticallyChecksForUpdates = newValue
+                    }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+
+            cardDivider
+
+            HStack(alignment: .center) {
+                Text("Automatically Download Updates")
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(Color.primary)
+                Spacer()
+                Toggle("", isOn: $autoDownloadUpdates)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .onChange(of: autoDownloadUpdates) { _, newValue in
+                        DKSparkleUpdater.shared().automaticallyDownloadsUpdates = newValue
+                    }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+        }
+        .coveCardContainer(maxWidth: 480)
     }
 
     private var heroSection: some View {

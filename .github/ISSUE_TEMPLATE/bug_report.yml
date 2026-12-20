@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a visual glitch, animation issue, crash, or behavioral difference from macOS Dock.app
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Cove
+        2. Hover or click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Cove version
+      placeholder: "e.g. 1.0.0 (build 42)"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version & hardware
+      placeholder: "e.g. macOS 26.2 on MacBook Pro M3 Pro"
+    validations:
+      required: true
+  - type: checkboxes
+    id: permissions
+    attributes:
+      label: Permissions granted
+      options:
+        - label: Accessibility
+        - label: Screen Recording
+        - label: Full Disk Access
+        - label: Contacts
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshots or screen recording
+      description: Drag and drop screenshots or clips here if applicable.

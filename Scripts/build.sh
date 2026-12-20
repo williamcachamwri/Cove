@@ -16,15 +16,18 @@ if [[ -d Icon/AppIcon.icon ]] && [[ ! -f Resources/Assets.car || Icon/AppIcon.ic
   ./Scripts/make_icon.sh >/dev/null
 fi
 
+# Fetch and SHA-256 verify pinned Sparkle 2 framework
+./Scripts/fetch_sparkle.sh
+
 out="build/$mode"
 app="$out/Cove.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/obj"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks" "$out/obj"
 
 sdk_path=$(xcrun --show-sdk-path)
-common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror -ISources "-I$out/obj" "${flags[@]}")
+common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror -ISources "-I$out/obj" -Fbuild/Sparkle "${flags[@]}")
 c_flags=(-std=c11 "${common_flags[@]}")
 objc_flags=(-fobjc-arc "${common_flags[@]}")
-link_flags=(-framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift)
+link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift -Wl,-rpath,@executable_path/../Frameworks)
 
 objects=()
 
@@ -35,6 +38,7 @@ xcrun swiftc -parse-as-library -whole-module-optimization \
   -sdk "$sdk_path" \
   -g "${swift_flags[@]}" \
   -ISources \
+  -F build/Sparkle \
   -import-objc-header Sources/CoveSwiftBridge.h \
   -module-name CoveSwiftUI \
   -emit-object -emit-objc-header -emit-objc-header-path "$out/obj/CoveSwiftUI-Swift.h" \
@@ -75,12 +79,16 @@ if [[ -d Resources/MediaRemoteAdapter ]]; then
   cp -R Resources/MediaRemoteAdapter "$app/Contents/Resources/MediaRemoteAdapter"
 fi
 
+# Embed Sparkle 2 framework preserving symlinks
+rm -rf "$app/Contents/Frameworks/Sparkle.framework"
+ditto build/Sparkle/Sparkle.framework "$app/Contents/Frameworks/Sparkle.framework"
+
 # Link Cove.app executable
 exe="$app/Contents/MacOS/Cove"
 xcrun clang "${objc_flags[@]}" "${objects[@]}" "${link_flags[@]}" -o "$exe"
 xcrun dsymutil "$exe" -o "$out/Cove.dSYM"
 
-# Sign with stable Apple Development identity if available so macOS TCC preserves permissions across rebuilds
+# Sign with stable Apple Development or Developer ID identity if available
 sign_id="${CODESIGN_IDENTITY:-}"
 if [[ -z "$sign_id" ]]; then
   sign_id=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2; exit}' || true)
@@ -89,15 +97,29 @@ if [[ -z "$sign_id" ]]; then
   sign_id="-"
 fi
 
-if [[ -d "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" ]]; then
-  codesign --force --sign "$sign_id" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" >/dev/null 2>&1
-  codesign --force --sign "$sign_id" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapterTestClient" >/dev/null 2>&1
+sign_opts=(--force --sign "$sign_id")
+if [[ "$sign_id" == "Developer ID Application:"* ]]; then
+  sign_opts+=(--options runtime --timestamp)
 fi
-codesign --force --sign "$sign_id" "$app" >/dev/null 2>&1
+
+if [[ -d "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" ]]; then
+  codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" >/dev/null 2>&1
+  codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapterTestClient" >/dev/null 2>&1
+fi
+if [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]]; then
+  sp_ver="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
+  codesign "${sign_opts[@]}" "$sp_ver/XPCServices/Downloader.xpc" >/dev/null 2>&1
+  codesign "${sign_opts[@]}" "$sp_ver/XPCServices/Installer.xpc" >/dev/null 2>&1
+  codesign "${sign_opts[@]}" "$sp_ver/Autoupdate" >/dev/null 2>&1
+  codesign "${sign_opts[@]}" "$sp_ver/Updater.app" >/dev/null 2>&1
+  codesign "${sign_opts[@]}" "$app/Contents/Frameworks/Sparkle.framework" >/dev/null 2>&1
+fi
+codesign "${sign_opts[@]}" "$app" >/dev/null 2>&1
 codesign --verify --deep --strict "$app"
 echo "[$mode] Built and verified: $app ($(file -b "$exe"), signed: $sign_id)"
 
 if [[ ${2:-} == test ]]; then
+  test_rpath="-Wl,-rpath,$PWD/build/Sparkle"
   # 1. Pure C Geometry, AnimatedProperty & Genie Effect Tests
   xcrun clang "${c_flags[@]}" Tests/GeometryTests.c "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" "$out/obj/DKGenieEffect.o" -framework CoreGraphics -lm -o "$out/GeometryTests"
   "$out/GeometryTests"
@@ -107,7 +129,7 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" \
     "$out/obj/DKPreferences.o" "$out/obj/DKTrashMonitor.o" \
     "$out/obj/DKTile.o" "$out/obj/DKDockModel.o" "$out/obj/DKSystemObserver.o" "$out/obj/DKActions.o" \
-    "${link_flags[@]}" -o "$out/ModelAndActionsTests"
+    "${link_flags[@]}" "$test_rpath" -o "$out/ModelAndActionsTests"
   tmpdir=$(mktemp -d)
   "$out/ModelAndActionsTests" "$tmpdir"
   rm -rf "$tmpdir"
@@ -123,7 +145,7 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKGenieOverlayController.o" "$out/obj/DKWindowMinimizeManager.o" \
     "$out/obj/DKDockModel.o" "$out/obj/DKActions.o" \
     "$out/obj/DKStackController.o" "$out/obj/DKAppGroupController.o" "$out/obj/DKWindowPreviewController.o" "$out/obj/DKDropShelfController.o" "$out/obj/DKSystemObserver.o" \
-    "$out/obj/DKDockBarController.o" \
-    "${link_flags[@]}" -o "$out/GlassAndTileTests"
+    "$out/obj/DKSparkleUpdater.o" "$out/obj/DKDockBarController.o" \
+    "${link_flags[@]}" "$test_rpath" -o "$out/GlassAndTileTests"
   "$out/GlassAndTileTests"
 fi

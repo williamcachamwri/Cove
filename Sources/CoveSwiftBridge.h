@@ -8,3 +8,4 @@
 #import "DKDropShelfController.h"
 #import "DKAppGroupController.h"
 #import "DKDockBarController.h"
+#import "DKSparkleUpdater.h"

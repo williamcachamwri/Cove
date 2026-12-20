@@ -3,6 +3,7 @@
 #import "DKPreferences.h"
 #import "DKDockModel.h"
 #import "DKDockBarController.h"
+#import "DKSparkleUpdater.h"
 #import "CoveSwiftUI-Swift.h"
 
 @interface DKAppDelegate : NSObject <NSApplicationDelegate>
@@ -41,6 +42,12 @@
                                                    keyEquivalent:@","];
     settingsItem.target = self;
     [appMenu addItem:settingsItem];
+
+    NSMenuItem *updateItem = [[NSMenuItem alloc] initWithTitle:@"Check for Updates…"
+                                                        action:@selector(checkForUpdatesMenuAction:)
+                                                 keyEquivalent:@""];
+    updateItem.target = self;
+    [appMenu addItem:updateItem];
 
     NSMenuItem *tourItem = [[NSMenuItem alloc] initWithTitle:@"Welcome Tour…"
                                                       action:@selector(openOnboardingMenuAction:)
@@ -84,6 +91,7 @@
 }
 
 - (void)openSettingsMenuAction:(id)sender   { (void)sender; [self showSettingsWindow]; }
+- (void)checkForUpdatesMenuAction:(id)sender { (void)sender; [DKSparkleUpdater.sharedUpdater checkForUpdates]; }
 - (void)openOnboardingMenuAction:(id)sender { (void)sender; [self showOnboardingWindow]; }
 - (void)toggleAutoHideMenuAction:(id)sender { (void)sender; [self.controller toggleAutoHide]; }
 
@@ -132,6 +140,7 @@
         [weakSelf showOnboardingWindow];
     };
     [self.controller start];
+    [DKSparkleUpdater.sharedUpdater startUpdaterIfNeeded];
 
     if ([args containsObject:@"--preview-messages"]) {
         self.preferences.showMessagesPill = YES;

@@ -38,5 +38,15 @@
 	<string>Cove sends Finder Apple Events (such as Empty Trash) to mirror native macOS Dock behavior.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Cove optionally reads Contacts photos to show real portraits in the inline Messages unread avatars pill.</string>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/williamcachamwri/Cove/main/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>rK0mM7YNpohFaGUGi5S2LA756BZgCCaIueYRJ8yiGQM=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
 </dict>
 </plist>

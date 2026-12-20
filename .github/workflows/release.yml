@@ -1,0 +1,259 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version to release without leading v (e.g. 1.0.0 or 1.1.0-beta.1)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build DMG, Sign Sparkle & Publish Release
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - name: Checkout full repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve version, channel & build number
+        id: meta
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW_VER="${{ inputs.version }}"
+            VERSION="${RAW_VER#v}"
+            TAG="v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          fi
+
+          IS_PRERELEASE="false"
+          CHANNEL=""
+          if [[ "${VERSION}" == *-* ]] || [[ "${{ inputs.prerelease }}" == "true" ]]; then
+            IS_PRERELEASE="true"
+            CHANNEL="beta"
+          fi
+
+          # Monotonic Sparkle CFBundleVersion: commit count + run_number safety floor
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          BUILD_NUMBER="${COMMIT_COUNT}"
+
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "build_number=${BUILD_NUMBER}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "channel=${CHANNEL}"
+            echo "dmg_name=Cove-${TAG}-arm64.dmg"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing Cove ${TAG} (build ${BUILD_NUMBER}, channel=${CHANNEL:-stable})"
+
+      - name: Stamp Info.plist version & build number
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.meta.outputs.version }}" Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.meta.outputs.build_number }}" Info.plist
+          plutil -lint Info.plist
+
+      - name: Cache Sparkle 2.11.0
+        uses: actions/cache@v4
+        with:
+          path: build/Sparkle
+          key: sparkle-2.11.0-arm64
+
+      - name: Fetch Sparkle 2 framework & signing tools
+        run: ./Scripts/fetch_sparkle.sh
+
+      - name: Import Developer ID signing certificate (optional)
+        id: sign_setup
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MACOS_CERT_P12}" || -z "${MACOS_CERT_PASSWORD}" ]]; then
+            echo "No Developer ID certificate secret configured; falling back to ad-hoc signing."
+            echo "identity=-" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/cove-signing.keychain-db"
+          KEYCHAIN_PASS=$(openssl rand -hex 24)
+          CERT_FILE="$RUNNER_TEMP/dev_id.p12"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$CERT_FILE"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security import "$CERT_FILE" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN"
+          rm -f "$CERT_FILE"
+          IDENT=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -F'"' '/Developer ID Application:/{print $2; exit}')
+          if [[ -z "$IDENT" ]]; then
+            echo "::error::Developer ID Application identity not found in MACOS_CERT_P12"
+            exit 1
+          fi
+          echo "identity=${IDENT}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & test Release Cove.app
+        env:
+          CODESIGN_IDENTITY: ${{ steps.sign_setup.outputs.identity }}
+        run: ./Scripts/build.sh Release test
+
+      - name: Package Cove installer DMG & SHA-256 checksum
+        env:
+          CODESIGN_IDENTITY: ${{ steps.sign_setup.outputs.identity }}
+        run: |
+          ./Scripts/create_dmg.sh build/Release/Cove.app "build/${{ steps.meta.outputs.dmg_name }}" "${{ steps.meta.outputs.version }}"
+          cp "build/${{ steps.meta.outputs.dmg_name }}.sha256" build/SHA256SUMS.txt
+
+      - name: Notarize & staple DMG (optional when Apple credentials are set)
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${APPLE_ID}" || -z "${APPLE_APP_PASSWORD}" || -z "${APPLE_TEAM_ID}" || "${{ steps.sign_setup.outputs.identity }}" == "-" ]]; then
+            echo "Notarization secrets not configured; skipping notarytool."
+            exit 0
+          fi
+          DMG="build/${{ steps.meta.outputs.dmg_name }}"
+          xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          shasum -a 256 "$DMG" | awk -v name="$(basename "$DMG")" '{print $1 "  " name}' > build/SHA256SUMS.txt
+
+      - name: Sign DMG with Sparkle 2 EdDSA private key
+        id: sparkle_sign
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SPARKLE_PRIVATE_ED_KEY}" ]]; then
+            echo "::error::SPARKLE_PRIVATE_ED_KEY secret is required to sign Sparkle updates"
+            exit 1
+          fi
+          SIG=$(printf '%s' "$SPARKLE_PRIVATE_ED_KEY" | ./build/Sparkle/bin/sign_update -p --ed-key-file - "build/${{ steps.meta.outputs.dmg_name }}")
+          if [[ -z "$SIG" ]]; then
+            echo "::error::Sparkle sign_update returned empty EdDSA signature"
+            exit 1
+          fi
+          echo "ed_signature=${SIG}" >> "$GITHUB_OUTPUT"
+          echo "Sparkle EdDSA signature generated cleanly."
+
+      - name: Generate release notes & contributor @mentions
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 Scripts/generate_changelog.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --format release > build/release_notes.md
+          python3 Scripts/generate_changelog.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --format markdown > build/changelog_entry.md
+          python3 Scripts/generate_changelog.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --format html > build/release_notes.html
+          echo "=== Release Notes ==="
+          cat build/release_notes.md
+
+      - name: Update appcast.xml & CHANGELOG.md
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 Scripts/update_appcast.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build "${{ steps.meta.outputs.build_number }}" \
+            --dmg "build/${{ steps.meta.outputs.dmg_name }}" \
+            --signature "${{ steps.sparkle_sign.outputs.ed_signature }}" \
+            --notes-html-file build/release_notes.html \
+            --channel "${{ steps.meta.outputs.channel }}" \
+            --appcast appcast.xml
+
+          python3 Scripts/update_changelog.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --notes-file build/changelog_entry.md \
+            --changelog CHANGELOG.md
+
+      - name: Commit updated appcast.xml & CHANGELOG.md to main
+        run: |
+          set -euo pipefail
+          git config user.name "williamcachamwri"
+          git config user.email "2741582+williamcachamwri@users.noreply.github.com"
+          git checkout -- appcast.xml CHANGELOG.md Info.plist || true
+          git fetch origin main
+          if git show-ref --verify --quiet refs/heads/main; then
+            git checkout main
+          else
+            git checkout -b main origin/main
+          fi
+          git reset --hard origin/main
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.meta.outputs.version }}" Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.meta.outputs.build_number }}" Info.plist
+          python3 Scripts/update_appcast.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build "${{ steps.meta.outputs.build_number }}" \
+            --dmg "build/${{ steps.meta.outputs.dmg_name }}" \
+            --signature "${{ steps.sparkle_sign.outputs.ed_signature }}" \
+            --notes-html-file build/release_notes.html \
+            --channel "${{ steps.meta.outputs.channel }}" \
+            --appcast appcast.xml
+          python3 Scripts/update_changelog.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --notes-file build/changelog_entry.md \
+            --changelog CHANGELOG.md
+          if ! git diff --quiet -- appcast.xml CHANGELOG.md Info.plist; then
+            git add appcast.xml CHANGELOG.md Info.plist
+            git commit -m "chore: update appcast and changelog for ${{ steps.meta.outputs.tag }} [skip ci]"
+            git push origin main
+          fi
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          DMG="build/${{ steps.meta.outputs.dmg_name }}"
+          PRE_FLAG=""
+          if [[ "${{ steps.meta.outputs.is_prerelease }}" == "true" ]]; then
+            PRE_FLAG="--prerelease"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Cove ${TAG}" --notes-file build/release_notes.md $PRE_FLAG
+            gh release upload "$TAG" "$DMG" build/SHA256SUMS.txt appcast.xml --clobber
+          else
+            gh release create "$TAG" "$DMG" build/SHA256SUMS.txt appcast.xml \
+              --target "${GITHUB_SHA}" \
+              --title "Cove ${TAG}" \
+              --notes-file build/release_notes.md \
+              $PRE_FLAG
+          fi

@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint Scripts & Metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate shell scripts
+        run: bash -n Scripts/*.sh
+
+      - name: Validate Python scripts
+        run: python3 -m py_compile Scripts/*.py
+
+      - name: Validate appcast.xml & Info.plist XML
+        run: |
+          python3 -c 'import xml.etree.ElementTree as ET; ET.parse("appcast.xml"); ET.parse("Info.plist")'
+
+  build-and-test:
+    name: Build, Test & ASan (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Sparkle 2.11.0
+        uses: actions/cache@v4
+        with:
+          path: build/Sparkle
+          key: sparkle-2.11.0-arm64
+
+      - name: Fetch Sparkle 2 framework
+        run: ./Scripts/fetch_sparkle.sh
+
+      - name: Build Release & run full test suite
+        run: ./Scripts/build.sh Release test
+
+      - name: Verify embedded Sparkle.framework & code signature
+        run: |
+          test -d build/Release/Cove.app/Contents/Frameworks/Sparkle.framework
+          codesign --verify --deep --strict build/Release/Cove.app
+
+      - name: Run C & Objective-C AddressSanitizer checks
+        run: |
+          mkdir -p build/asan_ci
+          xcrun clang -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror -ISources \
+            Tests/GeometryTests.c Sources/DKAnimatedProperty.c Sources/DKGeometry.c Sources/DKGenieEffect.c \
+            -framework CoreGraphics -lm -o build/asan_ci/GeometryTests
+          ./build/asan_ci/GeometryTests
+
+          xcrun clang -fobjc-arc -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror -ISources \
+            Tests/ModelAndActionsTests.m Sources/DKAnimatedProperty.c Sources/DKGeometry.c \
+            Sources/DKPreferences.m Sources/DKTrashMonitor.m Sources/DKTile.m Sources/DKDockModel.m \
+            Sources/DKSystemObserver.m Sources/DKActions.m \
+            -framework Cocoa -framework QuartzCore -framework ApplicationServices -framework Carbon \
+            -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -lm -o build/asan_ci/ModelAndActionsTests
+          tmpdir=$(mktemp -d)
+          ./build/asan_ci/ModelAndActionsTests "$tmpdir"
+          rm -rf "$tmpdir" build/asan_ci
+
+      - name: Smoke-test DMG packaging
+        run: |
+          ./Scripts/create_dmg.sh build/Release/Cove.app build/Cove-ci-arm64.dmg
+          test -f build/Cove-ci-arm64.dmg
+          test -f build/Cove-ci-arm64.dmg.sha256
