@@ -2,6 +2,7 @@
 #import "DKGeometry.h"
 #import "DKTrashMonitor.h"
 #import <CoreText/CoreText.h>
+#import <QuickLookThumbnailing/QuickLookThumbnailing.h>
 #import <math.h>
 
 #pragma mark - DKIndicatorLayer
@@ -689,8 +690,10 @@
     }];
 
     NSUInteger count = MIN((NSUInteger)3, sorted.count);
+    NSMutableArray<NSURL *> *topURLs = [NSMutableArray arrayWithCapacity:count];
     NSMutableArray<NSImage *> *icons = [NSMutableArray arrayWithCapacity:count];
     for (NSUInteger i = 0; i < count; ++i) {
+        [topURLs addObject:sorted[i]];
         NSImage *ic = [NSWorkspace.sharedWorkspace iconForFile:sorted[i].path];
         if (ic) [icons addObject:ic];
     }
@@ -698,25 +701,65 @@
         return [NSWorkspace.sharedWorkspace iconForFile:folderPath];
     }
 
-    return [NSImage imageWithSize:NSMakeSize(256, 256) flipped:NO drawingHandler:^BOOL(NSRect dst) {
-        // Draw back-to-front slightly fanned stack preview (matching DOCKFolderTile stack display)
-        const CGFloat angles[3] = { 0.0, -7.5, 7.5 };
-        const CGFloat yOffs[3]  = { 0.0, 10.0, 18.0 };
-        const CGFloat scales[3] = { 0.86, 0.80, 0.75 };
-        for (NSInteger i = (NSInteger)icons.count - 1; i >= 0; --i) {
-            NSImage *ic = icons[(NSUInteger)i];
-            CGFloat sz = dst.size.width * scales[i];
-            [NSGraphicsContext saveGraphicsState];
-            NSAffineTransform *xf = [NSAffineTransform transform];
-            [xf translateXBy:dst.size.width * 0.5 yBy:dst.size.height * 0.48 + yOffs[i]];
-            [xf rotateByDegrees:angles[i]];
-            [xf translateXBy:-sz * 0.5 yBy:-sz * 0.5];
-            [xf concat];
-            [ic drawInRect:NSMakeRect(0, 0, sz, sz) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
-            [NSGraphicsContext restoreGraphicsState];
-        }
-        return YES;
-    }];
+    NSImage * (^composeFan)(NSArray<NSImage *> *) = ^NSImage *(NSArray<NSImage *> *imgs) {
+        return [NSImage imageWithSize:NSMakeSize(256, 256) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+            const CGFloat angles[3] = { 0.0, -7.5, 7.5 };
+            const CGFloat yOffs[3]  = { -2.0, 9.0, 17.0 };
+            const CGFloat scales[3] = { 0.84, 0.78, 0.72 };
+            for (NSInteger i = (NSInteger)imgs.count - 1; i >= 0; --i) {
+                NSImage *ic = imgs[(NSUInteger)i];
+                CGFloat maxSz = dst.size.width * scales[i];
+                CGFloat aspect = (ic.size.width > 1.0 && ic.size.height > 1.0) ? (ic.size.width / ic.size.height) : 1.0;
+                CGFloat drawW = (aspect >= 1.0) ? maxSz : maxSz * aspect;
+                CGFloat drawH = (aspect >= 1.0) ? (maxSz / aspect) : maxSz;
+                [NSGraphicsContext saveGraphicsState];
+                NSShadow *sh = [[NSShadow alloc] init];
+                sh.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.30];
+                sh.shadowOffset = NSMakeSize(0.0, -4.0);
+                sh.shadowBlurRadius = 10.0;
+                [sh set];
+                NSAffineTransform *xf = [NSAffineTransform transform];
+                [xf translateXBy:dst.size.width * 0.5 yBy:dst.size.height * 0.48 + yOffs[i]];
+                [xf rotateByDegrees:angles[i]];
+                [xf translateXBy:-drawW * 0.5 yBy:-drawH * 0.5];
+                [xf concat];
+                [ic drawInRect:NSMakeRect(0, 0, drawW, drawH) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+                [NSGraphicsContext restoreGraphicsState];
+            }
+            return YES;
+        }];
+    };
+
+    // Upgrade the 3 stacked preview cards asynchronously with real QuickLook thumbnails
+    NSMutableArray<NSImage *> *liveCards = [icons mutableCopy];
+    __weak typeof(self) weakSelf = self;
+    NSString *expectedPath = [folderPath copy];
+    for (NSUInteger i = 0; i < topURLs.count; ++i) {
+        QLThumbnailGenerationRequest *req = [[QLThumbnailGenerationRequest alloc]
+            initWithFileAtURL:topURLs[i]
+                         size:CGSizeMake(180.0, 180.0)
+                        scale:2.0
+          representationTypes:QLThumbnailGenerationRequestRepresentationTypeAll];
+        req.iconMode = YES;
+        [QLThumbnailGenerator.sharedGenerator generateBestRepresentationForRequest:req
+                                                                 completionHandler:^(QLThumbnailRepresentation * _Nullable rep, NSError * _Nullable error) {
+            (void)error;
+            if (!rep) return;
+            NSImage *qlImg = rep.NSImage;
+            if (!qlImg) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s || s.kind != DKTileKindFolder || s.displayAs != DKStackDisplayAsStack) return;
+                if (![s.path isEqualToString:expectedPath] || i >= liveCards.count) return;
+                liveCards[i] = qlImg;
+                NSImage *composed = composeFan(liveCards);
+                s.icon = composed;
+                [s.layer setIconImage:composed];
+            });
+        }];
+    }
+
+    return composeFan(icons);
 }
 
 + (CGRect)minimizedThumbnailNormalizedRectForSourceSize:(CGSize)srcSize {

@@ -55,186 +55,393 @@ static void DKStackRequestQuickLookThumbnail(NSURL *url, CGFloat ptSize, void (^
     }];
 }
 
-#pragma mark - 1:1 Apple Dock Fan Item View (Tilted QuickLook Card + Horizontal Glass Pill + Drag-Out)
+#pragma mark - Exact 1:1 Dock.app Circular Arc CGPathAppliers (0x100065854 & 0x100065898)
 
-@interface DKFanItemView : NSView <NSDraggingSource>
+typedef struct {
+    CGMutablePathRef dstPath;
+    CGPoint exactTarget;
+} DKFanExpandPathCtx;
+
+static void DKFanExpandPathApplier(void *info, const CGPathElement *el) {
+    DKFanExpandPathCtx *ctx = (DKFanExpandPathCtx *)info;
+    if (el->type == kCGPathElementMoveToPoint) {
+        CGPathMoveToPoint(ctx->dstPath, NULL, el->points[0].x, el->points[0].y);
+    } else if (el->type == kCGPathElementAddCurveToPoint) {
+        CGPathAddCurveToPoint(ctx->dstPath, NULL,
+                              el->points[0].x, el->points[0].y,
+                              el->points[1].x, el->points[1].y,
+                              ctx->exactTarget.x, ctx->exactTarget.y);
+    }
+}
+
+typedef struct {
+    CGMutablePathRef dstPath;
+    CGPoint exactStart;
+} DKFanCollapsePathCtx;
+
+static void DKFanCollapsePathApplier(void *info, const CGPathElement *el) {
+    DKFanCollapsePathCtx *ctx = (DKFanCollapsePathCtx *)info;
+    if (el->type == kCGPathElementMoveToPoint) {
+        CGPathMoveToPoint(ctx->dstPath, NULL, ctx->exactStart.x, ctx->exactStart.y);
+    } else if (el->type == kCGPathElementAddCurveToPoint) {
+        CGPathAddCurveToPoint(ctx->dstPath, NULL,
+                              el->points[0].x, el->points[0].y,
+                              el->points[1].x, el->points[1].y,
+                              el->points[2].x, el->points[2].y);
+    }
+}
+
+static NSImage *DKRenderOpenInFinderCircleIcon(BOOL dark) {
+    CGFloat dim = 128.0;
+    return [NSImage imageWithSize:NSMakeSize(dim, dim) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+        NSRect discRect = NSInsetRect(dst, 5.0, 5.0);
+
+        NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:discRect];
+        if (dark) {
+            [[NSColor colorWithSRGBRed:0.20 green:0.26 blue:0.34 alpha:0.80] setFill];
+        } else {
+            [[NSColor colorWithSRGBRed:0.93 green:0.95 blue:0.98 alpha:0.92] setFill];
+        }
+        [circle fill];
+
+        // Crisp subtle outer dark rim + inner light hairline matching Apple Dock.app "Open in Finder" badge
+        circle.lineWidth = 2.2;
+        if (dark) {
+            [[NSColor colorWithWhite:0.04 alpha:0.78] setStroke];
+        } else {
+            [[NSColor colorWithWhite:0.0 alpha:0.22] setStroke];
+        }
+        [circle stroke];
+
+        NSBezierPath *innerRim = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(discRect, 1.8, 1.8)];
+        innerRim.lineWidth = 1.2;
+        [[NSColor colorWithWhite:1.0 alpha:dark ? 0.22 : 0.72] setStroke];
+        [innerRim stroke];
+
+        // Clean curved right-turn arrow glyph matching Dock.app's exact Open in Finder badge
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:52.0 weight:NSFontWeightMedium];
+        NSImage *sym = [[NSImage imageWithSystemSymbolName:@"arrowshape.turn.up.right.fill" accessibilityDescription:@"Open in Finder"]
+                        imageWithSymbolConfiguration:cfg];
+        if (sym) {
+            NSImage *tinted = [NSImage imageWithSize:sym.size flipped:NO drawingHandler:^BOOL(NSRect r) {
+                [sym drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+                [(dark ? [NSColor colorWithWhite:0.98 alpha:0.96] : [NSColor colorWithWhite:0.12 alpha:0.92]) setFill];
+                NSRectFillUsingOperation(r, NSCompositingOperationSourceAtop);
+                return YES;
+            }];
+            NSSize s = tinted.size;
+            CGFloat maxS = 58.0;
+            CGFloat sc = MIN(maxS / MAX(1.0, s.width), maxS / MAX(1.0, s.height));
+            CGFloat dw = s.width * sc;
+            CGFloat dh = s.height * sc;
+            [tinted drawInRect:NSMakeRect((dim - dw) * 0.5 + 2.0, (dim - dh) * 0.5 + 2.0, dw, dh)
+                      fromRect:NSZeroRect
+                     operation:NSCompositingOperationSourceOver
+                      fraction:1.0];
+        }
+        return YES;
+    }];
+}
+
+#pragma mark - 1:1 Apple Dock.app DOCKStackFanItemLayer (Pure CALayer: Icon + Rotating Label Pill)
+
+@interface DKFanItemLayer : CALayer
 @property (nonatomic, strong) NSURL *fileURL;
+@property (nonatomic, copy) NSString *displayTitle;
 @property (nonatomic, assign) BOOL isOpenInFinder;
+@property (nonatomic, assign) BOOL isRTL;
 @property (nonatomic, assign) BOOL dark;
-@property (nonatomic, assign) BOOL labelOnLeft;
-@property (nonatomic, assign) double angleRad;
-@property (nonatomic, assign) CGFloat iconSize;
-@property (nonatomic, strong) NSView *iconContainer;
-@property (nonatomic, strong) NSImageView *iconView;
-@property (nonatomic, strong) DKGlassFloorView *pillBg;
-@property (nonatomic, strong) NSTextField *labelField;
-@property (nonatomic, assign) BOOL highlighted;
-@property (nonatomic, assign) NSPoint mouseDownPt;
-@property (nonatomic, assign) BOOL dragStarted;
 @property (nonatomic, assign) NSUInteger itemIndex;
-@property (nonatomic, copy, nullable) void (^onClick)(NSURL *url, BOOL openInFinder);
-@property (nonatomic, copy, nullable) void (^onHoverChanged)(NSUInteger idx, BOOL entered);
-@property (nonatomic, copy, nullable) void (^onDragOutStarted)(void);
+@property (nonatomic, assign) double targetAngleRad;
+@property (nonatomic, assign) CGPoint targetPosition;
+@property (nonatomic, assign) BOOL highlighted;
+@property (nonatomic, strong, nullable) NSImage *currentImage;
+
+@property (nonatomic, strong) CALayer *imageLayer;
+@property (nonatomic, strong) CALayer *textBackgroundLayer;
+@property (nonatomic, strong) CALayer *textInnerRimLayer;
+@property (nonatomic, strong) CATextLayer *textLayer;
 @end
 
-@implementation DKFanItemView
+@implementation DKFanItemLayer
 
 static const CGFloat kDKFanMaxPillW = 248.0;
-static const CGFloat kDKFanPillH    = 26.0;
+static const CGFloat kDKFanPillH    = 27.0;
+static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing between tilted label pill and icon (0x100042dec)
 
 - (instancetype)initWithURL:(NSURL *)url
                       title:(NSString *)title
                 placeholder:(NSImage *)placeholder
-                   iconSize:(CGFloat)iconSize
-                   angleRad:(double)angleRad
-                labelOnLeft:(BOOL)labelOnLeft
+                   slotSize:(CGFloat)slotSize
+                      isRTL:(BOOL)isRTL
              isOpenInFinder:(BOOL)isOpenInFinder
-                       dark:(BOOL)dark {
-    CGFloat gap = (CGFloat)DK_FAN_LABEL_GAP;
-    CGFloat totalW = iconSize + gap + kDKFanMaxPillW + 8.0;
-    CGFloat totalH = MAX(iconSize + 8.0, kDKFanPillH + 8.0);
-
-    self = [super initWithFrame:NSMakeRect(0, 0, totalW, totalH)];
+                       dark:(BOOL)dark
+                      scale:(CGFloat)scale {
+    self = [super init];
     if (self) {
         _fileURL = url;
+        _displayTitle = [title copy];
         _isOpenInFinder = isOpenInFinder;
+        _isRTL = isRTL;
         _dark = dark;
-        _labelOnLeft = labelOnLeft;
-        _angleRad = angleRad;
-        _iconSize = iconSize;
-        self.wantsLayer = YES;
-        self.layer.masksToBounds = NO;
+        _currentImage = placeholder;
 
-        CGFloat iconX = labelOnLeft ? (kDKFanMaxPillW + gap + 4.0) : 4.0;
-        CGFloat iconY = (totalH - iconSize) * 0.5;
+        self.bounds = CGRectMake(0.0, 0.0, slotSize, slotSize);
+        self.anchorPoint = CGPointMake(0.5, 0.5);
+        self.masksToBounds = NO;
+        self.contentsScale = scale;
 
-        // Tilted icon container matching DOCKStackFanItemLayer::layoutSublayers (0.875 slot ratio + drop shadow)
-        _iconContainer = [[NSView alloc] initWithFrame:NSMakeRect(iconX, iconY, iconSize, iconSize)];
-        _iconContainer.wantsLayer = YES;
-        _iconContainer.layer.masksToBounds = NO;
-        _iconContainer.layer.shadowColor = NSColor.blackColor.CGColor;
-        _iconContainer.layer.shadowOpacity = 0.28f;
-        _iconContainer.layer.shadowRadius = 7.0;
-        _iconContainer.layer.shadowOffset = CGSizeMake(0.0, -3.0);
-        [self addSubview:_iconContainer];
+        // 1. Icon / QuickLook thumbnail layer (exact 0.875 * slotSize from 0x100042e4c)
+        CGFloat iconDim = round(slotSize * DK_FAN_ICON_RATIO);
+        CGFloat inset = floor((slotSize - iconDim) * 0.5);
+        _imageLayer = [CALayer layer];
+        _imageLayer.frame = CGRectMake(inset, inset, iconDim, iconDim);
+        _imageLayer.contentsGravity = kCAGravityResizeAspect;
+        _imageLayer.contentsScale = scale;
+        _imageLayer.contents = placeholder;
+        _imageLayer.shadowColor = NSColor.blackColor.CGColor;
+        _imageLayer.shadowOpacity = 0.30f;
+        _imageLayer.shadowRadius = 7.0;
+        _imageLayer.shadowOffset = CGSizeMake(0.0, -3.0);
+        [self addSublayer:_imageLayer];
 
-        _iconView = [[NSImageView alloc] initWithFrame:_iconContainer.bounds];
-        _iconView.image = placeholder;
-        _iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
-        _iconView.imageAlignment = NSImageAlignCenter;
-        if (isOpenInFinder) {
-            _iconContainer.layer.cornerRadius = 12.0;
-            _iconContainer.layer.cornerCurve = kCACornerCurveContinuous;
-            _iconContainer.layer.backgroundColor = dark
-                ? [NSColor colorWithWhite:0.18 alpha:0.86].CGColor
-                : [NSColor colorWithWhite:0.96 alpha:0.92].CGColor;
-            _iconContainer.layer.borderWidth = 0.5;
-            _iconContainer.layer.borderColor = dark
-                ? [NSColor colorWithWhite:1.0 alpha:0.20].CGColor
-                : [NSColor colorWithWhite:0.0 alpha:0.12].CGColor;
-            _iconView.frame = NSInsetRect(_iconContainer.bounds, 11.0, 11.0);
-            _iconView.contentTintColor = dark ? [NSColor colorWithWhite:0.95 alpha:0.92] : [NSColor colorWithWhite:0.12 alpha:0.88];
-        }
-        [_iconContainer addSubview:_iconView];
+        // 2. Rotating rounded-rectangle label pill (exact DOCKStackFanItemLayer::_setText: + layoutSublayers)
+        //    Anchored at (1.0, 0.5) at x = -5.0pt in LTR so it rotates seamlessly WITH the icon AND
+        //    unfurls outward from the icon edge during expand (Scale 1e-5 -> Identity)!
+        NSFont *font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+        NSSize txtSz = [title sizeWithAttributes:@{ NSFontAttributeName: font }];
+        CGFloat pillW = MIN(kDKFanMaxPillW, MAX(60.0, ceil(txtSz.width) + 24.0));
+        CGFloat pillH = kDKFanPillH;
 
-        // Exact DOCKStackFanItemLayer::_setText: horizontal Liquid Glass pill (13pt font, 13pt radius, -15pt gap)
-        NSFont *font = [NSFont systemFontOfSize:13.0 weight:isOpenInFinder ? NSFontWeightMedium : NSFontWeightRegular];
-        NSSize sz = [title sizeWithAttributes:@{ NSFontAttributeName: font }];
-        CGFloat fitW = MIN(kDKFanMaxPillW, MAX(60.0, ceil(sz.width) + 32.0));
-        CGFloat pillX = labelOnLeft ? (iconX - gap - fitW) : (iconX + iconSize + gap);
-        CGFloat pillY = (totalH - kDKFanPillH) * 0.5;
+        _textBackgroundLayer = [CALayer layer];
+        _textBackgroundLayer.bounds = CGRectMake(0.0, 0.0, pillW, pillH);
+        _textBackgroundLayer.anchorPoint = CGPointMake(isRTL ? 0.0 : 1.0, 0.5);
+        _textBackgroundLayer.position = CGPointMake(isRTL ? (slotSize + kDKFanPillGap) : -kDKFanPillGap, slotSize * 0.5);
+        _textBackgroundLayer.cornerRadius = 5.5; // crisp macOS rounded-rect label pill matching Dock.app screenshot
+        _textBackgroundLayer.cornerCurve = kCACornerCurveContinuous;
+        _textBackgroundLayer.contentsScale = scale;
+        _textBackgroundLayer.borderWidth = 1.0;
+        _textBackgroundLayer.shadowColor = NSColor.blackColor.CGColor;
+        _textBackgroundLayer.shadowOpacity = 0.28f;
+        _textBackgroundLayer.shadowRadius = 6.0;
+        _textBackgroundLayer.shadowOffset = CGSizeMake(0.0, -2.0);
 
-        _pillBg = [[DKGlassFloorView alloc] initWithFrame:NSMakeRect(pillX, pillY, fitW, kDKFanPillH)];
-        _pillBg.glassStyle = DKGlassStyleTooltipPill;
-        _pillBg.cornerRadius = (CGFloat)DK_FAN_LABEL_CORNER_RADIUS;
-        _pillBg.darkAppearance = dark;
-        [self addSubview:_pillBg];
+        _textInnerRimLayer = [CALayer layer];
+        _textInnerRimLayer.frame = CGRectInset(_textBackgroundLayer.bounds, 1.0, 1.0);
+        _textInnerRimLayer.cornerRadius = 4.5;
+        _textInnerRimLayer.cornerCurve = kCACornerCurveContinuous;
+        _textInnerRimLayer.borderWidth = 0.5;
+        _textInnerRimLayer.backgroundColor = NSColor.clearColor.CGColor;
+        [_textBackgroundLayer addSublayer:_textInnerRimLayer];
 
-        _labelField = [NSTextField labelWithString:title];
-        _labelField.font = font;
-        _labelField.textColor = dark ? [NSColor colorWithWhite:0.98 alpha:0.95] : [NSColor colorWithWhite:0.08 alpha:0.94];
-        _labelField.alignment = NSTextAlignmentCenter;
-        _labelField.lineBreakMode = NSLineBreakByTruncatingMiddle;
-        _labelField.maximumNumberOfLines = 1;
-        _labelField.frame = NSMakeRect(pillX + 8.0, (totalH - 17.0) * 0.5, fitW - 16.0, 17.0);
-        [self addSubview:_labelField positioned:NSWindowAbove relativeTo:_pillBg];
+        [self applyPillAppearanceHighlighted:NO];
+        [self addSublayer:_textBackgroundLayer];
 
-        [self applyRestingTilt];
+        _textLayer = [CATextLayer layer];
+        _textLayer.contentsScale = scale;
+        _textLayer.string = title;
+        _textLayer.font = (__bridge CFTypeRef)font;
+        _textLayer.fontSize = 13.0;
+        _textLayer.alignmentMode = kCAAlignmentCenter;
+        _textLayer.truncationMode = kCATruncationMiddle;
+        _textLayer.foregroundColor = dark
+            ? [NSColor colorWithWhite:0.97 alpha:0.95].CGColor
+            : [NSColor colorWithWhite:0.08 alpha:0.94].CGColor;
+        _textLayer.frame = CGRectMake(10.0, floor((pillH - 16.0) * 0.5), pillW - 20.0, 16.0);
+        [_textBackgroundLayer addSublayer:_textLayer];
 
-        NSTrackingArea *ta = [[NSTrackingArea alloc] initWithRect:self.bounds
-                                                          options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
-                                                            owner:self
-                                                         userInfo:nil];
-        [self addTrackingArea:ta];
-
-        // Upgrade asynchronously to razor-sharp QuickLook thumbnail (images, PDFs, videos, docs)
+        // Upgrade asynchronously to razor-sharp QuickLook thumbnail (photos, PDFs, videos, documents)
         if (!isOpenInFinder && url.isFileURL) {
             __weak typeof(self) weakSelf = self;
             DKStackRequestQuickLookThumbnail(url, 128.0, ^(NSImage * _Nullable qlImg) {
                 __strong typeof(weakSelf) s = weakSelf;
                 if (!s || !qlImg) return;
-                [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-                    ctx.duration = 0.14;
-                    s.iconView.image = qlImg;
-                }];
+                s.currentImage = qlImg;
+                [CATransaction begin];
+                [CATransaction setAnimationDuration:0.12];
+                s.imageLayer.contents = qlImg;
+                [CATransaction commit];
             });
         }
     }
     return self;
 }
 
-- (void)applyRestingTilt {
-    NSRect f = self.iconContainer.frame;
-    self.iconContainer.layer.anchorPoint = CGPointMake(0.5, 0.5);
-    self.iconContainer.layer.position = CGPointMake(NSMidX(f), NSMidY(f));
-    self.iconContainer.layer.transform = CATransform3DMakeRotation(self.angleRad, 0.0, 0.0, 1.0);
+- (void)layoutSublayers {
+    [super layoutSublayers];
+    CGFloat w = CGRectGetWidth(self.bounds);
+    CGFloat h = CGRectGetHeight(self.bounds);
+    CGFloat iconDim = round(w * DK_FAN_ICON_RATIO);
+    CGFloat insetX = floor((w - iconDim) * 0.5);
+    CGFloat insetY = floor((h - iconDim) * 0.5);
+    self.imageLayer.frame = CGRectMake(insetX, insetY, iconDim, iconDim);
+    self.textBackgroundLayer.position = CGPointMake(self.isRTL ? (w + kDKFanPillGap) : -kDKFanPillGap, h * 0.5);
+}
+
+- (void)applyPillAppearanceHighlighted:(BOOL)highlighted {
+    if (highlighted) {
+        self.textBackgroundLayer.backgroundColor = self.dark
+            ? [NSColor colorWithSRGBRed:0.20 green:0.30 blue:0.44 alpha:0.90].CGColor
+            : [NSColor colorWithSRGBRed:0.15 green:0.48 blue:0.96 alpha:0.92].CGColor;
+        self.textBackgroundLayer.borderColor = self.dark
+            ? [NSColor colorWithWhite:0.04 alpha:0.78].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.22].CGColor;
+        self.textInnerRimLayer.borderColor = self.dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.32].CGColor
+            : [NSColor colorWithWhite:1.0 alpha:0.50].CGColor;
+        self.textLayer.foregroundColor = NSColor.whiteColor.CGColor;
+    } else {
+        self.textBackgroundLayer.backgroundColor = self.dark
+            ? [NSColor colorWithSRGBRed:0.13 green:0.17 blue:0.22 alpha:0.78].CGColor
+            : [NSColor colorWithSRGBRed:0.95 green:0.96 blue:0.98 alpha:0.90].CGColor;
+        self.textBackgroundLayer.borderColor = self.dark
+            ? [NSColor colorWithWhite:0.02 alpha:0.74].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.20].CGColor;
+        self.textInnerRimLayer.borderColor = self.dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.14].CGColor
+            : [NSColor colorWithWhite:1.0 alpha:0.65].CGColor;
+        self.textLayer.foregroundColor = self.dark
+            ? [NSColor colorWithWhite:0.96 alpha:0.94].CGColor
+            : [NSColor colorWithWhite:0.10 alpha:0.94].CGColor;
+    }
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
     if (_highlighted == highlighted) return;
     _highlighted = highlighted;
-
     [CATransaction begin];
-    [CATransaction setAnimationDuration:0.12];
-    CATransform3D rot = CATransform3DMakeRotation(self.angleRad, 0.0, 0.0, 1.0);
-    self.iconContainer.layer.transform = highlighted ? CATransform3DScale(rot, 1.08, 1.08, 1.0) : rot;
-    self.iconContainer.layer.shadowOpacity = highlighted ? 0.40f : 0.28f;
-    self.pillBg.layer.borderColor = highlighted
-        ? [NSColor.controlAccentColor colorWithAlphaComponent:0.88].CGColor
-        : NSColor.clearColor.CGColor;
-    self.pillBg.layer.borderWidth = highlighted ? 1.25 : 0.0;
+    [CATransaction setAnimationDuration:0.10];
+    [self applyPillAppearanceHighlighted:highlighted];
+    self.imageLayer.transform = highlighted
+        ? CATransform3DMakeScale(1.06, 1.06, 1.0)
+        : CATransform3DIdentity;
     [CATransaction commit];
 }
 
+// Accurate rotated hit-test covering both the square icon and the attached tilted text pill
+- (BOOL)containsPointInSuperlayer:(CGPoint)ptInSuper {
+    if (!self.superlayer) return NO;
+    CGPoint local = [self convertPoint:ptInSuper fromLayer:self.superlayer];
+    if (CGRectContainsPoint(CGRectInset(self.bounds, -2.0, -2.0), local)) {
+        return YES;
+    }
+    CGRect pillRect = self.textBackgroundLayer.frame;
+    return CGRectContainsPoint(CGRectInset(pillRect, -2.0, -2.0), local);
+}
+
+@end
+
+#pragma mark - Interactive Fan Canvas View (Handles Rotated Hit-Testing & NSDraggingSource Drag-Out)
+
+@interface DKFanCanvasView : NSView <NSDraggingSource>
+@property (nonatomic, strong) NSMutableArray<DKFanItemLayer *> *itemLayers;
+@property (nonatomic, weak, nullable) DKFanItemLayer *hoveredItem;
+@property (nonatomic, weak, nullable) DKFanItemLayer *pressedItem;
+@property (nonatomic, assign) NSPoint mouseDownPt;
+@property (nonatomic, assign) BOOL dragStarted;
+@property (nonatomic, copy, nullable) void (^onEnter)(void);
+@property (nonatomic, copy, nullable) void (^onExit)(void);
+@property (nonatomic, copy, nullable) void (^onHoverIndex)(NSInteger idx);
+@property (nonatomic, copy, nullable) void (^onClickItem)(DKFanItemLayer *item);
+@property (nonatomic, copy, nullable) void (^onDragOutStarted)(void);
+@end
+
+@implementation DKFanCanvasView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        _itemLayers = [NSMutableArray array];
+        self.wantsLayer = YES;
+        self.layer.masksToBounds = NO;
+    }
+    return self;
+}
+
+- (BOOL)isOpaque { return NO; }
+- (BOOL)acceptsFirstMouse:(nullable NSEvent *)event { (void)event; return YES; }
+
+- (nullable DKFanItemLayer *)itemLayerAtLocalPoint:(NSPoint)pt {
+    // Check top-to-bottom in visual z-order
+    for (NSInteger i = (NSInteger)self.itemLayers.count - 1; i >= 0; --i) {
+        DKFanItemLayer *it = self.itemLayers[(NSUInteger)i];
+        if ([it containsPointInSuperlayer:pt]) {
+            return it;
+        }
+    }
+    return nil;
+}
+
+- (nullable NSView *)hitTest:(NSPoint)point {
+    // Pass clicks through empty transparent canvas around the curved fan!
+    NSPoint local = [self convertPoint:point fromView:self.superview];
+    return [self itemLayerAtLocalPoint:local] ? self : nil;
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *ta in self.trackingAreas) {
+        [self removeTrackingArea:ta];
+    }
+    NSTrackingArea *ta = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                      options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                                        owner:self
+                                                     userInfo:nil];
+    [self addTrackingArea:ta];
+}
+
+- (void)updateHoverAtLocalPoint:(NSPoint)local {
+    DKFanItemLayer *hit = [self itemLayerAtLocalPoint:local];
+    if (hit != self.hoveredItem) {
+        self.hoveredItem.highlighted = NO;
+        self.hoveredItem = hit;
+        self.hoveredItem.highlighted = YES;
+        if (hit) {
+            [NSCursor.pointingHandCursor set];
+            if (self.onHoverIndex) self.onHoverIndex((NSInteger)hit.itemIndex);
+        } else {
+            [NSCursor.arrowCursor set];
+            if (self.onHoverIndex) self.onHoverIndex(-1);
+        }
+    }
+}
+
 - (void)mouseEntered:(NSEvent *)event {
-    (void)event;
-    self.highlighted = YES;
-    [NSCursor.pointingHandCursor set];
-    if (self.onHoverChanged) self.onHoverChanged(self.itemIndex, YES);
+    if (self.onEnter) self.onEnter();
+    [self updateHoverAtLocalPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    [self updateHoverAtLocalPoint:[self convertPoint:event.locationInWindow fromView:nil]];
 }
 
 - (void)mouseExited:(NSEvent *)event {
     (void)event;
-    self.highlighted = NO;
+    self.hoveredItem.highlighted = NO;
+    self.hoveredItem = nil;
     [NSCursor.arrowCursor set];
-    if (self.onHoverChanged) self.onHoverChanged(self.itemIndex, NO);
+    if (self.onExit) self.onExit();
 }
 
 - (void)mouseDown:(NSEvent *)event {
+    NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
     self.mouseDownPt = event.locationInWindow;
     self.dragStarted = NO;
+    self.pressedItem = [self itemLayerAtLocalPoint:local];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
-    if (self.dragStarted || self.isOpenInFinder || !self.fileURL.isFileURL) return;
+    DKFanItemLayer *item = self.pressedItem;
+    if (!item || self.dragStarted || item.isOpenInFinder || !item.fileURL.isFileURL) return;
     CGFloat dist = hypot(event.locationInWindow.x - self.mouseDownPt.x,
                          event.locationInWindow.y - self.mouseDownPt.y);
     if (dist < 5.0) return;
 
     self.dragStarted = YES;
-    NSDraggingItem *di = [[NSDraggingItem alloc] initWithPasteboardWriter:self.fileURL];
-    NSImage *dragImg = self.iconView.image ?: [NSWorkspace.sharedWorkspace iconForFile:self.fileURL.path];
-    [di setDraggingFrame:self.iconContainer.frame contents:dragImg];
+    NSDraggingItem *di = [[NSDraggingItem alloc] initWithPasteboardWriter:item.fileURL];
+    NSImage *dragImg = item.currentImage ?: [NSWorkspace.sharedWorkspace iconForFile:item.fileURL.path];
+    CGRect dragFrame = CGRectMake(item.targetPosition.x - 28.0, item.targetPosition.y - 28.0, 56.0, 56.0);
+    [di setDraggingFrame:NSRectFromCGRect(dragFrame) contents:dragImg];
     [self beginDraggingSessionWithItems:@[di] event:event source:self];
     if (self.onDragOutStarted) {
         self.onDragOutStarted();
@@ -242,13 +449,16 @@ static const CGFloat kDKFanPillH    = 26.0;
 }
 
 - (void)mouseUp:(NSEvent *)event {
+    DKFanItemLayer *pressed = self.pressedItem;
+    self.pressedItem = nil;
     if (self.dragStarted) {
         self.dragStarted = NO;
         return;
     }
     NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
-    if (NSPointInRect(local, NSInsetRect(self.bounds, -4.0, -4.0)) && self.onClick) {
-        self.onClick(self.fileURL, self.isOpenInFinder);
+    DKFanItemLayer *upItem = [self itemLayerAtLocalPoint:local];
+    if (pressed && upItem == pressed && self.onClickItem) {
+        self.onClickItem(pressed);
     }
 }
 
@@ -325,7 +535,6 @@ static const CGFloat kDKFanPillH    = 26.0;
                                                          userInfo:nil];
         [self addTrackingArea:ta];
 
-        // Crisp async QuickLook thumbnail (PDFs, photos, Keynote, video frames, docs)
         __weak typeof(self) weakSelf = self;
         DKStackRequestQuickLookThumbnail(url, MAX(128.0, icSz * 1.5), ^(NSImage * _Nullable qlImg) {
             __strong typeof(weakSelf) s = weakSelf;
@@ -398,7 +607,7 @@ static const CGFloat kDKFanPillH    = 26.0;
 
 @end
 
-#pragma mark - Tracking Root View for Stack Panel
+#pragma mark - Tracking Root View for Grid Panel
 
 @interface DKStackTrackingRootView : NSView
 @property (nonatomic, copy, nullable) void (^onEnter)(void);
@@ -442,15 +651,15 @@ static const CGFloat kDKFanPillH    = 26.0;
 @property (nonatomic, strong, nullable) id globalClickMonitor;
 @property (nonatomic, strong, nullable) id localKeyMonitor;
 @property (nonatomic, strong) NSMutableArray<NSString *> *drillStack;
-@property (nonatomic, strong) NSMutableArray<DKFanItemView *> *fanRows;
+@property (nonatomic, strong) NSMutableArray<DKFanItemLayer *> *fanLayers;
 @property (nonatomic, assign) BOOL activeModeIsFan;
 @property (nonatomic, assign) BOOL fanCurveRight;
-@property (nonatomic, assign) CGPoint fanOriginInPanel;
+@property (nonatomic, assign) CGPoint fanBaseCenterInPanel;
+@property (nonatomic, assign) CGFloat fanCollapsedTileSize;
 @property (nonatomic, assign) NSInteger selectedFanIndex;
 @property (nonatomic, assign) NSRect anchorRect;
 @property (nonatomic, assign) DKOrientation orientation;
 @property (nonatomic, strong, nullable) NSScreen *screen;
-@property (nonatomic, assign) NSUInteger panelToken;
 @end
 
 @implementation DKStackController
@@ -459,7 +668,7 @@ static const CGFloat kDKFanPillH    = 26.0;
     self = [super init];
     if (self) {
         _drillStack = [NSMutableArray array];
-        _fanRows = [NSMutableArray array];
+        _fanLayers = [NSMutableArray array];
         _selectedFanIndex = -1;
     }
     return self;
@@ -511,14 +720,14 @@ static const CGFloat kDKFanPillH    = 26.0;
 - (void)dismissAnimated:(BOOL)animated {
     BOOL wasExpanded = self.expanded;
     BOOL wasFan = self.activeModeIsFan;
-    NSArray<DKFanItemView *> *rowsToCollapse = [self.fanRows copy];
-    CGPoint originPt = self.fanOriginInPanel;
+    NSArray<DKFanItemLayer *> *layersToCollapse = [self.fanLayers copy];
+    CGPoint basePt = self.fanBaseCenterInPanel;
     BOOL curveRight = self.fanCurveRight;
+    CGFloat collapsedSz = MAX(32.0, self.fanCollapsedTileSize);
 
-    self.panelToken += 1;
     [self removeMonitors];
     [self.drillStack removeAllObjects];
-    [self.fanRows removeAllObjects];
+    [self.fanLayers removeAllObjects];
     self.selectedFanIndex = -1;
     self.activeTile = nil;
     self.expanded = NO;
@@ -532,67 +741,92 @@ static const CGFloat kDKFanPillH    = 26.0;
     if (p) {
         BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
         if (animated && !reduceMotion && wasExpanded) {
-            if (wasFan && rowsToCollapse.count > 0) {
-                // Exact DOCKStackFanAnimator::collapse: reverse R=3000 circular arc back into Dock tile!
-                double dur = DK_FAN_COLLAPSE_DURATION;
-                CAMediaTimingFunction *easeIn = [CAMediaTimingFunction functionWithControlPoints:0.42f :0.0f :1.0f :1.0f];
+            if (wasFan && layersToCollapse.count > 0) {
+                // Exact 1:1 DOCKStackFanAnimator::collapse: (0x100064d90..0x100065520):
+                // Reverse CGPathAddArc along R=3000 circle back into Dock tile center while rotating back to 0
+                // and folding textBackgroundLayer smoothly into the icon edge!
+                const double dur = DK_FAN_EXPAND_DURATION;
                 const double R = DK_FAN_ARC_RADIUS;
+                CAMediaTimingFunction *timing = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+                CGFloat circleCX = curveRight ? (basePt.x + R) : (basePt.x - R);
+                CGFloat circleCY = basePt.y;
+                double endAngle = curveRight ? M_PI : 0.0;
 
-                for (DKFanItemView *row in rowsToCollapse) {
-                    // Fade horizontal label pill out rapidly first (0.09s matching 0x1000651c0)
-                    CABasicAnimation *pillOut = [CABasicAnimation animationWithKeyPath:@"opacity"];
-                    pillOut.fromValue = @(row.pillBg.layer.opacity);
-                    pillOut.toValue = @0.0;
-                    pillOut.duration = 0.09;
-                    pillOut.fillMode = kCAFillModeForwards;
-                    pillOut.removedOnCompletion = NO;
-                    [row.pillBg.layer addAnimation:pillOut forKey:@"dkFanPillOut"];
-                    [row.labelField.layer addAnimation:pillOut forKey:@"dkFanLblOut"];
+                [CATransaction begin];
+                [CATransaction setAnimationDuration:dur];
+                [CATransaction setAnimationTimingFunction:timing];
+                [CATransaction setCompletionBlock:^{
+                    [p orderOut:nil];
+                }];
 
-                    // Reverse circular arc back to Dock folder anchor
-                    CGPoint curPos = row.layer.position;
-                    CGPoint dstPos = CGPointMake(originPt.x - (NSMidX(row.iconContainer.frame) - row.bounds.size.width * 0.5),
-                                                 originPt.y - (NSMidY(row.iconContainer.frame) - row.bounds.size.height * 0.5));
-                    CGFloat circleCX = curveRight ? (dstPos.x + R) : (dstPos.x - R);
-                    CGFloat circleCY = dstPos.y;
-                    double startAng = atan2(curPos.y - circleCY, curPos.x - circleCX);
-                    double endAng = atan2(dstPos.y - circleCY, dstPos.x - circleCX);
+                CGFloat collapsedScale = MAX(0.5, MIN(1.0, collapsedSz / DK_FAN_SLOT_HEIGHT));
+                CATransform3D collapsedTransform = CATransform3DMakeScale(collapsedScale, collapsedScale, 1.0);
 
-                    CGMutablePathRef path = CGPathCreateMutable();
-                    CGPathAddArc(path, NULL, circleCX, circleCY, R, startAng, endAng, !curveRight);
+                for (DKFanItemLayer *item in layersToCollapse) {
+                    CALayer *pres = item.presentationLayer ?: item;
+                    CGPoint curPos = pres.position;
+                    CATransform3D curXform = pres.transform;
+                    float curOp = pres.opacity;
+                    double startAngle = atan2(curPos.y - circleCY, curPos.x - circleCX);
 
-                    CAKeyframeAnimation *arcPos = [CAKeyframeAnimation animationWithKeyPath:@"position"];
-                    arcPos.path = path;
-                    arcPos.duration = dur;
-                    arcPos.timingFunction = easeIn;
-                    arcPos.fillMode = kCAFillModeForwards;
-                    arcPos.removedOnCompletion = NO;
-                    CGPathRelease(path);
+                    CGMutablePathRef rawArc = CGPathCreateMutable();
+                    CGPathAddArc(rawArc, NULL, circleCX, circleCY, R, startAngle, endAngle, !curveRight);
 
-                    CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform"];
-                    sc.fromValue = [NSValue valueWithCATransform3D:row.iconContainer.layer.transform];
-                    sc.toValue = [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.24, 0.24, 1.0)];
-                    sc.duration = dur;
-                    sc.timingFunction = easeIn;
-                    sc.fillMode = kCAFillModeForwards;
-                    sc.removedOnCompletion = NO;
+                    DKFanCollapsePathCtx pctx = { CGPathCreateMutable(), curPos };
+                    CGPathApply(rawArc, &pctx, DKFanCollapsePathApplier);
+                    CGPathRelease(rawArc);
 
-                    CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
-                    op.fromValue = @1.0;
-                    op.toValue = @0.0;
-                    op.duration = dur;
-                    op.timingFunction = easeIn;
-                    op.fillMode = kCAFillModeForwards;
-                    op.removedOnCompletion = NO;
+                    CAKeyframeAnimation *posAnim = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+                    posAnim.path = pctx.dstPath;
+                    posAnim.duration = dur;
+                    posAnim.timingFunction = timing;
+                    CGPathRelease(pctx.dstPath);
 
-                    [row.layer addAnimation:arcPos forKey:@"dkFanArcCollapse"];
-                    [row.layer addAnimation:op forKey:@"dkFanOpCollapse"];
-                    [row.iconContainer.layer addAnimation:sc forKey:@"dkFanScaleCollapse"];
+                    CABasicAnimation *rotAnim = [CABasicAnimation animationWithKeyPath:@"transform"];
+                    rotAnim.fromValue = [NSValue valueWithCATransform3D:curXform];
+                    rotAnim.toValue = [NSValue valueWithCATransform3D:collapsedTransform];
+                    rotAnim.duration = dur;
+                    rotAnim.timingFunction = timing;
+
+                    // Exact 0x10006508c..0x100065148: label pill folds into icon edge (Identity -> Scale(1e-5))
+                    CALayer *pillPres = item.textBackgroundLayer.presentationLayer ?: item.textBackgroundLayer;
+                    CABasicAnimation *pillScale = [CABasicAnimation animationWithKeyPath:@"transform"];
+                    pillScale.fromValue = [NSValue valueWithCATransform3D:pillPres.transform];
+                    pillScale.toValue = [NSValue valueWithCATransform3D:CATransform3DMakeScale(1e-5, 1e-5, 1.0)];
+                    pillScale.duration = dur;
+                    pillScale.timingFunction = timing;
+
+                    CABasicAnimation *pillOp = [CABasicAnimation animationWithKeyPath:@"opacity"];
+                    pillOp.fromValue = @(pillPres.opacity);
+                    pillOp.toValue = @0.0;
+                    pillOp.duration = dur * 0.65;
+                    pillOp.timingFunction = timing;
+
+                    // Exact 0x1000651d8..0x10006520c: item fades smoothly over final 2/3 of collapse
+                    CABasicAnimation *itemOp = [CABasicAnimation animationWithKeyPath:@"opacity"];
+                    itemOp.fromValue = @(curOp);
+                    itemOp.toValue = @0.0;
+                    itemOp.beginTime = CACurrentMediaTime() + (dur / 3.0);
+                    itemOp.duration = (2.0 * dur) / 3.0;
+                    itemOp.fillMode = kCAFillModeBoth;
+                    itemOp.removedOnCompletion = NO;
+
+                    [CATransaction begin];
+                    [CATransaction setDisableActions:YES];
+                    item.position = basePt;
+                    item.transform = collapsedTransform;
+                    item.textBackgroundLayer.transform = CATransform3DMakeScale(1e-5, 1e-5, 1.0);
+                    item.textBackgroundLayer.opacity = 0.0f;
+                    [CATransaction commit];
+
+                    [item addAnimation:posAnim forKey:@"position"];
+                    [item addAnimation:rotAnim forKey:@"transform"];
+                    [item addAnimation:itemOp forKey:@"opacity"];
+                    [item.textBackgroundLayer addAnimation:pillScale forKey:@"transform"];
+                    [item.textBackgroundLayer addAnimation:pillOp forKey:@"opacity"];
                 }
 
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((dur + 0.02) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [p orderOut:nil];
-                });
+                [CATransaction commit];
             } else {
                 [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
                     ctx.duration = 0.14;
@@ -633,18 +867,18 @@ static const CGFloat kDKFanPillH    = 26.0;
             [s dismissAnimated:YES];
             return nil;
         }
-        if (s.activeModeIsFan && s.fanRows.count > 0) {
+        if (s.activeModeIsFan && s.fanLayers.count > 0) {
             if (event.keyCode == 126) { // Up arrow
-                NSInteger next = (s.selectedFanIndex < 0) ? 0 : MIN((NSInteger)s.fanRows.count - 1, s.selectedFanIndex + 1);
+                NSInteger next = (s.selectedFanIndex < 0) ? 0 : MIN((NSInteger)s.fanLayers.count - 1, s.selectedFanIndex + 1);
                 [s selectFanRowAtIndex:next];
                 return nil;
             } else if (event.keyCode == 125) { // Down arrow
                 NSInteger next = (s.selectedFanIndex <= 0) ? 0 : (s.selectedFanIndex - 1);
                 [s selectFanRowAtIndex:next];
                 return nil;
-            } else if (event.keyCode == 36 && s.selectedFanIndex >= 0 && (NSUInteger)s.selectedFanIndex < s.fanRows.count) {
-                DKFanItemView *row = s.fanRows[(NSUInteger)s.selectedFanIndex];
-                NSURL *u = row.fileURL;
+            } else if (event.keyCode == 36 && s.selectedFanIndex >= 0 && (NSUInteger)s.selectedFanIndex < s.fanLayers.count) {
+                DKFanItemLayer *item = s.fanLayers[(NSUInteger)s.selectedFanIndex];
+                NSURL *u = item.fileURL;
                 [s dismissAnimated:YES];
                 if (u) [NSWorkspace.sharedWorkspace openURL:u];
                 return nil;
@@ -656,8 +890,8 @@ static const CGFloat kDKFanPillH    = 26.0;
 
 - (void)selectFanRowAtIndex:(NSInteger)idx {
     self.selectedFanIndex = idx;
-    for (NSUInteger i = 0; i < self.fanRows.count; ++i) {
-        self.fanRows[i].highlighted = ((NSInteger)i == idx);
+    for (NSUInteger i = 0; i < self.fanLayers.count; ++i) {
+        self.fanLayers[i].highlighted = ((NSInteger)i == idx);
     }
 }
 
@@ -667,7 +901,6 @@ static const CGFloat kDKFanPillH    = 26.0;
                     screen:(NSScreen *)screen {
     if (self.expanded && self.activeTile == tile) {
         if (self.openedByHover) {
-            // Clicking an already hover-opened stack pins it cleanly
             [self pinActiveStack];
             return;
         }
@@ -704,7 +937,6 @@ static const CGFloat kDKFanPillH    = 26.0;
     NSArray<NSURL *> *contents = [DKActions sortedContentsOfFolderAtPath:tile.path sortBy:tile.sortBy];
     DKStackShowAs effectiveMode = tile.showAs;
     if (effectiveMode == DKStackShowAsAutomatic) {
-        // Match Apple Dock.app Automatic heuristic: Fan for concise bottom stacks (<= 9 items), Grid otherwise
         if (orientation == DKOrientationBottom && contents.count > 0 && contents.count <= 9) {
             effectiveMode = DKStackShowAsFan;
         } else {
@@ -716,7 +948,6 @@ static const CGFloat kDKFanPillH    = 26.0;
         if (pinnedByClick) {
             [self showListMenuForPath:tile.path sortBy:tile.sortBy anchorRect:tileScreenRect];
         } else {
-            // Hovering a List-configured stack gracefully previews as QuickLook Grid rather than blocking modal menu
             [self showGridPanelForPath:tile.path contents:contents anchorRect:tileScreenRect orientation:orientation screen:screen];
         }
     } else if (effectiveMode == DKStackShowAsFan && orientation == DKOrientationBottom) {
@@ -779,56 +1010,100 @@ static const CGFloat kDKFanPillH    = 26.0;
     [menu popUpMenuPositioningItem:nil atLocation:pt inView:nil];
 }
 
-#pragma mark - 1:1 Apple Dock Fan Mode (DOCKStackFanLayer + DOCKStackFanAnimator CGPathAddArc)
+#pragma mark - 1:1 Apple Dock.app Fan Mode (DOCKStackFanLayer + DOCKStackFanItemLayer + DOCKStackFanAnimator)
 
 - (void)showFanPanelForPath:(NSString *)path
                    contents:(NSArray<NSURL *> *)contents
                  anchorRect:(NSRect)anchorRect
                      screen:(NSScreen *)screen {
+    NSRect sf = screen.frame;
     NSRect vf = screen.visibleFrame;
-    double availH = MAX(180.0, NSMaxY(vf) - NSMaxY(anchorRect) - 28.0);
 
-    // Exact Dock.app constants: 64pt slot height (expandedFrameForStage: 1/64), 0.875 * 64 = 56pt icon
-    double slotHeight = DK_FAN_SLOT_HEIGHT;
-    double iconSize = round(slotHeight * DK_FAN_ICON_RATIO); // 56pt
-    double spacing = slotHeight - iconSize;                  // 8pt
+    // Exact Dock.app constants from arm64e disassembly:
+    //   slotHeight = 64pt (expandedFrameForStage: 0x100071fa0 -> 1/64)
+    //   R = 3000pt circular arc (0x100072230 / 0x1000647e0)
+    //   LTR always curves RIGHT (+dx) with tilted labels on LEFT (0x1000648a0..0x1000648d8)
+    const double R = DK_FAN_ARC_RADIUS;
+    const double R2 = R * R;
+    const double slotSize = DK_FAN_SLOT_HEIGHT;
+    const BOOL isRTL = (NSApp.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft);
 
-    // Curve left when folder is on right half of screen (classic Downloads side), else curve right
-    BOOL curveRight = (NSMidX(anchorRect) < NSMidX(vf));
-    BOOL labelOnLeft = !curveRight;
+    // Base anchor is the exact center of the Dock folder tile!
+    CGFloat anchorCenterX = round(NSMidX(anchorRect));
+    CGFloat anchorCenterY = round(NSMidY(anchorRect));
+    CGFloat collapsedTileSz = MAX(36.0, MIN(72.0, round(anchorRect.size.width)));
 
-    DKFanItemLayout layouts[14];
-    size_t maxViewable = (size_t)MAX(1.0, MIN(11.0, floor(availH / slotHeight)));
-    size_t desiredSlots = MIN(maxViewable, contents.count + 1);
-    size_t showCount = DKStackFanComputeLayout(desiredSlots, availH, iconSize, spacing, curveRight, layouts, 14);
-    if (showCount == 0) {
-        [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];
-        return;
+    double availAboveAnchor = MAX(180.0, NSMaxY(vf) - anchorCenterY - 44.0);
+    size_t maxViewable = (size_t)MAX(1.0, MIN(10.0, floor((availAboveAnchor - slotSize * 0.5) / slotSize)));
+    size_t fileSlots = MIN(contents.count, (maxViewable > 1) ? (maxViewable - 1) : 0);
+    size_t totalRows = fileSlots + 1; // + top "Open in Finder" / "N more in Finder…" circle node
+
+    // Exact Apple Dock.app arc coordinates measured directly from anchorCenterY so EVERY item lies
+    // strictly on the SAME R=3000 circle passing through (anchorCenterX, anchorCenterY)!
+    // Item 0 sits right above the Dock folder tile (y_0 = collapsedTileSz * 0.5 + slotSize * 0.5 + 14pt).
+    double y0 = floor(collapsedTileSz * 0.5 + slotSize * 0.5 + 14.0);
+    double maxY = y0 + (double)(totalRows - 1) * slotSize;
+    double maxDX = R - floor(sqrt(MAX(0.0, R2 - maxY * maxY)));
+
+    // Exact Dock.app LTR direction: ALWAYS curve RIGHT (+dx) with tilted labels on LEFT so Stacks
+    // positioned near the right edge of the Dock (like Downloads beside Trash) keep all 248pt labels
+    // comfortably toward screen center! Flip ONLY for RTL or when the anchor is pinned to the far left edge.
+    BOOL curveRight = !isRTL;
+    if (curveRight && (anchorCenterX < NSMinX(sf) + 200.0)) {
+        curveRight = NO;
+    } else if (!curveRight && (anchorCenterX > NSMaxX(sf) - 200.0)) {
+        curveRight = YES;
+    }
+    BOOL labelOnRight = !curveRight;
+
+    // If a crowded Dock pushes Downloads very close to the right display edge, cap visible items
+    // so the gentle +dx right arc still clears the display edge cleanly without flipping labels off-screen.
+    if (curveRight) {
+        while (totalRows > 2 && (anchorCenterX + maxDX + slotSize * 0.5 + 8.0 > NSMaxX(sf))) {
+            totalRows -= 1;
+            fileSlots = totalRows - 1;
+            maxY = y0 + (double)(totalRows - 1) * slotSize;
+            maxDX = R - floor(sqrt(MAX(0.0, R2 - maxY * maxY)));
+        }
+    } else {
+        while (totalRows > 2 && (anchorCenterX - maxDX - slotSize * 0.5 - 8.0 < NSMinX(sf))) {
+            totalRows -= 1;
+            fileSlots = totalRows - 1;
+            maxY = y0 + (double)(totalRows - 1) * slotSize;
+            maxDX = R - floor(sqrt(MAX(0.0, R2 - maxY * maxY)));
+        }
     }
 
-    size_t fileSlots = (showCount > 1) ? MIN(contents.count, showCount - 1) : 0;
-    size_t totalRows = fileSlots + 1; // + "X more in Finder" / "Open in Finder" at top of arc
+    // Generous transparent canvas enclosing the Dock anchor + entire curved arc + tilted pills
+    CGFloat leftExtent  = labelOnRight ? (CGFloat)(maxDX + slotSize + 36.0) : (CGFloat)(kDKFanMaxPillW + kDKFanPillGap + slotSize + 44.0);
+    CGFloat rightExtent = labelOnRight ? (CGFloat)(kDKFanMaxPillW + kDKFanPillGap + slotSize + 44.0) : (CGFloat)(maxDX + slotSize + 36.0);
+    CGFloat bottomExtent = ceil(collapsedTileSz * 0.5 + 16.0);
+    CGFloat topExtent = ceil(maxY + slotSize + 44.0);
 
-    CGFloat rowW = iconSize + (CGFloat)DK_FAN_LABEL_GAP + kDKFanMaxPillW + 8.0;
-    CGFloat maxArcDX = 0.0;
-    for (size_t i = 0; i < totalRows; ++i) {
-        maxArcDX = MAX(maxArcDX, (CGFloat)fabs(layouts[i].centerX));
+    CGFloat panelX = round(anchorCenterX - leftExtent);
+    CGFloat panelY = round(anchorCenterY - bottomExtent);
+    CGFloat panelW = ceil(leftExtent + rightExtent);
+    CGFloat panelH = ceil(bottomExtent + topExtent);
+
+    // Clamp panel safely inside display bounds while keeping basePt locked to exact Dock folder center
+    if (panelX < sf.origin.x) {
+        CGFloat diff = sf.origin.x - panelX;
+        panelX = sf.origin.x;
+        leftExtent -= diff;
+    }
+    if (panelX + panelW > NSMaxX(sf)) {
+        panelW = NSMaxX(sf) - panelX;
+    }
+    if (panelY < sf.origin.y) {
+        CGFloat diff = sf.origin.y - panelY;
+        panelY = sf.origin.y;
+        bottomExtent -= diff;
+    }
+    if (panelY + panelH > NSMaxY(sf)) {
+        panelH = NSMaxY(sf) - panelY;
     }
 
-    CGFloat sidePad = 24.0;
-    CGFloat bottomPad = 14.0;
-    CGFloat panelW = ceil(rowW + maxArcDX + 2.0 * sidePad);
-    CGFloat panelH = ceil((CGFloat)layouts[totalRows - 1].centerY + iconSize * 0.5 + bottomPad + 24.0);
-
-    // Align bottom-most item's icon center directly above the Dock folder tile center
-    CGFloat baseRowX = labelOnLeft ? (panelW - rowW - sidePad) : sidePad;
-    CGFloat iconOffsetInsideRow = labelOnLeft ? (kDKFanMaxPillW + (CGFloat)DK_FAN_LABEL_GAP + 4.0 + iconSize * 0.5) : (4.0 + iconSize * 0.5);
-    CGFloat baseIconCenterX = baseRowX + iconOffsetInsideRow;
-
-    CGFloat panelX = round(NSMidX(anchorRect) - baseIconCenterX);
-    if (panelX < vf.origin.x + 8.0) panelX = vf.origin.x + 8.0;
-    if (panelX + panelW > NSMaxX(vf) - 8.0) panelX = NSMaxX(vf) - 8.0 - panelW;
-    CGFloat panelY = round(NSMaxY(anchorRect) + 6.0);
+    CGPoint basePt = CGPointMake(round(anchorCenterX - panelX), round(anchorCenterY - panelY));
 
     NSPanel *p = [[NSPanel alloc] initWithContentRect:NSMakeRect(panelX, panelY, panelW, panelH)
                                             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
@@ -842,36 +1117,55 @@ static const CGFloat kDKFanPillH    = 26.0;
                            NSWindowCollectionBehaviorTransient |
                            NSWindowCollectionBehaviorFullScreenAuxiliary;
 
-    DKStackTrackingRootView *root = [[DKStackTrackingRootView alloc] initWithFrame:NSMakeRect(0, 0, panelW, panelH)];
-    root.wantsLayer = YES;
-    root.layer.masksToBounds = NO;
+    DKFanCanvasView *canvas = [[DKFanCanvasView alloc] initWithFrame:NSMakeRect(0, 0, panelW, panelH)];
     __weak typeof(self) weakSelf = self;
-    root.onEnter = ^{
+    canvas.onEnter = ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         s.pointerInsideStack = YES;
         if (s.onPointerEntered) s.onPointerEntered();
     };
-    root.onExit = ^{
+    canvas.onExit = ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         s.pointerInsideStack = NO;
         if (s.onPointerExited) s.onPointerExited();
     };
-    p.contentView = root;
+    canvas.onHoverIndex = ^(NSInteger idx) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) s.selectedFanIndex = idx;
+    };
+    canvas.onClickItem = ^(DKFanItemLayer *item) {
+        NSURL *clickedURL = item.fileURL;
+        [weakSelf dismissAnimated:YES];
+        if (clickedURL) {
+            [NSWorkspace.sharedWorkspace openURL:clickedURL];
+        }
+    };
+    canvas.onDragOutStarted = ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            [weakSelf dismissAnimated:YES];
+        });
+    };
+    p.contentView = canvas;
 
     BOOL dark = [self isDarkAppearance];
     BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-    [self.fanRows removeAllObjects];
+    CGFloat scale = screen.backingScaleFactor ?: 2.0;
+
+    [self.fanLayers removeAllObjects];
     self.activeModeIsFan = YES;
     self.fanCurveRight = curveRight;
-    self.fanOriginInPanel = CGPointMake(baseIconCenterX, -18.0); // originates right inside Dock folder icon
+    self.fanBaseCenterInPanel = basePt;
+    self.fanCollapsedTileSize = collapsedTileSz;
 
-    const double R = DK_FAN_ARC_RADIUS;
-    const double expandDur = DK_FAN_EXPAND_DURATION;
-    CAMediaTimingFunction *arcCurve = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
+    CGFloat collapsedScale = MAX(0.5, MIN(1.0, collapsedTileSz / (CGFloat)slotSize));
+    CATransform3D collapsedTransform = CATransform3DMakeScale(collapsedScale, collapsedScale, 1.0);
 
-    // Add from top to bottom in subview z-order so bottom (closest) items overlap cleanly on top during animation
+    // Step 1: Build all pure CALayer items at their collapsed Dock-tile starting state (0x1000644a0..0x100064724)
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+
     for (size_t i = 0; i < totalRows; ++i) {
         BOOL isFinderRow = (i == totalRows - 1);
         NSURL *u = isFinderRow ? [NSURL fileURLWithPath:path] : contents[i];
@@ -880,104 +1174,135 @@ static const CGFloat kDKFanPillH    = 26.0;
                ? [NSString stringWithFormat:NSLocalizedString(@"%lu more in Finder…", nil), (unsigned long)(contents.count - fileSlots)]
                : NSLocalizedString(@"Open in Finder", nil))
             : u.lastPathComponent;
+        NSImage *placeholder = isFinderRow
+            ? DKRenderOpenInFinderCircleIcon(dark)
+            : [NSWorkspace.sharedWorkspace iconForFile:u.path];
 
-        NSImage *placeholder = nil;
-        if (isFinderRow) {
-            NSImageSymbolConfiguration *symCfg = [NSImageSymbolConfiguration configurationWithPointSize:28.0 weight:NSFontWeightRegular];
-            placeholder = [[NSImage imageWithSystemSymbolName:@"arrow.up.forward.app.fill" accessibilityDescription:@"Open in Finder"]
-                           imageWithSymbolConfiguration:symCfg]
-                          ?: [NSWorkspace.sharedWorkspace iconForFile:path];
+        // Exact DOCKStackFanLayer::layout + DOCKStackFanAnimator::expand: arc math (0x100064868..0x100064930)
+        double y = y0 + (double)i * slotSize;
+        double under = MAX(0.0, R2 - y * y);
+        double dx = R - floor(sqrt(under));
+        double rawAngle = atan(y / (R - dx));
+        double angle = curveRight ? -rawAngle : rawAngle;
+
+        CGPoint targetPos = CGPointMake(
+            floor(curveRight ? (basePt.x + dx) : (basePt.x - dx)),
+            floor(basePt.y + y)
+        );
+
+        DKFanItemLayer *item = [[DKFanItemLayer alloc] initWithURL:u
+                                                             title:title
+                                                       placeholder:placeholder
+                                                          slotSize:(CGFloat)slotSize
+                                                             isRTL:labelOnRight
+                                                    isOpenInFinder:isFinderRow
+                                                              dark:dark
+                                                             scale:scale];
+        item.itemIndex = i;
+        item.targetAngleRad = angle;
+        item.targetPosition = targetPos;
+        item.zPosition = (CGFloat)(totalRows - i); // bottom-most item sits cleanly above upper items during fan bloom
+
+        if (reduceMotion) {
+            item.position = targetPos;
+            item.transform = CATransform3DMakeRotation(angle, 0.0, 0.0, 1.0);
+            item.opacity = 1.0f;
+            item.textBackgroundLayer.transform = CATransform3DIdentity;
+            item.textBackgroundLayer.opacity = 1.0f;
         } else {
-            placeholder = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+            // Exact collapsed start state inside the Dock folder icon!
+            item.position = basePt;
+            item.transform = collapsedTransform;
+            item.opacity = 0.0f;
+            item.textBackgroundLayer.transform = CATransform3DMakeScale(1e-5, 1e-5, 1.0);
+            item.textBackgroundLayer.opacity = 0.0f;
         }
 
-        DKFanItemView *row = [[DKFanItemView alloc] initWithURL:u
-                                                          title:title
-                                                    placeholder:placeholder
-                                                       iconSize:iconSize
-                                                       angleRad:layouts[i].angleRad
-                                                    labelOnLeft:labelOnLeft
-                                                 isOpenInFinder:isFinderRow
-                                                           dark:dark];
-        row.itemIndex = i;
-        row.onClick = ^(NSURL *clickedURL, BOOL openInFinder) {
-            (void)openInFinder;
-            [weakSelf dismissAnimated:YES];
-            [NSWorkspace.sharedWorkspace openURL:clickedURL];
-        };
-        row.onHoverChanged = ^(NSUInteger idx, BOOL entered) {
-            __strong typeof(weakSelf) s = weakSelf;
-            if (!s) return;
-            if (entered) s.selectedFanIndex = (NSInteger)idx;
-        };
-        row.onDragOutStarted = ^{
-            // Collapse fan cleanly once user starts dragging a file out so target apps stay unobstructed
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-                [weakSelf dismissAnimated:YES];
-            });
-        };
-
-        CGFloat x = baseRowX + (CGFloat)layouts[i].centerX;
-        CGFloat y = bottomPad + (CGFloat)layouts[i].centerY - row.frame.size.height * 0.5;
-        row.frame = NSMakeRect(round(x), round(y), row.frame.size.width, row.frame.size.height);
-
-        // Set explicit centered layer anchor so CAKeyframeAnimation along CGPathAddArc moves row cleanly
-        row.layer.anchorPoint = CGPointMake(0.5, 0.5);
-        row.layer.position = CGPointMake(NSMidX(row.frame), NSMidY(row.frame));
-        [root addSubview:row];
-        [self.fanRows addObject:row];
-
-        if (!reduceMotion) {
-            // Exact DOCKStackFanAnimator::expand: CGPathAddArc circular arc from Dock folder tile to arc slot!
-            CGPoint targetPos = row.layer.position;
-            CGPoint startPos = CGPointMake(baseIconCenterX - (iconOffsetInsideRow - row.frame.size.width * 0.5),
-                                           self.fanOriginInPanel.y);
-
-            CGFloat circleCX = curveRight ? (startPos.x + R) : (startPos.x - R);
-            CGFloat circleCY = startPos.y;
-            double startAng = atan2(startPos.y - circleCY, startPos.x - circleCX);
-            double endAng = atan2(targetPos.y - circleCY, targetPos.x - circleCX);
-
-            CGMutablePathRef arcPath = CGPathCreateMutable();
-            CGPathAddArc(arcPath, NULL, circleCX, circleCY, R, startAng, endAng, curveRight);
-
-            CAKeyframeAnimation *posAnim = [CAKeyframeAnimation animationWithKeyPath:@"position"];
-            posAnim.path = arcPath;
-            posAnim.duration = expandDur;
-            posAnim.timingFunction = arcCurve;
-            CGPathRelease(arcPath);
-
-            CABasicAnimation *rotScale = [CABasicAnimation animationWithKeyPath:@"transform"];
-            rotScale.fromValue = [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.32, 0.32, 1.0)];
-            rotScale.toValue = [NSValue valueWithCATransform3D:CATransform3DMakeRotation(layouts[i].angleRad, 0.0, 0.0, 1.0)];
-            rotScale.duration = expandDur;
-            rotScale.timingFunction = arcCurve;
-
-            CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            fade.fromValue = @0.0;
-            fade.toValue = @1.0;
-            fade.duration = expandDur * 0.72;
-            fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-
-            [row.layer addAnimation:posAnim forKey:@"dkFanArcOut"];
-            [row.layer addAnimation:fade forKey:@"dkFanFadeOut"];
-            [row.iconContainer.layer addAnimation:rotScale forKey:@"dkFanTiltOut"];
-
-            // Delayed bloom on the horizontal glass text pill (matching Dock.app extended pill fade)
-            CABasicAnimation *pillFade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            pillFade.fromValue = @0.0;
-            pillFade.toValue = @1.0;
-            pillFade.beginTime = CACurrentMediaTime() + 0.055;
-            pillFade.duration = 0.14;
-            pillFade.fillMode = kCAFillModeBackwards;
-            [row.pillBg.layer addAnimation:pillFade forKey:@"dkFanPillIn"];
-            [row.labelField.layer addAnimation:pillFade forKey:@"dkFanLblIn"];
-        }
+        [canvas.layer addSublayer:item];
+        [canvas.itemLayers addObject:item];
+        [self.fanLayers addObject:item];
     }
+
+    [CATransaction commit];
 
     self.panel = p;
     self.expanded = YES;
     [p orderFrontRegardless];
+
+    // Step 2: Drive exact 1:1 DOCKStackFanAnimator::expand: with EXPLICIT synchronized CAAnimations!
+    // Position sweeps along exact CGPathAddArc(R=3000) while explicit transform scales collapsedScale -> 1.0
+    // AND rotates 0 -> angle in 100% mathematical lockstep with the circle normal from frame 0 to completion!
+    if (!reduceMotion) {
+        const double dur = DK_FAN_EXPAND_DURATION;
+        CAMediaTimingFunction *timing = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        CAMediaTimingFunction *fadeTiming = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        CGFloat circleCX = curveRight ? (basePt.x + R) : (basePt.x - R);
+        CGFloat circleCY = basePt.y;
+        double startAngle = curveRight ? M_PI : 0.0;
+
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+
+        for (DKFanItemLayer *item in self.fanLayers) {
+            CGPoint tgt = item.targetPosition;
+            double endAngle = atan2(tgt.y - circleCY, tgt.x - circleCX);
+            CATransform3D targetTransform = CATransform3DMakeRotation(item.targetAngleRad, 0.0, 0.0, 1.0);
+
+            CGMutablePathRef rawArc = CGPathCreateMutable();
+            CGPathAddArc(rawArc, NULL, circleCX, circleCY, R, startAngle, endAngle, curveRight);
+
+            DKFanExpandPathCtx pctx = { CGPathCreateMutable(), tgt };
+            CGPathApply(rawArc, &pctx, DKFanExpandPathApplier);
+            CGPathRelease(rawArc);
+
+            CAKeyframeAnimation *posAnim = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+            posAnim.path = pctx.dstPath;
+            posAnim.duration = dur;
+            posAnim.timingFunction = timing;
+            CGPathRelease(pctx.dstPath);
+
+            CABasicAnimation *rotAnim = [CABasicAnimation animationWithKeyPath:@"transform"];
+            rotAnim.fromValue = [NSValue valueWithCATransform3D:collapsedTransform];
+            rotAnim.toValue = [NSValue valueWithCATransform3D:targetTransform];
+            rotAnim.duration = dur;
+            rotAnim.timingFunction = timing;
+
+            CABasicAnimation *itemOp = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            itemOp.fromValue = @0.0;
+            itemOp.toValue = @1.0;
+            itemOp.duration = dur * 0.30;
+            itemOp.timingFunction = fadeTiming;
+
+            // Exact 0x100064a8c..0x100064b0c: tilted pill unfurls smoothly out of the icon edge
+            CABasicAnimation *pillScale = [CABasicAnimation animationWithKeyPath:@"transform"];
+            pillScale.fromValue = [NSValue valueWithCATransform3D:CATransform3DMakeScale(1e-5, 1e-5, 1.0)];
+            pillScale.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+            pillScale.duration = dur;
+            pillScale.timingFunction = timing;
+
+            CABasicAnimation *pillOp = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            pillOp.fromValue = @0.0;
+            pillOp.toValue = @1.0;
+            pillOp.duration = dur * 0.85;
+            pillOp.timingFunction = timing;
+
+            // Set final model values cleanly with implicit actions disabled, then attach explicit animations
+            item.position = tgt;
+            item.transform = targetTransform;
+            item.opacity = 1.0f;
+            item.textBackgroundLayer.transform = CATransform3DIdentity;
+            item.textBackgroundLayer.opacity = 1.0f;
+
+            [item addAnimation:posAnim forKey:@"position"];
+            [item addAnimation:rotAnim forKey:@"transform"];
+            [item addAnimation:itemOp forKey:@"opacity"];
+            [item.textBackgroundLayer addAnimation:pillScale forKey:@"transform"];
+            [item.textBackgroundLayer addAnimation:pillOp forKey:@"opacity"];
+        }
+
+        [CATransaction commit];
+    }
+
     [self installDismissMonitors];
 }
 
@@ -992,7 +1317,7 @@ static const CGFloat kDKFanPillH    = 26.0;
     double maxStageW = MIN(760.0, vf.size.width * 0.72);
     double maxStageH = MIN(520.0, vf.size.height * 0.65);
 
-    DKGridLayoutMetrics gm = DKStackGridComputeLayout(MAX((size_t)1, contents.count), maxStageW, maxStageH, 1); // 96pt icons + 28pt padding
+    DKGridLayoutMetrics gm = DKStackGridComputeLayout(MAX((size_t)1, contents.count), maxStageW, maxStageH, 1);
     CGFloat headerH = 40.0;
     CGFloat footerH = 34.0;
     CGFloat pad = 16.0;
@@ -1034,6 +1359,8 @@ static const CGFloat kDKFanPillH    = 26.0;
                            NSWindowCollectionBehaviorFullScreenAuxiliary;
 
     BOOL dark = [self isDarkAppearance];
+    p.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+
     DKStackTrackingRootView *root = [[DKStackTrackingRootView alloc] initWithFrame:NSMakeRect(0, 0, panelW, panelH)];
     root.wantsLayer = YES;
     __weak typeof(self) weakSelf = self;
@@ -1051,14 +1378,21 @@ static const CGFloat kDKFanPillH    = 26.0;
     };
     p.contentView = root;
 
-    DKGlassFloorView *glass = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
-    glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    glass.glassStyle = DKGlassStyleTooltipPill;
-    glass.cornerRadius = 22.0;
-    glass.darkAppearance = dark;
-    [root addSubview:glass];
+    NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
+    bg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    bg.material = dark ? NSVisualEffectMaterialMenu : NSVisualEffectMaterialPopover;
+    bg.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    bg.state = NSVisualEffectStateActive;
+    bg.wantsLayer = YES;
+    bg.layer.cornerRadius = 20.0;
+    bg.layer.cornerCurve = kCACornerCurveContinuous;
+    bg.layer.masksToBounds = YES;
+    bg.layer.borderWidth = 0.5;
+    bg.layer.borderColor = dark
+        ? [NSColor colorWithWhite:1.0 alpha:0.15].CGColor
+        : [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
+    [root addSubview:bg];
 
-    // Header: folder title + Go-Back button when drilled into subfolder (DOCKStackGoBackButtonLayer)
     if (self.drillStack.count > 1) {
         NSButton *backBtn = [NSButton buttonWithTitle:@"←" target:self action:@selector(drillBackClicked:)];
         backBtn.bezelStyle = NSBezelStyleRecessed;
@@ -1073,7 +1407,6 @@ static const CGFloat kDKFanPillH    = 26.0;
     titleFld.frame = NSMakeRect(pad + 40.0, panelH - headerH, panelW - 2.0 * (pad + 40.0), 22.0);
     [root addSubview:titleFld];
 
-    // Subtle item count on right side of header
     NSString *countText = (contents.count == 1)
         ? @"1 item"
         : [NSString stringWithFormat:@"%lu items", (unsigned long)contents.count];
@@ -1084,7 +1417,6 @@ static const CGFloat kDKFanPillH    = 26.0;
     cntFld.frame = NSMakeRect(panelW - pad - 72.0, panelH - headerH + 2.0, 72.0, 18.0);
     [root addSubview:cntFld];
 
-    // Scrollable grid document
     int cols = MAX(1, gm.columns);
     int totalRows = (int)ceil((double)MAX((size_t)1, contents.count) / (double)cols);
     CGFloat docH = MAX(visibleGridH, totalRows * gm.cellSize);
@@ -1134,7 +1466,6 @@ static const CGFloat kDKFanPillH    = 26.0;
     [doc scrollPoint:NSMakePoint(0, docH)];
     [root addSubview:scroll];
 
-    // Footer: Open in Finder pill button
     NSButton *openBtn = [NSButton buttonWithTitle:NSLocalizedString(@"Open in Finder", nil)
                                            target:self
                                            action:@selector(openCurrentGridFolder:)];

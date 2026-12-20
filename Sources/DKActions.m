@@ -181,6 +181,20 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
                                 alternate:NO]];
     }
     [menu addItem:[self itemWithTitle:NSLocalizedString(@"Add Spacer", nil) tag:DKMenuCommandAddSpacer keyEquivalent:@"" alternate:NO]];
+    NSString *dlPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+    BOOL hasDownloads = NO;
+    for (DKTileRecord *rec in p.persistentOthers) {
+        if ([rec.path isEqualToString:dlPath]) {
+            hasDownloads = YES;
+            break;
+        }
+    }
+    if (!hasDownloads && [NSFileManager.defaultManager fileExistsAtPath:dlPath]) {
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Pin Downloads Stack", nil)
+                                      tag:DKMenuCommandPinDownloadsStack
+                            keyEquivalent:@""
+                                alternate:NO]];
+    }
     [menu addItem:[self itemWithTitle:NSLocalizedString(@"Import Layout from macOS Dock…", nil) tag:DKMenuCommandImportFromDock keyEquivalent:@"" alternate:NO]];
     [menu addItem:[self itemWithTitle:NSLocalizedString(@"Cove Settings…", nil) tag:DKMenuCommandOpenCoveSettings keyEquivalent:@"" alternate:NO]];
     [menu addItem:[self itemWithTitle:NSLocalizedString(@"Welcome Tour…", nil) tag:DKMenuCommandOpenOnboarding keyEquivalent:@"" alternate:NO]];
@@ -954,6 +968,14 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
         case DKMenuCommandAddSpacer:
             [self.model addSpacerSmall:NO inOthersSection:NO];
             return YES;
+
+        case DKMenuCommandPinDownloadsStack: {
+            NSString *dlPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+            if ([NSFileManager.defaultManager fileExistsAtPath:dlPath]) {
+                [self.model addFileURL:[NSURL fileURLWithPath:dlPath] atOverallIndex:self.model.allTiles.count];
+            }
+            return YES;
+        }
 
         case DKMenuCommandImportFromDock: {
             NSAlert *alert = [[NSAlert alloc] init];

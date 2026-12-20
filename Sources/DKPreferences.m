@@ -215,7 +215,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         DKTileRecord *r = [DKTileRecord fromDictionary:item];
         if (r) [others addObject:r];
     }
-    if (others.count == 0 && ![d boolForKey:@"dk.ensured-downloads-stack"] &&
+    if (others.count == 0 && ![d boolForKey:@"dk.ensured-downloads-stack-v2"] &&
         [self.domain isEqualToString:DKPreferencesDomain]) {
         NSString *dlPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
         BOOL isDir = NO;
@@ -229,7 +229,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
             dl.sortBy = DKStackSortByDateAdded;
             dl.pinned = YES;
             [others addObject:dl];
-            [d setBool:YES forKey:@"dk.ensured-downloads-stack"];
+            [d setBool:YES forKey:@"dk.ensured-downloads-stack-v2"];
             self.persistentOthers = others;
             [self save];
             return;

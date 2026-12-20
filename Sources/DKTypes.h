@@ -122,6 +122,7 @@ typedef enum DKMenuCommand {
     DKMenuCommandToggleWindowPreviews = 20014,
     DKMenuCommandToggleDropShelf    = 20015,
     DKMenuCommandToggleStackHover   = 20016,
+    DKMenuCommandPinDownloadsStack  = 20017,
     DKMenuCommandQuitDockClone      = 20099,
 } DKMenuCommand;
 
