@@ -1832,7 +1832,35 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         localF = NSMakeRect(cx - settledSz * 0.5, cy - settledSz * 0.5, settledSz, settledSz);
     }
 
-    NSRect appKitScreenRect = NSOffsetRect(localF, winF.origin.x, winF.origin.y);
+    CGFloat inset = MIN((CGFloat)self.lastLayout.insets.tileInset, MIN(localF.size.width, localF.size.height) * 0.15);
+    NSRect iconRect = NSInsetRect(localF, inset, inset);
+    CGSize srcSz = entry.originalQuartzRect.size;
+    NSRect dstLocal = iconRect;
+
+    if (!minimizeToApp && targetTile.kind == DKTileKindMinimizedWindow) {
+        // Align pixel-for-pixel with DKTile.renderMinimizedWindowIconForDarkAppearance:
+        CGRect norm = [DKTile minimizedThumbnailNormalizedRectForSourceSize:srcSz];
+        dstLocal = NSMakeRect(iconRect.origin.x + norm.origin.x * iconRect.size.width,
+                              iconRect.origin.y + norm.origin.y * iconRect.size.height,
+                              norm.size.width * iconRect.size.width,
+                              norm.size.height * iconRect.size.height);
+    } else if (srcSz.width > 1.0 && srcSz.height > 1.0) {
+        // Aspect-fit into the app icon bounds so wide windows funnel naturally without square squish
+        CGFloat aspect = srcSz.width / srcSz.height;
+        CGFloat maxW = iconRect.size.width * 0.86;
+        CGFloat maxH = iconRect.size.height * 0.86;
+        CGFloat w = maxW;
+        CGFloat h = w / aspect;
+        if (h > maxH) {
+            h = maxH;
+            w = h * aspect;
+        }
+        w = MAX(w, iconRect.size.width * 0.38);
+        h = MAX(h, iconRect.size.height * 0.34);
+        dstLocal = NSMakeRect(NSMidX(iconRect) - w * 0.5, NSMidY(iconRect) - h * 0.5, w, h);
+    }
+
+    NSRect appKitScreenRect = NSOffsetRect(dstLocal, winF.origin.x, winF.origin.y);
     return [DKGenieOverlayController quartzRectFromAppKitRect:appKitScreenRect];
 }
 
