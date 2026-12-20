@@ -1,4 +1,5 @@
 #import "DKPreferences.h"
+#import <unistd.h>
 
 NSString * const DKPreferencesDomain = @"com.william.cove";
 NSString * const DKPreferencesDidChangeNotification = @"DKPreferencesDidChangeNotification";
@@ -145,6 +146,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _largeSize = 96.0f;
         _magnification = YES;
         _autohide = NO;
+        _hideInFullscreen = YES;
         _autohideDelay = 0.2f;
         _autohideTimeModifier = 1.0f;
         _minimizeEffect = DKMinimizeEffectGenie;
@@ -217,6 +219,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     }
     if ([d objectForKey:@"magnification"]) self.magnification = [d boolForKey:@"magnification"];
     if ([d objectForKey:@"autohide"]) self.autohide = [d boolForKey:@"autohide"];
+    if ([d objectForKey:@"hide-in-fullscreen"]) self.hideInFullscreen = [d boolForKey:@"hide-in-fullscreen"];
     if ([d objectForKey:@"autohide-delay"]) self.autohideDelay = fmaxf(0.0f, [d floatForKey:@"autohide-delay"]);
     if ([d objectForKey:@"autohide-time-modifier"]) self.autohideTimeModifier = fmaxf(0.0f, [d floatForKey:@"autohide-time-modifier"]);
     if ([d objectForKey:@"mineffect"]) self.minimizeEffect = (DKMinimizeEffect)[d integerForKey:@"mineffect"];
@@ -287,6 +290,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     [d setFloat:self.largeSize forKey:@"largesize"];
     [d setBool:self.magnification forKey:@"magnification"];
     [d setBool:self.autohide forKey:@"autohide"];
+    [d setBool:self.hideInFullscreen forKey:@"hide-in-fullscreen"];
     [d setFloat:self.autohideDelay forKey:@"autohide-delay"];
     [d setFloat:self.autohideTimeModifier forKey:@"autohide-time-modifier"];
     [d setInteger:self.minimizeEffect forKey:@"mineffect"];
@@ -530,6 +534,140 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         self.persistentOthers = others;
     }
     return YES;
+}
+
+#pragma mark - Launch at Login (launchd LaunchAgent)
+
+static NSString * const kDKLaunchAgentLabel = @"com.william.cove";
+
++ (NSString *)launchAgentPlistPath {
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/LaunchAgents"];
+    return [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.plist", kDKLaunchAgentLabel]];
+}
+
++ (nullable NSString *)resolvedLaunchExecutablePath {
+    NSString *appsExec = @"/Applications/Cove.app/Contents/MacOS/Cove";
+    if ([NSFileManager.defaultManager isExecutableFileAtPath:appsExec]) {
+        return appsExec;
+    }
+    NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+    if ([bundlePath hasSuffix:@".app"]) {
+        NSString *execPath = NSBundle.mainBundle.executablePath;
+        if (execPath.length > 0 && [NSFileManager.defaultManager isExecutableFileAtPath:execPath]) {
+            return execPath;
+        }
+    }
+    return nil;
+}
+
++ (BOOL)runLaunchctlWithArguments:(NSArray<NSString *> *)args exitStatus:(int *)outStatus {
+    if (args.count == 0) return NO;
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
+    task.arguments = args;
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = [NSPipe pipe];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    task.terminationHandler = ^(NSTask * _Nonnull finished) {
+        (void)finished;
+        dispatch_semaphore_signal(done);
+    };
+    NSError *launchErr = nil;
+    if (![task launchAndReturnError:&launchErr]) {
+        task.terminationHandler = nil;
+        return NO;
+    }
+    long waited = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3000 * NSEC_PER_MSEC)));
+    if (waited != 0) {
+        task.terminationHandler = nil;
+        if (task.isRunning) [task terminate];
+        return NO;
+    }
+    if (outStatus) *outStatus = task.terminationStatus;
+    return YES;
+}
+
++ (BOOL)isLaunchAtLoginEnabled {
+    NSString *plistPath = [self launchAgentPlistPath];
+    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    if (![dict isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    NSString *label = dict[@"Label"];
+    NSNumber *runAtLoad = dict[@"RunAtLoad"];
+    NSArray *progArgs = dict[@"ProgramArguments"];
+    if (![label isEqualToString:kDKLaunchAgentLabel] || ![runAtLoad boolValue]) {
+        return NO;
+    }
+    if (![progArgs isKindOfClass:[NSArray class]] || progArgs.count == 0) {
+        return NO;
+    }
+    NSString *execPath = progArgs.firstObject;
+    return ([execPath isKindOfClass:[NSString class]] && execPath.length > 0);
+}
+
++ (BOOL)setLaunchAtLoginEnabled:(BOOL)enabled error:(NSError * _Nullable * _Nullable)outError {
+    NSString *plistPath = [self launchAgentPlistPath];
+    NSString *domainTarget = [NSString stringWithFormat:@"gui/%u", (unsigned int)getuid()];
+    NSString *serviceTarget = [NSString stringWithFormat:@"%@/%@", domainTarget, kDKLaunchAgentLabel];
+    NSFileManager *fm = NSFileManager.defaultManager;
+
+    if (!enabled) {
+        int ignored = 0;
+        [self runLaunchctlWithArguments:@[@"bootout", serviceTarget] exitStatus:&ignored];
+        if ([fm fileExistsAtPath:plistPath]) {
+            return [fm removeItemAtPath:plistPath error:outError];
+        }
+        return YES;
+    }
+
+    NSString *execPath = [self resolvedLaunchExecutablePath];
+    if (execPath.length == 0) {
+        if (outError) {
+            *outError = [NSError errorWithDomain:@"com.william.cove.launchagent"
+                                            code:1
+                                        userInfo:@{ NSLocalizedDescriptionKey: @"Cove.app must be installed in /Applications (or run from an app bundle) to enable Launch at Login." }];
+        }
+        return NO;
+    }
+
+    NSString *dir = plistPath.stringByDeletingLastPathComponent;
+    if (![fm fileExistsAtPath:dir]) {
+        if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:outError]) {
+            return NO;
+        }
+    }
+
+    NSDictionary *plist = @{
+        @"Label": kDKLaunchAgentLabel,
+        @"ProgramArguments": @[execPath],
+        @"RunAtLoad": @YES,
+        @"KeepAlive": @NO,
+        @"LimitLoadToSessionType": @"Aqua",
+        @"ProcessType": @"Interactive",
+    };
+    NSError *serErr = nil;
+    NSData *xmlData = [NSPropertyListSerialization dataWithPropertyList:plist
+                                                                 format:NSPropertyListXMLFormat_v1_0
+                                                                options:0
+                                                                  error:&serErr];
+    if (!xmlData) {
+        if (outError) *outError = serErr;
+        return NO;
+    }
+    if (![xmlData writeToFile:plistPath options:NSDataWritingAtomic error:outError]) {
+        return NO;
+    }
+
+    // Boot out any stale registration before bootstrapping the updated plist.
+    int bootoutStatus = 0;
+    [self runLaunchctlWithArguments:@[@"bootout", serviceTarget] exitStatus:&bootoutStatus];
+    int bootstrapStatus = 0;
+    BOOL ran = [self runLaunchctlWithArguments:@[@"bootstrap", domainTarget, plistPath] exitStatus:&bootstrapStatus];
+    // Note: if already loaded inside the same login session or run headless, keep the valid plist on disk.
+    (void)ran;
+    (void)bootstrapStatus;
+    return [self isLaunchAtLoginEnabled];
 }
 
 @end

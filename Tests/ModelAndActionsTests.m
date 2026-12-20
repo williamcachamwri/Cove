@@ -15,6 +15,9 @@ static void testPreferencesAndModel(NSString *tempDir) {
     prefs.tileSize = 52.0f;
     prefs.largeSize = 92.0f;
     prefs.magnification = YES;
+    assert(prefs.hideInFullscreen == YES);
+    prefs.hideInFullscreen = NO;
+    assert([DKPreferences.launchAgentPlistPath hasSuffix:@"/Library/LaunchAgents/com.william.cove.plist"]);
 
     DKTileRecord *a1 = [[DKTileRecord alloc] init];
     a1.kind = DKTileKindApplication;
@@ -46,6 +49,7 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(reloaded.persistentApps.count == 2);
     assert(reloaded.persistentOthers.count == 1);
     assert(fabsf(reloaded.tileSize - 52.0f) < 0.01f);
+    assert(reloaded.hideInFullscreen == NO);
 
     // Model invariants: Finder first, main separator 0.45x, Trash last
     DKTrashMonitor *tm = [[DKTrashMonitor alloc] initWithTrashPath:tempDir readSystemDockFlag:NO];

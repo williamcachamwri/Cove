@@ -290,6 +290,8 @@ private enum CoveSearchCatalog {
         .init(tab: .behavior, section: "Window Minimize", title: "Minimize Effect", keywords: ["genie", "scale", "suck", "metal", "animation"]),
         .init(tab: .behavior, section: "Window Minimize", title: "Minimize Windows into App Icon", keywords: ["fold", "collapse"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Automatically Hide and Show Cove", keywords: ["autohide", "edge"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Auto-Hide in Fullscreen", keywords: ["fullscreen", "video", "game", "hide"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Launch Cove at Login", keywords: ["launchd", "login", "startup", "boot", "launch agent"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Auto-Hide Delay", keywords: ["delay", "seconds"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Animate Opening Applications", keywords: ["bounce", "launch", "jump"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Press Scale Feedback", keywords: ["click", "press", "spring"]),
@@ -403,6 +405,9 @@ final class CoveSettingsStore: ObservableObject {
     @Published var minimizeEffect: Int = 0
     @Published var minimizeToApp: Bool = false
     @Published var autohide: Bool = false
+    @Published var hideInFullscreen: Bool = true
+    @Published var launchAtLogin: Bool = false
+    @Published var launchAtLoginError: String? = nil
     @Published var autohideDelay: Double = 0.2
     @Published var launchAnimation: Bool = true
     @Published var pressScale: Bool = false
@@ -492,6 +497,8 @@ final class CoveSettingsStore: ObservableObject {
             minimizeEffect = Int(p.minimizeEffect.rawValue)
             minimizeToApp = p.minimizeToApplication
             autohide = p.autohide
+            hideInFullscreen = p.hideInFullscreen
+            launchAtLogin = DKPreferences.isLaunchAtLoginEnabled()
             autohideDelay = Double(p.autohideDelay)
             launchAnimation = p.launchAnimation
             pressScale = p.enablePressScale
@@ -710,6 +717,7 @@ final class CoveSettingsStore: ObservableObject {
         p.minimizeEffect = DKMinimizeEffect(rawValue: UInt32(minimizeEffect))
         p.minimizeToApplication = minimizeToApp
         p.autohide = autohide
+        p.hideInFullscreen = hideInFullscreen
         p.autohideDelay = Float(autohideDelay)
         p.launchAnimation = launchAnimation
         p.enablePressScale = pressScale
@@ -723,6 +731,17 @@ final class CoveSettingsStore: ObservableObject {
         ctrl.model.syncRunningApplications()
         ctrl.actionsDidChangeDockPreferences(ctrl.actions)
         ctrl.relayoutImmediate()
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try DKPreferences.setLaunchAtLoginEnabled(enabled)
+            launchAtLogin = DKPreferences.isLaunchAtLoginEnabled()
+            launchAtLoginError = nil
+        } catch {
+            launchAtLogin = DKPreferences.isLaunchAtLoginEnabled()
+            launchAtLoginError = error.localizedDescription
+        }
     }
 
     func toggleMessagesPreview(_ enabled: Bool) {
@@ -2291,6 +2310,32 @@ struct CovePreferencesView: View {
                     Toggle("", isOn: $store.autohide)
                         .labelsHidden()
                         .onChange(of: store.autohide) { _, _ in store.applyAndSave() }
+                }
+
+                CoveSettingRow(
+                    title: "Auto-Hide in Fullscreen",
+                    description: "Automatically hide Cove when an app or video fills the screen."
+                ) {
+                    Toggle("", isOn: $store.hideInFullscreen)
+                        .labelsHidden()
+                        .onChange(of: store.hideInFullscreen) { _, _ in store.applyAndSave() }
+                }
+
+                CoveSettingRow(
+                    title: "Launch Cove at Login",
+                    description: "Starts automatically via launchd (~/Library/LaunchAgents/com.william.cove.plist)."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { store.launchAtLogin },
+                        set: { store.setLaunchAtLogin($0) }
+                    ))
+                    .labelsHidden()
+                }
+
+                if let err = store.launchAtLoginError {
+                    Text(err)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
                 }
 
                 if store.autohide {

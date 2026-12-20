@@ -285,6 +285,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, nullable) id globalMouseMonitor;
 @property (nonatomic, strong, nullable) id localMouseMonitor;
 @property (nonatomic, assign) BOOL autoHideRevealed;
+@property (nonatomic, assign) BOOL fullscreenActive;
+@property (nonatomic, strong, nullable) NSTimer *fullscreenPollTimer;
 @property (nonatomic, assign) BOOL previewOpenFreeze;
 
 // CADisplayLink frame-synchronized animation pump (mirrors DockAnimationThread)
@@ -613,6 +615,16 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:@"AppleInterfaceThemeChangedNotification" object:nil];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+    if (self.model.observeSystem) {
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(spaceOrAppChangedForFullscreen:) name:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(spaceOrAppChangedForFullscreen:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
+        __weak typeof(self) weakFS = self;
+        self.fullscreenPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.6 repeats:YES block:^(NSTimer * _Nonnull timer) {
+            (void)timer;
+            [weakFS refreshFullscreenState];
+        }];
+        [self refreshFullscreenState];
+    }
 
     // Global + local pointer monitors for autohide edge trigger, external file drag entry,
     // and exact 1:1 click-through outside the visible Dock glass & live tiles.
@@ -639,6 +651,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.autoShowDelayTimer = nil;
     [self.autoHideGraceTimer invalidate];
     self.autoHideGraceTimer = nil;
+    [self.fullscreenPollTimer invalidate];
+    self.fullscreenPollTimer = nil;
     [self.hoverPreviewDwellTimer invalidate];
     self.hoverPreviewDwellTimer = nil;
     [self.hoverPreviewDismissTimer invalidate];
@@ -1127,6 +1141,104 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self wakeupAnimationLoop];
 }
 
+- (BOOL)effectiveAutoHideEnabled {
+    DKPreferences *p = self.model.preferences;
+    return p.autohide || (p.hideInFullscreen && self.fullscreenActive);
+}
+
+- (BOOL)detectFullscreenWindowOnScreen:(NSScreen *)screen {
+    if (!screen) return NO;
+    NSScreen *primary = NSScreen.screens.firstObject ?: screen;
+    CGFloat primaryH = primary.frame.size.height;
+    NSRect sf = screen.frame;
+    CGRect screenQ = CGRectMake(sf.origin.x, primaryH - (sf.origin.y + sf.size.height), sf.size.width, sf.size.height);
+    pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
+
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    if (!list) return NO;
+
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    BOOL found = NO;
+    NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)list;
+    for (NSDictionary *w in wins) {
+        pid_t ownerPID = (pid_t)[w[(id)kCGWindowOwnerPID] intValue];
+        if (ownerPID <= 0 || ownerPID == selfPID) continue;
+        if ([w[(id)kCGWindowLayer] integerValue] != 0) continue;
+        if ([w[(id)kCGWindowAlpha] doubleValue] < 0.9) continue;
+
+        CGRect b = CGRectZero;
+        if (!w[(id)kCGWindowBounds] ||
+            !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b)) {
+            continue;
+        }
+        BOOL coversScreen = (fabs(b.origin.x - screenQ.origin.x) <= 2.0 &&
+                             fabs(b.origin.y - screenQ.origin.y) <= 2.0 &&
+                             fabs(b.size.width - screenQ.size.width) <= 2.0 &&
+                             fabs(b.size.height - screenQ.size.height) <= 2.0);
+        if (!coversScreen) continue;
+
+        NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:ownerPID];
+        NSString *bid = owner.bundleIdentifier ?: @"";
+        if ([bid isEqualToString:@"com.apple.dock"] ||
+            [bid isEqualToString:@"com.apple.loginwindow"] ||
+            [bid isEqualToString:@"com.apple.WindowManager"] ||
+            [bid isEqualToString:@"com.apple.controlcenter"] ||
+            [bid isEqualToString:@"com.apple.systemuiserver"] ||
+            [bid isEqualToString:@"com.apple.notificationcenterui"] ||
+            [bid isEqualToString:@"com.apple.screencaptureui"]) {
+            continue;
+        }
+        if ([bid isEqualToString:@"com.apple.finder"]) {
+            NSString *winName = [w[(id)kCGWindowName] isKindOfClass:[NSString class]] ? w[(id)kCGWindowName] : @"";
+            if (!front || front.processIdentifier != ownerPID || winName.length == 0) {
+                continue;
+            }
+        }
+        found = YES;
+        break;
+    }
+    CFRelease(list);
+    return found;
+}
+
+- (void)spaceOrAppChangedForFullscreen:(NSNotification *)note {
+    (void)note;
+    [self refreshFullscreenState];
+}
+
+- (void)refreshFullscreenState {
+    BOOL shouldHide = NO;
+    if (self.model.observeSystem && self.model.preferences.hideInFullscreen) {
+        shouldHide = [self detectFullscreenWindowOnScreen:[self targetScreen]];
+    }
+    if (shouldHide == self.fullscreenActive) return;
+    self.fullscreenActive = shouldHide;
+
+    if (shouldHide) {
+        [self.autoShowDelayTimer invalidate];
+        self.autoShowDelayTimer = nil;
+        [self.labelWindow hideTooltip];
+        if (self.windowPreviewController.isVisible) {
+            [self.windowPreviewController dismissAnimated:NO];
+        }
+        if (self.stackController.isExpanded && self.stackController.openedByHover) {
+            [self.stackController dismissAnimated:NO];
+        }
+        if (!self.pointerInsideDock) {
+            [self startAutoHide];
+        } else {
+            [self scheduleAutoHideIfNeeded];
+        }
+    } else if (!self.model.preferences.autohide) {
+        [self.autoHideGraceTimer invalidate];
+        self.autoHideGraceTimer = nil;
+        [self startAutoShow];
+    }
+}
+
 - (void)startAutoShow {
     if (self.autoHideRevealed && self.autoHideAnim.to <= 0.001f) return;
     self.autoHideRevealed = YES;
@@ -1141,7 +1253,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 }
 
 - (void)startAutoHide {
-    if (!self.model.preferences.autohide) return;
+    if (![self effectiveAutoHideEnabled]) return;
     if (self.isMagnificationFrozen ||
         self.stackController.isExpanded ||
         self.appGroupController.isExpanded ||
@@ -1176,7 +1288,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 }
 
 - (void)scheduleAutoHideIfNeeded {
-    if (!self.model.preferences.autohide || !self.autoHideRevealed) return;
+    if (![self effectiveAutoHideEnabled] || !self.autoHideRevealed) return;
     if (self.autoHideGraceTimer) return;
     __weak typeof(self) weakSelf = self;
     self.autoHideGraceTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:NO block:^(NSTimer * _Nonnull timer) {
@@ -1358,7 +1470,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     BOOL inPreviewBridge = [self.windowPreviewController containsOrBridgesScreenPoint:screenPt];
     BOOL inStackBridge = [self.stackController containsOrBridgesScreenPoint:screenPt];
 
-    if (self.model.preferences.autohide) {
+    if ([self effectiveAutoHideEnabled]) {
         if (!self.autoHideRevealed) {
             if ([self isPointAtAutohideTriggerEdge:screenPt screen:screen]) {
                 if (!self.autoShowDelayTimer) {
@@ -2559,7 +2671,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (NSDragOperation)dockViewDraggingUpdated:(id<NSDraggingInfo>)sender {
     NSPoint screenPt = [self.dockWindow convertPointToScreen:sender.draggingLocation];
-    if (self.model.preferences.autohide && !self.autoHideRevealed) {
+    if ([self effectiveAutoHideEnabled] && !self.autoHideRevealed) {
         [self startAutoShow];
     }
     [self dockViewMouseMovedAtScreenPoint:screenPt];
@@ -2905,7 +3017,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                                           hiddenWhileAnimating:entry.animating
                                                       animated:animated];
     }
-    if (self.model.preferences.autohide && !self.autoHideRevealed) {
+    if ([self effectiveAutoHideEnabled] && !self.autoHideRevealed) {
         [self startAutoShow];
     }
     [self wakeupAnimationLoop];
@@ -2999,7 +3111,12 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 - (void)actionsDidChangeDockPreferences:(DKActions *)actions {
     (void)actions;
     DKPreferences *p = self.model.preferences;
-    if (!p.autohide) {
+    if (self.model.observeSystem && p.hideInFullscreen) {
+        self.fullscreenActive = [self detectFullscreenWindowOnScreen:[self targetScreen]];
+    } else {
+        self.fullscreenActive = NO;
+    }
+    if (![self effectiveAutoHideEnabled]) {
         [self.autoHideGraceTimer invalidate];
         self.autoHideGraceTimer = nil;
         [self.autoShowDelayTimer invalidate];

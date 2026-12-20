@@ -32,6 +32,7 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) float largeSize;
 @property (nonatomic, assign) BOOL magnification;
 @property (nonatomic, assign) BOOL autohide;
+@property (nonatomic, assign) BOOL hideInFullscreen;        // Auto-hide Cove whenever an app/video fills the screen (default YES)
 @property (nonatomic, assign) float autohideDelay;        // default 0.2s
 @property (nonatomic, assign) float autohideTimeModifier; // default 1.0 (maps to autoHideSpeed ~60ms)
 @property (nonatomic, assign) DKMinimizeEffect minimizeEffect;
@@ -63,6 +64,11 @@ extern NSString * const DKPreferencesDidChangeNotification;
 
 // Helper to compute effective autoHideSpeed in ms from autohideTimeModifier
 - (float)effectiveAutoHideSpeedMs;
+
+// Launch at Login via per-user launchd LaunchAgent (~/Library/LaunchAgents/com.william.cove.plist)
++ (NSString *)launchAgentPlistPath;
++ (BOOL)isLaunchAtLoginEnabled;
++ (BOOL)setLaunchAtLoginEnabled:(BOOL)enabled error:(NSError * _Nullable * _Nullable)outError;
 
 @end
 
