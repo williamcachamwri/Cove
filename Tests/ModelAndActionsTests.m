@@ -310,7 +310,91 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert([DKAppMenuProvider isStandardDockSystemMenuTitle:@"Tùy chọn"] == YES);
     assert([DKAppMenuProvider isStandardDockSystemMenuTitle:@"New Incognito Window"] == NO);
 
-    // Live Clock icon & Broken (?) tile detection + automatic recovery
+    // Block 2: Exact 1:1 Unpinned App Launch (350ms 0.1->1.0 grow/fade), In-Place Recent <-> Running, 500ms Death Collapse, Multi-Instance & showRecentCount
+    reloaded.showRecents = YES;
+    reloaded.showRecentCount = 2;
+    reloaded.launchAnimation = YES;
+    double t0 = 10000.0;
+    DKTile *u1 = [model simulateUnpinnedAppWillLaunchWithBundleID:@"com.test.unpinned1"
+                                                             path:rfDirA
+                                                            label:@"Unpinned1"
+                                                              pid:70001
+                                                             atMs:t0];
+    assert(u1 != nil);
+    assert(u1.launching == YES);
+    assert(u1.running == NO); // indicator withheld until AppLaunchComplete
+    assert(fabsf(u1.scaleAnim.to - 1.0f) < 1e-4f);
+    assert(fabsf(u1.blendAnim.to - 1.0f) < 1e-4f);
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        assert(fabsf(u1.scaleAnim.from - DK_APP_LAUNCH_START_SCALE) < 1e-4f);
+        assert(fabs(u1.scaleAnim.durationMs - DK_APP_LAUNCH_ANIM_MS) < 1e-3);
+        assert(fabsf(u1.blendAnim.from - 0.0f) < 1e-4f);
+    }
+    assert(model.recentSeparatorTile != nil);
+
+    // Complete launch -> indicator turns ON
+    [model simulateUnpinnedAppDidLaunchWithPID:70001 bundleID:@"com.test.unpinned1"];
+    assert(u1.running == YES);
+    assert(u1.launching == NO);
+
+    // Multi-instance: second PID with same bundleID gets its own live tile
+    DKTile *u1Second = [model simulateUnpinnedAppWillLaunchWithBundleID:@"com.test.unpinned1"
+                                                                   path:rfDirA
+                                                                  label:@"Unpinned1"
+                                                                    pid:70002
+                                                                   atMs:t0 + 50.0];
+    assert(u1Second != nil && u1Second != u1);
+    [model simulateUnpinnedAppDidLaunchWithPID:70002 bundleID:@"com.test.unpinned1"];
+    // Terminate 2nd instance -> collapses in 500ms while 1st stays running
+    [model simulateUnpinnedAppDidTerminateWithPID:70002 bundleID:@"com.test.unpinned1" atMs:t0 + 100.0];
+    assert(u1Second.exiting == YES);
+    assert(fabsf(u1Second.scaleAnim.to - 0.0f) < 1e-4f);
+    assert([model hasExitingTiles] == YES);
+    assert([model pruneCompletedExitingTilesAtMs:t0 + 700.0] == YES);
+    assert([model indexOfTile:u1Second] == NSNotFound);
+
+    // Terminate last running instance with showRecents=YES -> in-place convert to RecentApp (exact same tile object!)
+    [model simulateUnpinnedAppDidTerminateWithPID:70001 bundleID:@"com.test.unpinned1" atMs:t0 + 800.0];
+    assert(u1.kind == DKTileKindRecentApp);
+    assert(u1.running == NO);
+    assert([model indexOfTile:u1] != NSNotFound);
+
+    // Re-launch from Recent -> promotes exact same tile object back in-place!
+    DKTile *u1Re = [model simulateUnpinnedAppWillLaunchWithBundleID:@"com.test.unpinned1"
+                                                               path:rfDirA
+                                                              label:@"Unpinned1"
+                                                                pid:70003
+                                                               atMs:t0 + 900.0];
+    assert(u1Re == u1);
+    assert(u1.kind == DKTileKindApplication);
+    [model simulateUnpinnedAppDidLaunchWithPID:70003 bundleID:@"com.test.unpinned1"];
+    [model simulateUnpinnedAppDidTerminateWithPID:70003 bundleID:@"com.test.unpinned1" atMs:t0 + 1000.0];
+
+    // Exceed showRecentCount=2 -> oldest recent (u1) evicts via 500ms death collapse!
+    DKTile *u2 = [model simulateUnpinnedAppWillLaunchWithBundleID:@"com.test.unpinned2" path:rfDirB label:@"U2" pid:70004 atMs:t0 + 1100.0];
+    [model simulateUnpinnedAppDidLaunchWithPID:70004 bundleID:@"com.test.unpinned2"];
+    [model simulateUnpinnedAppDidTerminateWithPID:70004 bundleID:@"com.test.unpinned2" atMs:t0 + 1200.0];
+    DKTile *u3 = [model simulateUnpinnedAppWillLaunchWithBundleID:@"com.test.unpinned3" path:tempDir label:@"U3" pid:70005 atMs:t0 + 1300.0];
+    [model simulateUnpinnedAppDidLaunchWithPID:70005 bundleID:@"com.test.unpinned3"];
+    [model simulateUnpinnedAppDidTerminateWithPID:70005 bundleID:@"com.test.unpinned3" atMs:t0 + 1400.0];
+    (void)u2; (void)u3;
+    assert(u1.exiting == YES);
+    assert([model pruneCompletedExitingTilesAtMs:t0 + 2000.0] == YES);
+    assert([model indexOfTile:u1] == NSNotFound);
+
+    // With showRecents = NO, terminating last unpinned app collapses both tile & recentSeparator over 500ms
+    reloaded.showRecents = NO;
+    DKTile *u4 = [model simulateUnpinnedAppWillLaunchWithBundleID:@"com.test.unpinned4" path:rfDirA label:@"U4" pid:70006 atMs:t0 + 2100.0];
+    [model simulateUnpinnedAppDidLaunchWithPID:70006 bundleID:@"com.test.unpinned4"];
+    [model simulateUnpinnedAppDidTerminateWithPID:70006 bundleID:@"com.test.unpinned4" atMs:t0 + 2200.0];
+    assert(u4.exiting == YES);
+    assert(model.recentSeparatorTile != nil && model.recentSeparatorTile.exiting == YES);
+    assert([model pruneCompletedExitingTilesAtMs:t0 + 2800.0] == YES);
+    assert([model indexOfTile:u4] == NSNotFound);
+    assert(model.recentSeparatorTile == nil);
+    reloaded.showRecents = YES;
+
+    // Block 4: Live Clock icon & Broken (?) tile detection + automatic recovery
     NSImage *clockImg = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:YES];
     assert(clockImg != nil && clockImg.size.width >= 256.0 && clockImg.size.height >= 256.0);
     DKTile *clockTile = [[DKTile alloc] initWithKind:DKTileKindApplication];

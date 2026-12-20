@@ -39,6 +39,7 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) BOOL launchAnimation;
 @property (nonatomic, assign) BOOL showProcessIndicators;
 @property (nonatomic, assign) BOOL showRecents;
+@property (nonatomic, assign) NSInteger showRecentCount;    // com.apple.dock "show-recent-count" (default 3, range 1..10)
 @property (nonatomic, assign) BOOL showMiniPlayer;        // Inline Now Playing Mini Player (auto-hides when idle)
 @property (nonatomic, assign) BOOL showMessagesPill;      // Inline Messages unread contact avatars pill
 @property (nonatomic, assign) NSInteger maxMessagesAvatars; // 1..3 unread avatars shown beside Messages (default 2)

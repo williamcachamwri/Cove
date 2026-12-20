@@ -184,6 +184,9 @@ typedef enum DKBounceMode {
 #define DK_PRESS_SCALE_DURATION_MS   250.0   // -[Tile beginPressScale] @ 0x10002e5d0
 #define DK_LAUNCH_BOUNCE_HALF_MS     350.0f  // -[DockBar handleDockEventAppLaunch:...] @ 0x10008e140
 #define DK_LAUNCH_BOUNCE_MAX_MS      120000.0 // -[DockBar handleDockEventAppLaunch:...] @ 0x10008e15c
+#define DK_APP_LAUNCH_ANIM_MS        350.0   // -[DockBar handleDockEventAppLaunch:...] @ 0x10008e0a0 (0x100258680)
+#define DK_APP_LAUNCH_START_SCALE    0.1f    // -[DockBar handleDockEventAppLaunch:...] @ 0x10008e098 (0x100258268)
+#define DK_APP_DEATH_ANIM_MS         500.0   // -[DockBar handleDockEventAppDeath:...] @ 0x10008ead8 (0x100258068)
 #define DK_INDICATOR_SIZE_THRESHOLD  33.0f   // -[DOCKIndicatorLayer updateIndicatorForSize:] @ 0x10000ab48
 #define DK_FLOOR_EDGE_GAP            5.0f    // -[_TtC8DockCore16ModernFloorLayer ...] @ 0x1000ea28c
 #define DK_FAN_ARC_RADIUS            3000.0  // -[DOCKStackFanLayer layout] @ 0x100072230

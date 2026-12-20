@@ -1,7 +1,5 @@
 #import "DKDockModel.h"
 
-static const NSUInteger kMaxRecentApps = 3;
-
 @interface DKDockModel ()
 @property (nonatomic, strong, readwrite) DKPreferences *preferences;
 @property (nonatomic, strong, readwrite) DKTrashMonitor *trashMonitor;
@@ -15,12 +13,14 @@ static const NSUInteger kMaxRecentApps = 3;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *pinnedAppTiles;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *runningUnpinnedTiles;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *recentAppTiles;
+@property (nonatomic, strong) NSMutableArray<DKTile *> *exitingMiddleTiles;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *otherTiles;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *minimizedWindowTiles;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *minimizedHiddenPIDs;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *composedTiles;
 @property (nonatomic, strong, nullable) NSTimer *calendarTimer;
 @property (nonatomic, strong, nullable) NSTimer *clockTimer;
+@property (nonatomic, strong, nullable) NSTimer *exitPruneTimer;
 @property (nonatomic, assign) BOOL liveClockPaused;
 @property (nonatomic, assign) NSInteger lastCalendarDay;
 @end
@@ -39,6 +39,7 @@ static const NSUInteger kMaxRecentApps = 3;
         _pinnedAppTiles = [NSMutableArray array];
         _runningUnpinnedTiles = [NSMutableArray array];
         _recentAppTiles = [NSMutableArray array];
+        _exitingMiddleTiles = [NSMutableArray array];
         _otherTiles = [NSMutableArray array];
         _minimizedWindowTiles = [NSMutableArray array];
         _minimizedHiddenPIDs = [NSMutableSet set];
@@ -128,6 +129,8 @@ static const NSUInteger kMaxRecentApps = 3;
     self.calendarTimer = nil;
     [self.clockTimer invalidate];
     self.clockTimer = nil;
+    [self.exitPruneTimer invalidate];
+    self.exitPruneTimer = nil;
     if (self.observeSystem) {
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     }
@@ -228,6 +231,59 @@ static const NSUInteger kMaxRecentApps = 3;
     }
 }
 
+- (NSUInteger)effectiveMaxRecentApps {
+    NSInteger c = self.preferences.showRecentCount;
+    return (NSUInteger)MIN(10, MAX(1, c > 0 ? c : 3));
+}
+
+- (BOOL)hasExitingTiles {
+    return self.exitingMiddleTiles.count > 0 || (self.recentSeparatorTile != nil && self.recentSeparatorTile.exiting);
+}
+
+- (void)scheduleExitPruneTimer {
+    [self.exitPruneTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.exitPruneTimer = [NSTimer scheduledTimerWithTimeInterval:(DK_APP_DEATH_ANIM_MS + 45.0) / 1000.0
+                                                          repeats:NO
+                                                            block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.exitPruneTimer = nil;
+        [s pruneCompletedExitingTilesAtMs:CACurrentMediaTime() * 1000.0];
+    }];
+}
+
+- (BOOL)pruneCompletedExitingTilesAtMs:(double)nowMs {
+    BOOL prunedAny = NO;
+    for (NSInteger i = (NSInteger)self.exitingMiddleTiles.count - 1; i >= 0; --i) {
+        DKTile *t = self.exitingMiddleTiles[(NSUInteger)i];
+        DKFloatAnim sa = t.scaleAnim;
+        DKFloatAnim ba = t.blendAnim;
+        DKFloatAnim qa = t.squeezeAnim;
+        BOOL done = DKFloatAnimUpdate(&sa, nowMs) && DKFloatAnimUpdate(&ba, nowMs) && DKFloatAnimUpdate(&qa, nowMs);
+        if (done || (sa.now <= 0.002f && ba.now <= 0.002f)) {
+            [self.exitingMiddleTiles removeObjectAtIndex:(NSUInteger)i];
+            prunedAny = YES;
+        }
+    }
+    if (self.recentSeparatorTile && self.recentSeparatorTile.exiting) {
+        DKFloatAnim sa = self.recentSeparatorTile.scaleAnim;
+        DKFloatAnim ba = self.recentSeparatorTile.blendAnim;
+        BOOL done = DKFloatAnimUpdate(&sa, nowMs) && DKFloatAnimUpdate(&ba, nowMs);
+        if ((done || sa.now <= 0.002f) && self.runningUnpinnedTiles.count == 0 &&
+            (!self.preferences.showRecents || self.recentAppTiles.count == 0) &&
+            self.exitingMiddleTiles.count == 0) {
+            self.recentSeparatorTile = nil;
+            prunedAny = YES;
+        }
+    }
+    if (prunedAny) {
+        [self recomposeTilesAndNotifyAnimate:NO slidePositions:NO];
+    }
+    return prunedAny;
+}
+
 - (void)rebuildFromPreferences {
     [self.pinnedAppTiles removeAllObjects];
     [self.otherTiles removeAllObjects];
@@ -253,24 +309,52 @@ static const NSUInteger kMaxRecentApps = 3;
 }
 
 - (void)recomposeTilesAndNotifyAnimate:(BOOL)animate {
+    [self recomposeTilesAndNotifyAnimate:animate slidePositions:NO];
+}
+
+- (void)recomposeTilesAndNotifyAnimate:(BOOL)animate slidePositions:(BOOL)slidePositions {
     [self.composedTiles removeAllObjects];
     [self.composedTiles addObject:self.finderTile];
     [self.composedTiles addObjectsFromArray:self.pinnedAppTiles];
 
-    // Running unpinned apps + recents section (when showRecents is ON or unpinned running apps exist)
+    // Running unpinned apps + recents section + exiting middle tiles (animating 500ms Dock.app collapse)
     NSMutableArray<DKTile *> *middleApps = [NSMutableArray array];
     [middleApps addObjectsFromArray:self.runningUnpinnedTiles];
     if (self.preferences.showRecents) {
+        NSUInteger maxRec = [self effectiveMaxRecentApps];
+        NSUInteger addedRec = 0;
         for (DKTile *r in self.recentAppTiles) {
-            if (middleApps.count >= kMaxRecentApps + self.runningUnpinnedTiles.count) break;
+            if (addedRec >= maxRec) break;
             [middleApps addObject:r];
+            addedRec++;
         }
     }
+    BOOL hasLiveMiddle = (middleApps.count > 0);
+    if (self.exitingMiddleTiles.count > 0) {
+        [middleApps addObjectsFromArray:self.exitingMiddleTiles];
+    }
 
+    double nowMs = CACurrentMediaTime() * 1000.0;
     if (middleApps.count > 0) {
         if (!self.recentSeparatorTile) {
             self.recentSeparatorTile = [[DKTile alloc] initWithKind:DKTileKindRecentSeparator];
             self.recentSeparatorTile.identifier = @"dk.separator.recent";
+            if (animate && hasLiveMiddle && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+                [self.recentSeparatorTile animateScaleFrom:0.0f to:DK_SEPARATOR_SCALE atMs:nowMs durationMs:DK_APP_LAUNCH_ANIM_MS];
+                [self.recentSeparatorTile animateBlendFrom:0.0f to:1.0f atMs:nowMs durationMs:DK_APP_LAUNCH_ANIM_MS];
+            } else {
+                [self.recentSeparatorTile setScaleImmediate:DK_SEPARATOR_SCALE];
+                [self.recentSeparatorTile setBlendImmediate:1.0f];
+            }
+        } else if (hasLiveMiddle && self.recentSeparatorTile.exiting) {
+            // Cancel collapse if a new unpinned/recent app appeared before 500ms completed
+            self.recentSeparatorTile.exiting = NO;
+            [self.recentSeparatorTile animateScaleTo:DK_SEPARATOR_SCALE atMs:nowMs durationMs:DK_APP_LAUNCH_ANIM_MS];
+            [self.recentSeparatorTile animateBlendTo:1.0f atMs:nowMs durationMs:DK_APP_LAUNCH_ANIM_MS];
+        } else if (!hasLiveMiddle && !self.recentSeparatorTile.exiting) {
+            self.recentSeparatorTile.exiting = YES;
+            [self.recentSeparatorTile animateScaleTo:0.0f atMs:nowMs durationMs:DK_APP_DEATH_ANIM_MS];
+            [self.recentSeparatorTile animateBlendTo:0.0f atMs:nowMs durationMs:DK_APP_DEATH_ANIM_MS];
         }
         [self.composedTiles addObject:self.recentSeparatorTile];
         [self.composedTiles addObjectsFromArray:middleApps];
@@ -283,11 +367,13 @@ static const NSUInteger kMaxRecentApps = 3;
     [self.composedTiles addObjectsFromArray:self.minimizedWindowTiles];
     [self.composedTiles addObject:self.trashTile];
 
-    // Update target positionUnit on every tile (cumulative scale * squeeze)
+    // Update target steady-state positionUnit on every tile (cumulative steady scale * squeeze).
+    // For reorders (slidePositions == YES), slide positionUnitAnim over DK_MOVE_SPEED_MS (270ms).
+    // For grow/shrink insertions & collapses, set steady positionUnit immediately so
+    // DKDockBarController's live (liveW - steadyW) offset expands/collapses slots with 0.0px jump!
     float unit = 0.0f;
-    double nowMs = CACurrentMediaTime() * 1000.0;
     for (DKTile *t in self.composedTiles) {
-        if (animate && t.positionUnitAnim.now > 0.0f && fabsf(t.positionUnitAnim.now - unit) > 0.001f) {
+        if (animate && slidePositions && t.positionUnitAnim.now > 0.0f && fabsf(t.positionUnitAnim.now - unit) > 0.001f) {
             [t animatePositionUnitTo:unit atMs:nowMs durationMs:DK_MOVE_SPEED_MS];
         } else {
             [t setPositionUnitImmediate:unit];
@@ -372,19 +458,29 @@ static const NSUInteger kMaxRecentApps = 3;
         t.layer.dimmedForHiddenApp = NO;
     }
 
-    NSMutableDictionary<NSString *, DKTile *> *existingUnpinned = [NSMutableDictionary dictionary];
+    // Match existing unpinned tiles by PID first (supports multiple instances of the same app!),
+    // with bundleID fallback for pre-launch stubs that didn't have a PID yet.
+    NSMutableDictionary<NSNumber *, DKTile *> *existingByPID = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, DKTile *> *existingStubByBID = [NSMutableDictionary dictionary];
     for (DKTile *t in self.runningUnpinnedTiles) {
-        if (t.bundleIdentifier) existingUnpinned[t.bundleIdentifier] = t;
+        if (t.processPID > 0) {
+            existingByPID[@(t.processPID)] = t;
+        } else if (t.bundleIdentifier.length > 0 && !existingStubByBID[t.bundleIdentifier]) {
+            existingStubByBID[t.bundleIdentifier] = t;
+        }
     }
     NSMutableArray<DKTile *> *nextUnpinned = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *matchedPinnedPIDs = [NSMutableSet set];
+    double nowMs = CACurrentMediaTime() * 1000.0;
 
     for (NSRunningApplication *app in running) {
         if (![self shouldDisplayRunningApplication:app]) continue;
         NSString *bid = app.bundleIdentifier;
+        pid_t pid = app.processIdentifier;
         if ([bid isEqualToString:@"com.apple.finder"]) {
-            self.finderTile.processPID = app.processIdentifier;
+            self.finderTile.processPID = pid;
             self.finderTile.running = YES;
-            self.finderTile.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(app.processIdentifier)];
+            self.finderTile.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(pid)];
             self.finderTile.layer.dimmedForHiddenApp = [self shouldDimTileForHiddenApp:app];
             continue;
         }
@@ -405,21 +501,25 @@ static const NSUInteger kMaxRecentApps = 3;
             }
             if ((bid.length > 0 && [t.bundleIdentifier isEqualToString:bid]) ||
                 (app.bundleURL.path.length > 0 && [t.path isEqualToString:app.bundleURL.path])) {
-                matched = t;
-                break;
+                // Only claim the pinned tile if another instance hasn't already claimed it
+                if (t.processPID == 0 || t.processPID == pid) {
+                    matched = t;
+                    break;
+                }
             }
         }
         if (matched) {
             matched.running = YES;
-            matched.processPID = app.processIdentifier;
-            matched.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(app.processIdentifier)];
+            matched.processPID = pid;
+            matched.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(pid)];
             matched.layer.dimmedForHiddenApp = [self shouldDimTileForHiddenApp:app];
+            [matchedPinnedPIDs addObject:@(pid)];
             continue;
         }
         if (matchedGroup) {
             matchedGroup.running = YES;
             if (matchedGroup.processPID <= 0) {
-                matchedGroup.processPID = app.processIdentifier;
+                matchedGroup.processPID = pid;
             }
             if (bid.length > 0) {
                 [self removeRecentWithBundleID:bid];
@@ -427,12 +527,29 @@ static const NSUInteger kMaxRecentApps = 3;
             continue;
         }
 
-        // Remove from recents if now actively running
-        if (bid.length > 0) {
-            [self removeRecentWithBundleID:bid];
+        // 1. Existing unpinned tile by exact PID (preserves multi-instance tiles cleanly)
+        DKTile *unpinned = existingByPID[@(pid)];
+        if (unpinned) {
+            [existingByPID removeObjectForKey:@(pid)];
         }
-
-        DKTile *unpinned = bid ? existingUnpinned[bid] : nil;
+        // 2. Pre-launch stub by bundleID (or promoted in-place from recentAppTiles!)
+        if (!unpinned && bid.length > 0) {
+            unpinned = existingStubByBID[bid];
+            if (unpinned) {
+                [existingStubByBID removeObjectForKey:bid];
+            }
+        }
+        if (!unpinned && bid.length > 0) {
+            // In-place promote from recentAppTiles (0x10004593c convertFromRecentTile)
+            for (NSUInteger ri = 0; ri < self.recentAppTiles.count; ++ri) {
+                if ([self.recentAppTiles[ri].bundleIdentifier isEqualToString:bid]) {
+                    unpinned = self.recentAppTiles[ri];
+                    [self.recentAppTiles removeObjectAtIndex:ri];
+                    unpinned.kind = DKTileKindApplication;
+                    break;
+                }
+            }
+        }
         if (!unpinned) {
             unpinned = [[DKTile alloc] initWithKind:DKTileKindApplication];
             unpinned.bundleIdentifier = bid;
@@ -440,17 +557,30 @@ static const NSUInteger kMaxRecentApps = 3;
             unpinned.label = app.localizedName ?: (app.bundleURL.lastPathComponent.stringByDeletingPathExtension ?: @"App");
             unpinned.pinned = NO;
             [unpinned refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+            // If sync discovered a newly appeared unpinned app after start, animate 350ms Dock.app grow-in
+            if (self.composedTiles.count > 0) {
+                [unpinned beginUnpinnedLaunchAnimationAtMs:nowMs];
+            }
         }
-        unpinned.running = YES;
-        unpinned.processPID = app.processIdentifier;
-        unpinned.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(app.processIdentifier)];
+        // Remove any lingering duplicate in recentAppTiles or exitingMiddleTiles
+        if (bid.length > 0) {
+            [self removeRecentWithBundleID:bid];
+        }
+        if (unpinned.exiting) {
+            [self.exitingMiddleTiles removeObjectIdenticalTo:unpinned];
+            [unpinned beginUnpinnedLaunchAnimationAtMs:nowMs];
+        }
+        unpinned.running = !unpinned.launching || !self.preferences.launchAnimation;
+        unpinned.processPID = pid;
+        unpinned.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(pid)];
         unpinned.layer.dimmedForHiddenApp = [self shouldDimTileForHiddenApp:app];
         [nextUnpinned addObject:unpinned];
     }
 
+    (void)matchedPinnedPIDs;
     self.runningUnpinnedTiles = nextUnpinned;
     [self applyFrontmostApplication:NSWorkspace.sharedWorkspace.frontmostApplication notify:NO];
-    [self recomposeTilesAndNotifyAnimate:YES];
+    [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
 }
 
 - (void)applyFrontmostApplication:(nullable NSRunningApplication *)front notify:(BOOL)notify {
@@ -543,38 +673,215 @@ static const NSUInteger kMaxRecentApps = 3;
     }
 }
 
+- (nullable DKTile *)pinnedTileForBundleID:(nullable NSString *)bundleID path:(nullable NSString *)path {
+    if ([bundleID isEqualToString:@"com.apple.finder"]) return self.finderTile;
+    for (DKTile *t in self.pinnedAppTiles) {
+        if (t.kind == DKTileKindAppGroup) {
+            for (DKTileRecord *member in t.groupItems) {
+                if ((bundleID.length > 0 && [member.bundleIdentifier isEqualToString:bundleID]) ||
+                    (path.length > 0 && [member.path isEqualToString:path])) {
+                    return t;
+                }
+            }
+            continue;
+        }
+        if ((bundleID.length > 0 && [t.bundleIdentifier isEqualToString:bundleID]) ||
+            (path.length > 0 && [t.path isEqualToString:path])) {
+            return t;
+        }
+    }
+    return nil;
+}
+
+- (DKTile *)simulateUnpinnedAppWillLaunchWithBundleID:(NSString *)bundleID
+                                                 path:(nullable NSString *)path
+                                                label:(NSString *)label
+                                                  pid:(pid_t)pid
+                                                 atMs:(double)nowMs {
+    // 1. Check if already in recentAppTiles -> in-place promote (0x10004593c convertFromRecentTile)
+    DKTile *tile = nil;
+    for (NSUInteger i = 0; i < self.recentAppTiles.count; ++i) {
+        DKTile *cand = self.recentAppTiles[i];
+        if ((bundleID.length > 0 && [cand.bundleIdentifier isEqualToString:bundleID]) ||
+            (path.length > 0 && [cand.path isEqualToString:path])) {
+            tile = cand;
+            [self.recentAppTiles removeObjectAtIndex:i];
+            break;
+        }
+    }
+
+    if (tile) {
+        tile.kind = DKTileKindApplication;
+        tile.exiting = NO;
+        tile.launching = YES;
+        tile.running = !self.preferences.launchAnimation;
+        tile.processPID = pid;
+        [self.runningUnpinnedTiles addObject:tile];
+        [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
+    } else {
+        // 2. Check if already mid-exit in exitingMiddleTiles -> revive smoothly in place
+        for (NSUInteger i = 0; i < self.exitingMiddleTiles.count; ++i) {
+            DKTile *cand = self.exitingMiddleTiles[i];
+            if ((bundleID.length > 0 && [cand.bundleIdentifier isEqualToString:bundleID]) ||
+                (path.length > 0 && [cand.path isEqualToString:path])) {
+                tile = cand;
+                [self.exitingMiddleTiles removeObjectAtIndex:i];
+                break;
+            }
+        }
+        if (!tile) {
+            tile = [[DKTile alloc] initWithKind:DKTileKindApplication];
+            tile.bundleIdentifier = bundleID;
+            tile.path = path;
+            tile.label = label.length > 0 ? label : @"App";
+            tile.pinned = NO;
+            [tile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+        }
+        tile.kind = DKTileKindApplication;
+        tile.launching = YES;
+        tile.running = !self.preferences.launchAnimation; // Indicator added on AppLaunchComplete (0x10008e6e4)
+        tile.processPID = pid;
+        [tile beginUnpinnedLaunchAnimationAtMs:nowMs];
+        [self.runningUnpinnedTiles addObject:tile];
+        [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
+    }
+
+    if (tile && !tile.suppressesLaunchBounce &&
+        [self.delegate respondsToSelector:@selector(dockModel:tileDidStartLaunching:)]) {
+        [self.delegate dockModel:self tileDidStartLaunching:tile];
+    }
+    return tile;
+}
+
+- (void)simulateUnpinnedAppDidLaunchWithPID:(pid_t)pid bundleID:(NSString *)bundleID {
+    DKTile *tile = (pid > 0 ? [self tileForPID:pid] : nil) ?: [self tileForBundleIdentifier:bundleID];
+    if (tile) {
+        tile.launching = NO;
+        tile.running = YES;
+        if (pid > 0) tile.processPID = pid;
+        if ([self.delegate respondsToSelector:@selector(dockModel:tileDidFinishLaunching:)]) {
+            [self.delegate dockModel:self tileDidFinishLaunching:tile];
+        }
+        if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+            [self.delegate dockModelDidUpdateIcons:self];
+        }
+    }
+}
+
+- (void)simulateUnpinnedAppDidTerminateWithPID:(pid_t)pid bundleID:(NSString *)bundleID atMs:(double)nowMs {
+    DKTile *dying = nil;
+    for (NSUInteger i = 0; i < self.runningUnpinnedTiles.count; ++i) {
+        DKTile *cand = self.runningUnpinnedTiles[i];
+        if ((pid > 0 && cand.processPID == pid) ||
+            (pid <= 0 && bundleID.length > 0 && [cand.bundleIdentifier isEqualToString:bundleID])) {
+            dying = cand;
+            [self.runningUnpinnedTiles removeObjectAtIndex:i];
+            break;
+        }
+    }
+    if (!dying && bundleID.length > 0) {
+        for (NSUInteger i = 0; i < self.runningUnpinnedTiles.count; ++i) {
+            DKTile *cand = self.runningUnpinnedTiles[i];
+            if ([cand.bundleIdentifier isEqualToString:bundleID]) {
+                dying = cand;
+                [self.runningUnpinnedTiles removeObjectAtIndex:i];
+                break;
+            }
+        }
+    }
+    if (!dying) return;
+
+    BOOL hasOtherRunningSameBID = NO;
+    if (dying.bundleIdentifier.length > 0) {
+        for (DKTile *other in self.runningUnpinnedTiles) {
+            if ([other.bundleIdentifier isEqualToString:dying.bundleIdentifier]) {
+                hasOtherRunningSameBID = YES;
+                break;
+            }
+        }
+    }
+
+    BOOL keepAsRecent = self.preferences.showRecents &&
+                        !hasOtherRunningSameBID &&
+                        dying.path.length > 0 &&
+                        ![dying.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier];
+
+    if (keepAsRecent) {
+        // Exact Dock.app 0x10005b604 -> 0x100045b50: in-place convertToRecentTile (zero pop/flicker!)
+        if (dying.bundleIdentifier.length > 0) {
+            [self removeRecentWithBundleID:dying.bundleIdentifier];
+        }
+        dying.kind = DKTileKindRecentApp;
+        dying.running = NO;
+        dying.launching = NO;
+        dying.processPID = 0;
+        dying.activeFrontmost = NO;
+        dying.layer.activeFrontmost = NO;
+        [dying cancelBounceImmediately];
+        [self.recentAppTiles insertObject:dying atIndex:0];
+
+        NSUInteger maxRec = [self effectiveMaxRecentApps];
+        while (self.recentAppTiles.count > maxRec) {
+            // Exact Dock.app 0x1000911f0 handleDockEventRecentFileTileRemoved: 500ms shrink + fade
+            DKTile *evicted = self.recentAppTiles.lastObject;
+            [self.recentAppTiles removeLastObject];
+            [evicted beginDeathCollapseAnimationAtMs:nowMs];
+            [self.exitingMiddleTiles addObject:evicted];
+            [self scheduleExitPruneTimer];
+        }
+        [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
+    } else {
+        // Exact Dock.app 0x10008e968 handleDockEventAppDeath: 500ms shrink + fade + collapse
+        [dying beginDeathCollapseAnimationAtMs:nowMs];
+        [self.exitingMiddleTiles addObject:dying];
+        [self scheduleExitPruneTimer];
+        [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
+    }
+}
+
 - (void)workspaceWillLaunch:(NSNotification *)note {
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
     if (!app || app.activationPolicy != NSApplicationActivationPolicyRegular) return;
     if ([app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) return;
 
-    DKTile *tile = [self tileForBundleIdentifier:app.bundleIdentifier];
-    if (!tile && app.bundleIdentifier.length > 0) {
-        // Mirror Dock.app: an unpinned app launched via Finder/Spotlight immediately appears
-        // in the Dock's running section and bounces until launch completes.
-        [self removeRecentWithBundleID:app.bundleIdentifier];
-        tile = [[DKTile alloc] initWithKind:DKTileKindApplication];
-        tile.bundleIdentifier = app.bundleIdentifier;
-        tile.path = app.bundleURL.path;
-        tile.label = app.localizedName ?: (app.bundleURL.lastPathComponent.stringByDeletingPathExtension ?: @"App");
-        tile.pinned = NO;
-        tile.running = NO;
-        tile.processPID = app.processIdentifier;
-        [tile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
-        [self.runningUnpinnedTiles addObject:tile];
-        [self recomposeTilesAndNotifyAnimate:YES];
+    DKTile *pinned = [self pinnedTileForBundleID:app.bundleIdentifier path:app.bundleURL.path];
+    if (pinned && (!pinned.running || pinned.processPID == app.processIdentifier)) {
+        pinned.launching = YES;
+        if (!pinned.suppressesLaunchBounce &&
+            [self.delegate respondsToSelector:@selector(dockModel:tileDidStartLaunching:)]) {
+            [self.delegate dockModel:self tileDidStartLaunching:pinned];
+        }
+        return;
     }
-    if (tile && !tile.suppressesLaunchBounce &&
-        [self.delegate respondsToSelector:@selector(dockModel:tileDidStartLaunching:)]) {
-        [self.delegate dockModel:self tileDidStartLaunching:tile];
+
+    // Check if an unpinned tile for this exact PID already exists
+    if (app.processIdentifier > 0 && [self tileForPID:app.processIdentifier] != nil) {
+        return;
     }
+
+    NSString *label = app.localizedName ?: (app.bundleURL.lastPathComponent.stringByDeletingPathExtension ?: @"App");
+    [self simulateUnpinnedAppWillLaunchWithBundleID:(app.bundleIdentifier ?: @"")
+                                               path:app.bundleURL.path
+                                              label:label
+                                                pid:app.processIdentifier
+                                               atMs:CACurrentMediaTime() * 1000.0];
 }
 
 - (void)workspaceDidLaunch:(NSNotification *)note {
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    if (app) {
+        DKTile *tile = (app.processIdentifier > 0 ? [self tileForPID:app.processIdentifier] : nil)
+            ?: [self tileForBundleIdentifier:app.bundleIdentifier];
+        if (tile) {
+            tile.launching = NO;
+            tile.running = YES;
+            tile.processPID = app.processIdentifier;
+        }
+    }
     [self syncRunningApplications];
     if (app) {
-        DKTile *tile = [self tileForBundleIdentifier:app.bundleIdentifier] ?: [self tileForPID:app.processIdentifier];
+        DKTile *tile = (app.processIdentifier > 0 ? [self tileForPID:app.processIdentifier] : nil)
+            ?: [self tileForBundleIdentifier:app.bundleIdentifier];
         if (tile && [self.delegate respondsToSelector:@selector(dockModel:tileDidFinishLaunching:)]) {
             [self.delegate dockModel:self tileDidFinishLaunching:tile];
         }
@@ -583,38 +890,19 @@ static const NSUInteger kMaxRecentApps = 3;
 
 - (void)workspaceDidTerminate:(NSNotification *)note {
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
-    if (app && app.bundleIdentifier.length > 0 && self.preferences.showRecents) {
-        // If unpinned regular app quit, move it to Recent Apps (max 3)
-        BOOL isPinned = [app.bundleIdentifier isEqualToString:@"com.apple.finder"];
-        for (DKTile *t in self.pinnedAppTiles) {
-            if (t.kind == DKTileKindAppGroup) {
-                for (DKTileRecord *member in t.groupItems) {
-                    if ([member.bundleIdentifier isEqualToString:app.bundleIdentifier]) {
-                        isPinned = YES;
-                        break;
-                    }
-                }
-                if (isPinned) break;
-                continue;
-            }
-            if ([t.bundleIdentifier isEqualToString:app.bundleIdentifier]) {
-                isPinned = YES;
+    if (app) {
+        BOOL handledUnpinned = NO;
+        for (DKTile *t in self.runningUnpinnedTiles) {
+            if ((app.processIdentifier > 0 && t.processPID == app.processIdentifier) ||
+                (app.bundleIdentifier.length > 0 && [t.bundleIdentifier isEqualToString:app.bundleIdentifier])) {
+                handledUnpinned = YES;
                 break;
             }
         }
-        if (!isPinned && app.bundleURL.path.length > 0 && ![app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
-            [self removeRecentWithBundleID:app.bundleIdentifier];
-            DKTile *recent = [[DKTile alloc] initWithKind:DKTileKindRecentApp];
-            recent.bundleIdentifier = app.bundleIdentifier;
-            recent.path = app.bundleURL.path;
-            recent.label = app.localizedName ?: [NSFileManager.defaultManager displayNameAtPath:recent.path];
-            recent.pinned = NO;
-            recent.running = NO;
-            [recent refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
-            [self.recentAppTiles insertObject:recent atIndex:0];
-            while (self.recentAppTiles.count > kMaxRecentApps) {
-                [self.recentAppTiles removeLastObject];
-            }
+        if (handledUnpinned) {
+            [self simulateUnpinnedAppDidTerminateWithPID:app.processIdentifier
+                                                bundleID:(app.bundleIdentifier ?: @"")
+                                                    atMs:CACurrentMediaTime() * 1000.0];
         }
     }
     [self syncRunningApplications];
@@ -734,7 +1022,7 @@ static const NSUInteger kMaxRecentApps = 3;
         [self.pinnedAppTiles removeObjectAtIndex:from];
         [self.pinnedAppTiles insertObject:tile atIndex:(NSUInteger)localTarget];
         [self persistLayout];
-        [self recomposeTilesAndNotifyAnimate:YES];
+        [self recomposeTilesAndNotifyAnimate:YES slidePositions:YES];
         return YES;
     }
 
@@ -751,7 +1039,7 @@ static const NSUInteger kMaxRecentApps = 3;
         [self.otherTiles removeObjectAtIndex:from];
         [self.otherTiles insertObject:tile atIndex:(NSUInteger)localTarget];
         [self persistLayout];
-        [self recomposeTilesAndNotifyAnimate:YES];
+        [self recomposeTilesAndNotifyAnimate:YES slidePositions:YES];
         return YES;
     }
 

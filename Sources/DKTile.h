@@ -72,6 +72,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL pinned;
 @property (nonatomic, assign) BOOL isFinder;
 @property (nonatomic, assign) BOOL broken;   // DOCKFileTile convertToBroken/convertFromBroken (? missing target)
+@property (nonatomic, assign) BOOL exiting;  // Animating 500ms Dock.app death/eviction collapse prior to removal
 
 // Stack / folder preferences
 @property (nonatomic, assign) DKStackShowAs showAs;
@@ -139,8 +140,17 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)animatePositionUnitTo:(float)unit atMs:(double)nowMs durationMs:(double)durationMs;
 - (void)setPositionUnitImmediate:(float)unit;
 - (void)setScaleImmediate:(float)scale;
+- (void)animateScaleFrom:(float)fromScale to:(float)toScale atMs:(double)nowMs durationMs:(double)durationMs;
+- (void)animateScaleTo:(float)toScale atMs:(double)nowMs durationMs:(double)durationMs;
+- (void)setBlendImmediate:(float)blend;
+- (void)animateBlendFrom:(float)fromBlend to:(float)toBlend atMs:(double)nowMs durationMs:(double)durationMs;
+- (void)animateBlendTo:(float)toBlend atMs:(double)nowMs durationMs:(double)durationMs;
 - (void)setSqueezeImmediate:(float)squeeze;
 - (void)animateSqueezeTo:(float)squeeze atMs:(double)nowMs durationMs:(double)durationMs;
+
+// Exact Dock.app unpinned launch (350ms 0.1->1.0 scale + 0->1 alpha) & death collapse (500ms ->0)
+- (void)beginUnpinnedLaunchAnimationAtMs:(double)nowMs;
+- (void)beginDeathCollapseAnimationAtMs:(double)nowMs;
 
 // Advances all active DKFloatAnim/DKFloatRectAnim + bounce; returns YES if still animating
 - (BOOL)tickAnimationsAtMs:(double)nowMs;

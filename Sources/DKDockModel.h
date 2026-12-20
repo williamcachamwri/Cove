@@ -51,6 +51,17 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable DKTile *)addFileURL:(NSURL *)url atOverallIndex:(NSUInteger)targetIndex;
 - (DKTile *)addSpacerSmall:(BOOL)small inOthersSection:(BOOL)inOthers;
 
+// Exact Dock.app unpinned launch/death lifecycle helpers & exiting-tile cleanup
+- (BOOL)pruneCompletedExitingTilesAtMs:(double)nowMs;
+- (BOOL)hasExitingTiles;
+- (DKTile *)simulateUnpinnedAppWillLaunchWithBundleID:(NSString *)bundleID
+                                                 path:(nullable NSString *)path
+                                                label:(NSString *)label
+                                                  pid:(pid_t)pid
+                                                 atMs:(double)nowMs;
+- (void)simulateUnpinnedAppDidLaunchWithPID:(pid_t)pid bundleID:(NSString *)bundleID;
+- (void)simulateUnpinnedAppDidTerminateWithPID:(pid_t)pid bundleID:(NSString *)bundleID atMs:(double)nowMs;
+
 // Live Clock / Calendar & Broken (?) pinned-tile recovery helpers
 - (void)setLiveClockPaused:(BOOL)paused;
 - (void)refreshClockAndCalendarIcons;

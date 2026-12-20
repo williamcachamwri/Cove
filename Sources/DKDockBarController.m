@@ -2100,6 +2100,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             anyAnimating = YES;
         }
         float tilePosUnit = t.positionUnitAnim.now + extraUnitsSoFar;
+        float liveW = t.scaleAnim.now * t.squeezeAnim.now;
+        float steadyW = t.scaleAnim.to * t.squeezeAnim.to;
         inputs[slot].scale = t.scaleAnim.now;
         inputs[slot].squeeze = t.squeezeAnim.now;
         inputs[slot].positionUnit = tilePosUnit;
@@ -2107,9 +2109,11 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         inputs[slot].notifyBounce = (t.bounceMode == DKBounceModeInformational || t.bounceMode == DKBounceModeCritical);
         inputs[slot].fixedCrossSize = false;
         slot++;
+        // Seamless 0.0px-jump offset for growing (350ms launch) & shrinking (500ms death/evict) tiles
+        extraUnitsSoFar += (liveW - steadyW);
 
         if (includeMessagesPill && i == (size_t)msgTileIdx) {
-            float msgAvPos = tilePosUnit + t.scaleAnim.now * t.squeezeAnim.now;
+            float msgAvPos = tilePosUnit + liveW;
             inputs[slot].scale = msgScale;
             inputs[slot].squeeze = msgSqueeze;
             inputs[slot].positionUnit = msgAvPos;
@@ -2216,7 +2220,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             DKFloatRectHeight(fr)
         );
         t.currentFrame = localTileRect;
-        t.layer.showsIndicator = prefs.showProcessIndicators && t.running && (t.kind == DKTileKindApplication || t.kind == DKTileKindAppGroup);
+        t.layer.showsIndicator = prefs.showProcessIndicators && t.running && !t.exiting &&
+                                 (t.kind == DKTileKindApplication || t.kind == DKTileKindAppGroup);
         t.layer.activeFrontmost = t.activeFrontmost;
         t.layer.opacity = (t == self.draggedTile) ? 0.18f : t.blendAnim.now;
 
@@ -2389,6 +2394,16 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
     free(inputs);
     free(outputs);
+
+    // Prune any unpinned/recent tiles whose 500ms Dock.app death collapse just finished
+    if ([self.model hasExitingTiles]) {
+        if ([self.model pruneCompletedExitingTilesAtMs:nowMs]) {
+            [self syncTileSublayers];
+            anyAnimating = YES;
+        } else {
+            anyAnimating = YES;
+        }
+    }
 
     if (!anyAnimating) {
         [self sleepAnimationLoopIfIdle];

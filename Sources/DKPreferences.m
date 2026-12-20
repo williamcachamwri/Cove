@@ -153,6 +153,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _launchAnimation = YES;
         _showProcessIndicators = YES;
         _showRecents = YES;
+        _showRecentCount = 3;
         _showMiniPlayer = YES;
         _showMessagesPill = YES;
         _maxMessagesAvatars = 2;
@@ -226,6 +227,10 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     if ([d objectForKey:@"launchanim"]) self.launchAnimation = [d boolForKey:@"launchanim"];
     if ([d objectForKey:@"show-process-indicators"]) self.showProcessIndicators = [d boolForKey:@"show-process-indicators"];
     if ([d objectForKey:@"show-recents"]) self.showRecents = [d boolForKey:@"show-recents"];
+    if ([d objectForKey:@"show-recent-count"]) {
+        NSInteger rc = [d integerForKey:@"show-recent-count"];
+        self.showRecentCount = MIN(10, MAX(1, rc));
+    }
     if ([d objectForKey:@"show-mini-player"]) self.showMiniPlayer = [d boolForKey:@"show-mini-player"];
     if ([d objectForKey:@"show-messages-pill"]) self.showMessagesPill = [d boolForKey:@"show-messages-pill"];
     if ([d objectForKey:@"max-messages-avatars"]) {
@@ -297,6 +302,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     [d setBool:self.launchAnimation forKey:@"launchanim"];
     [d setBool:self.showProcessIndicators forKey:@"show-process-indicators"];
     [d setBool:self.showRecents forKey:@"show-recents"];
+    [d setInteger:MIN(10, MAX(1, self.showRecentCount)) forKey:@"show-recent-count"];
     [d setBool:self.showMiniPlayer forKey:@"show-mini-player"];
     [d setBool:self.showMessagesPill forKey:@"show-messages-pill"];
     [d setInteger:MIN(3, MAX(1, self.maxMessagesAvatars)) forKey:@"max-messages-avatars"];
@@ -429,6 +435,12 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     }
     if ([sys[@"show-recents"] isKindOfClass:[NSNumber class]]) {
         self.showRecents = [sys[@"show-recents"] boolValue];
+    }
+    if ([sys[@"show-recent-count"] isKindOfClass:[NSNumber class]]) {
+        NSInteger rc = [sys[@"show-recent-count"] integerValue];
+        if (rc >= 1 && rc <= 10) {
+            self.showRecentCount = rc;
+        }
     }
     if ([sys[@"minimize-to-application"] isKindOfClass:[NSNumber class]]) {
         self.minimizeToApplication = [sys[@"minimize-to-application"] boolValue];

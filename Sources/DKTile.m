@@ -633,12 +633,67 @@
     DKFloatAnimSetImmediate(&_scaleAnim, scale);
 }
 
+- (void)animateScaleFrom:(float)fromScale to:(float)toScale atMs:(double)nowMs durationMs:(double)durationMs {
+    DKFloatAnimSetImmediate(&_scaleAnim, fromScale);
+    DKFloatAnimAnimateTo(&_scaleAnim, toScale, nowMs, durationMs);
+}
+
+- (void)animateScaleTo:(float)toScale atMs:(double)nowMs durationMs:(double)durationMs {
+    DKFloatAnimAnimateTo(&_scaleAnim, toScale, nowMs, durationMs);
+}
+
+- (void)setBlendImmediate:(float)blend {
+    DKFloatAnimSetImmediate(&_blendAnim, blend);
+}
+
+- (void)animateBlendFrom:(float)fromBlend to:(float)toBlend atMs:(double)nowMs durationMs:(double)durationMs {
+    DKFloatAnimSetImmediate(&_blendAnim, fromBlend);
+    DKFloatAnimAnimateTo(&_blendAnim, toBlend, nowMs, durationMs);
+}
+
+- (void)animateBlendTo:(float)toBlend atMs:(double)nowMs durationMs:(double)durationMs {
+    DKFloatAnimAnimateTo(&_blendAnim, toBlend, nowMs, durationMs);
+}
+
 - (void)setSqueezeImmediate:(float)squeeze {
     DKFloatAnimSetImmediate(&_squeezeAnim, squeeze);
 }
 
 - (void)animateSqueezeTo:(float)squeeze atMs:(double)nowMs durationMs:(double)durationMs {
     DKFloatAnimAnimateTo(&_squeezeAnim, squeeze, nowMs, durationMs);
+}
+
+- (void)beginUnpinnedLaunchAnimationAtMs:(double)nowMs {
+    // Exact disassembly of -[DockBar handleDockEventAppLaunch:alreadyExists:appLaunch:context:] @ 0x10008dfd8:
+    // scaleAnim 0.1f -> 1.0f over 350.0ms, blendAnim 0.0f -> 1.0f over 350.0ms.
+    self.exiting = NO;
+    [self setSqueezeImmediate:1.0f];
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        [self setScaleImmediate:1.0f];
+        [self setBlendImmediate:1.0f];
+        return;
+    }
+    [self animateScaleFrom:DK_APP_LAUNCH_START_SCALE to:1.0f atMs:nowMs durationMs:DK_APP_LAUNCH_ANIM_MS];
+    [self animateBlendFrom:0.0f to:1.0f atMs:nowMs durationMs:DK_APP_LAUNCH_ANIM_MS];
+}
+
+- (void)beginDeathCollapseAnimationAtMs:(double)nowMs {
+    // Exact disassembly of -[DockBar handleDockEventAppDeath:context:] @ 0x10008e968 &
+    // -[DockBar handleDockEventRecentFileTileRemoved:context:] @ 0x1000911f0:
+    // scaleAnim -> 0.0f, blendAnim -> 0.0f, squeezeAnim -> 0.0f over 500.0ms.
+    self.exiting = YES;
+    self.running = NO;
+    self.launching = NO;
+    [self cancelBounceImmediately];
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        [self setScaleImmediate:0.0f];
+        [self setBlendImmediate:0.0f];
+        [self setSqueezeImmediate:0.0f];
+        return;
+    }
+    [self animateScaleTo:0.0f atMs:nowMs durationMs:DK_APP_DEATH_ANIM_MS];
+    [self animateBlendTo:0.0f atMs:nowMs durationMs:DK_APP_DEATH_ANIM_MS];
+    [self animateSqueezeTo:0.0f atMs:nowMs durationMs:DK_APP_DEATH_ANIM_MS];
 }
 
 - (void)setHiddenForMinimizeAnimation:(BOOL)hiddenForMinimizeAnimation {
