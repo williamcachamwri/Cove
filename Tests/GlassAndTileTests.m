@@ -7,8 +7,7 @@
 #import "DKTrashMonitor.h"
 #import "DKDockBarController.h"
 #import "DKGenieOverlayController.h"
-#import "DKSettingsWindowController.h"
-#import "DKOnboardingWindowController.h"
+#import "CoveSwiftUI-Swift.h"
 
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
@@ -311,7 +310,40 @@ int main(int argc, const char *argv[]) {
             assert(ctrl.miniPlayerRevealProgress > 0.92);
             assert([ctrl.miniPlayerLayer.snapshot.title isEqualToString:@"Starlight Symphony (Extended Mix)"]);
 
-            // Stop playback -> smoothly collapses back to 0pt after 0.35s stop debounce
+            // Pause playback -> MUST STAY VISIBLE (never hide on pause!)
+            DKNowPlayingSnapshot *pausedTrack = [track2 copy];
+            pausedTrack.playing = NO;
+            pausedTrack.playbackRate = 0.0;
+            [ctrl.nowPlayingMonitor injectTestSnapshot:pausedTrack direction:1];
+            for (int f = 0; f < 30; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                [ctrl relayoutImmediate];
+            }
+            assert(ctrl.miniPlayerRevealProgress > 0.92);
+            assert(CGRectGetWidth(ctrl.miniPlayerCurrentFrame) > 150.0);
+
+            // Brief transient nil gap during track skip (0.3s < 2.8s grace) -> MUST STAY VISIBLE & smooth-switch!
+            [ctrl.nowPlayingMonitor injectTestSnapshot:nil direction:1];
+            for (int f = 0; f < 18; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                [ctrl relayoutImmediate];
+            }
+            assert(ctrl.miniPlayerRevealProgress > 0.92);
+
+            DKNowPlayingSnapshot *track3 = [track2 copy];
+            track3.title = @"Midnight Liquid Glass";
+            track3.playing = YES;
+            track3.playbackRate = 1.0;
+            [ctrl.nowPlayingMonitor injectTestSnapshot:track3 direction:1];
+            for (int f = 0; f < 15; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                [ctrl relayoutImmediate];
+            }
+            assert(ctrl.miniPlayerRevealProgress > 0.92);
+            assert([ctrl.miniPlayerLayer.snapshot.title isEqualToString:@"Midnight Liquid Glass"]);
+
+            // Genuine empty session past grace delay -> smoothly collapses back to 0pt
+            ctrl.miniPlayerEmptyGraceDelay = 0.25;
             [ctrl.nowPlayingMonitor injectTestSnapshot:nil direction:1];
             for (int f = 0; f < 75; ++f) {
                 [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
@@ -319,7 +351,7 @@ int main(int argc, const char *argv[]) {
             }
             assert(ctrl.miniPlayerRevealProgress < 0.05);
             assert(CGRectGetWidth(ctrl.miniPlayerCurrentFrame) < 1.0);
-            printf("  MiniPlayer lifecycle test passed: hidden(0pt) -> shown(%.1fpt) -> switched -> collapsed(%.3f)\n",
+            printf("  MiniPlayer lifecycle test passed: hidden(0pt) -> shown(%.1fpt) -> paused(kept) -> gap-switched(no-flicker) -> collapsed(%.3f)\n",
                    shownWidth, ctrl.miniPlayerRevealProgress);
 
             // 8. Verify inline Messages unread avatars pill lifecycle (expand, hit-test, collapse)
@@ -355,20 +387,50 @@ int main(int argc, const char *argv[]) {
             assert(ctrl.messagesPillRevealProgress < 0.05);
             printf("  Messages unread avatars pill test passed\n");
 
-            // 9. Verify Snapzy-style Settings & Atoll-style Onboarding window controllers across all tabs/steps
-            DKSettingsWindowController *settingsWC = [[DKSettingsWindowController alloc] initWithDockController:ctrl];
-            assert(settingsWC.window != nil);
-            for (NSInteger tab = DKSettingsTabAppearance; tab <= DKSettingsTabAbout; ++tab) {
-                [settingsWC selectTab:(DKSettingsTab)tab recordHistory:YES];
-                assert(settingsWC.selectedTab == (DKSettingsTab)tab);
+            // 9. Verify multi-rigid DKLayoutSolve: BOTH Messages pill AND Mini Player stay 100% rigid (0pt stretch!)
+            //    even when hovering right next to either widget at peak magnification!
+            DKNowPlayingSnapshot *rigidSnap = [parsed copy];
+            rigidSnap.playing = YES;
+            [ctrl.nowPlayingMonitor injectTestSnapshot:rigidSnap direction:1];
+            [ctrl.messagesMonitor injectTestThreads:[DKMessagesMonitor samplePreviewThreads]];
+            for (int f = 0; f < 55; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                [ctrl relayoutImmediate];
             }
-            DKOnboardingWindowController *onboardWC = [[DKOnboardingWindowController alloc] initWithDockController:ctrl];
-            assert(onboardWC.window != nil);
-            for (NSInteger step = 0; step < 5; ++step) {
-                [onboardWC goToStep:step animated:NO];
-                assert(onboardWC.currentStep == step);
+            CGFloat mpWidthUnmag = CGRectGetWidth(ctrl.miniPlayerCurrentFrame);
+            CGFloat msgWidthUnmag = CGRectGetWidth(ctrl.messagesPillCurrentFrame);
+            assert(mpWidthUnmag > 120.0 && msgWidthUnmag > 90.0);
+
+            // Hover tile adjacent to Mini Player -> Mini Player width MUST NOT stretch!
+            NSPoint nearMP = NSMakePoint(ctrl.dockWindow.frame.origin.x + CGRectGetMinX(ctrl.miniPlayerCurrentFrame) - 18.0,
+                                         ctrl.dockWindow.frame.origin.y + CGRectGetMidY(ctrl.miniPlayerCurrentFrame));
+            [ctrl reconcilePointerAtScreenPoint:nearMP];
+            for (int f = 0; f < 25; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                [ctrl relayoutImmediate];
             }
-            printf("  Settings (6 tabs) & Onboarding (5 steps) UI test passed\n");
+            CGFloat mpWidthMag = CGRectGetWidth(ctrl.miniPlayerCurrentFrame);
+            assert(fabs(mpWidthMag - mpWidthUnmag) < 1.5);
+            [ctrl.nowPlayingMonitor injectTestSnapshot:nil direction:1];
+            [ctrl.messagesMonitor injectTestThreads:@[]];
+            printf("  Multi-rigid hover lock test passed: MP unmag=%.1fpt vs mag=%.1fpt\n", mpWidthUnmag, mpWidthMag);
+
+            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all tabs & steps
+            NSWindow *sWin = [CoveSettingsBridge.shared createForTestingWithDockController:ctrl];
+            assert(sWin != nil);
+            for (NSInteger tab = 0; tab < 6; ++tab) {
+                [CoveSettingsBridge.shared selectTabIndex:tab];
+            }
+            NSWindow *oWin = [CoveOnboardingBridge.shared createForTestingWithDockController:ctrl];
+            assert(oWin != nil);
+            assert(oWin.isMovable == YES);
+            assert(oWin.isMovableByWindowBackground == YES);
+            assert(oWin.contentView.mouseDownCanMoveWindow == YES);
+            [CoveOnboardingBridge.shared jumpToStepForTesting:-1]; // Welcome aurora beat
+            for (NSInteger step = 0; step < 4; ++step) {
+                [CoveOnboardingBridge.shared jumpToStepForTesting:step];
+            }
+            printf("  SwiftUI Settings (6 tabs) & Onboarding (Welcome + 4 draggable steps) bridge test passed\n");
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];

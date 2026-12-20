@@ -4,10 +4,10 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-Release}
 case "$mode" in
-  Release) flags=(-O2) ;;
-  Debug)   flags=(-O0) ;;
-  ASan)    flags=(-O1 -fsanitize=address -fno-omit-frame-pointer) ;;
-  TSan)    flags=(-O1 -fsanitize=thread -fno-omit-frame-pointer) ;;
+  Release) flags=(-O2); swift_flags=(-O) ;;
+  Debug)   flags=(-O0); swift_flags=(-Onone) ;;
+  ASan)    flags=(-O1 -fsanitize=address -fno-omit-frame-pointer); swift_flags=(-Onone -sanitize=address) ;;
+  TSan)    flags=(-O1 -fsanitize=thread -fno-omit-frame-pointer);  swift_flags=(-Onone -sanitize=thread) ;;
   *) echo "Usage: $0 [Release|Debug|ASan|TSan] [test]" >&2; exit 1 ;;
 esac
 
@@ -20,31 +20,47 @@ out="build/$mode"
 app="$out/Cove.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/obj"
 
-common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror -ISources "${flags[@]}")
+sdk_path=$(xcrun --show-sdk-path)
+common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror -ISources "-I$out/obj" "${flags[@]}")
 c_flags=(-std=c11 "${common_flags[@]}")
 objc_flags=(-fobjc-arc "${common_flags[@]}")
-link_flags=(-framework AppKit -framework CoreGraphics -framework QuartzCore -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -lsqlite3 -lm)
+link_flags=(-framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework QuartzCore -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift)
 
 objects=()
 
-# Compile pure C modules
+# 1. Compile SwiftUI Settings & Onboarding ONLY (Snapzy 1:1 UI) and generate ObjC header
+swift_obj="$out/obj/CoveSwiftUI.o"
+xcrun swiftc -parse-as-library -whole-module-optimization \
+  -target arm64-apple-macosx26.0 \
+  -sdk "$sdk_path" \
+  -g "${swift_flags[@]}" \
+  -ISources \
+  -import-objc-header Sources/CoveSwiftBridge.h \
+  -module-name CoveSwiftUI \
+  -emit-object -emit-objc-header -emit-objc-header-path "$out/obj/CoveSwiftUI-Swift.h" \
+  Sources/CoveSettingsUI.swift Sources/CoveOnboardingUI.swift \
+  -o "$swift_obj"
+objects+=("$swift_obj")
+
+# 2. Compile pure C core engine modules
 for src in Sources/*.c; do
   obj="$out/obj/$(basename "$src" .c).o"
   xcrun clang "${c_flags[@]}" -c "$src" -o "$obj"
   objects+=("$obj")
 done
 
-# Compile pure Objective-C modules (zero Swift!)
+# 3. Compile pure Objective-C Dock, Metal Genie, Mini Player, and Messages modules
 for src in Sources/*.m; do
   obj="$out/obj/$(basename "$src" .m).o"
   xcrun clang "${objc_flags[@]}" -c "$src" -o "$obj"
   objects+=("$obj")
 done
 
-# Validate and copy resources + compiled Liquid Glass AppIcon assets
-plutil -lint Info.plist Resources/*.lproj/Localizable.strings >/dev/null
+# Validate and copy English-only resources + compiled Liquid Glass AppIcon assets
+plutil -lint Info.plist Resources/en.lproj/Localizable.strings >/dev/null
 cp Info.plist "$app/Contents/"
-cp -R Resources/*.lproj "$app/Contents/Resources/"
+rm -rf "$app/Contents/Resources"/*.lproj
+cp -R Resources/en.lproj "$app/Contents/Resources/"
 if [[ -f Resources/Assets.car ]]; then
   cp Resources/Assets.car "$app/Contents/Resources/Assets.car"
 fi
@@ -93,8 +109,9 @@ if [[ ${2:-} == test ]]; then
   "$out/ModelAndActionsTests" "$tmpdir"
   rm -rf "$tmpdir"
 
-  # 3. Native NSGlassEffectView, Optics, TileLayer, Calendar, Trash, MiniPlayer, Messages, Settings, Onboarding & Genie Tests
+  # 3. Native NSGlassEffectView, TileLayer, MiniPlayer, Messages, SwiftUI Settings/Onboarding & Genie Tests
   xcrun clang "${objc_flags[@]}" Tests/GlassAndTileTests.m \
+    "$swift_obj" \
     "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" "$out/obj/DKGenieEffect.o" \
     "$out/obj/DKPreferences.o" "$out/obj/DKTrashMonitor.o" \
     "$out/obj/DKTile.o" "$out/obj/DKGlassFloorView.o" \
@@ -104,7 +121,6 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKDockModel.o" "$out/obj/DKActions.o" \
     "$out/obj/DKStackController.o" "$out/obj/DKSystemObserver.o" \
     "$out/obj/DKDockBarController.o" \
-    "$out/obj/DKSettingsWindowController.o" "$out/obj/DKOnboardingWindowController.o" \
     "${link_flags[@]}" -o "$out/GlassAndTileTests"
   "$out/GlassAndTileTests"
 fi

@@ -3,15 +3,12 @@
 #import "DKPreferences.h"
 #import "DKDockModel.h"
 #import "DKDockBarController.h"
-#import "DKSettingsWindowController.h"
-#import "DKOnboardingWindowController.h"
+#import "CoveSwiftUI-Swift.h"
 
 @interface DKAppDelegate : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) DKPreferences *preferences;
 @property (nonatomic, strong) DKDockModel *model;
 @property (nonatomic, strong) DKDockBarController *controller;
-@property (nonatomic, strong, nullable) DKSettingsWindowController *settingsController;
-@property (nonatomic, strong, nullable) DKOnboardingWindowController *onboardingController;
 @property (nonatomic, strong) dispatch_source_t sigtermSource;
 @property (nonatomic, strong) dispatch_source_t sigintSource;
 @end
@@ -39,13 +36,13 @@
     NSMenuItem *appItem = [[NSMenuItem alloc] initWithTitle:@"Cove" action:nil keyEquivalent:@""];
     NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"Cove"];
 
-    NSMenuItem *settingsItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Cove Settings…", nil)
+    NSMenuItem *settingsItem = [[NSMenuItem alloc] initWithTitle:@"Cove Settings…"
                                                           action:@selector(openSettingsMenuAction:)
                                                    keyEquivalent:@","];
     settingsItem.target = self;
     [appMenu addItem:settingsItem];
 
-    NSMenuItem *tourItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Welcome Tour…", nil)
+    NSMenuItem *tourItem = [[NSMenuItem alloc] initWithTitle:@"Welcome Tour…"
                                                       action:@selector(openOnboardingMenuAction:)
                                                keyEquivalent:@""];
     tourItem.target = self;
@@ -56,7 +53,7 @@
                                                        action:@selector(performClose:)
                                                 keyEquivalent:@"w"];
     [appMenu addItem:closeItem];
-    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Quit Cove", nil)
+    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Cove"
                                                       action:@selector(terminate:)
                                                keyEquivalent:@"q"];
     [appMenu addItem:quitItem];
@@ -67,23 +64,16 @@
 }
 
 - (void)showSettingsWindow {
-    if (!self.settingsController) {
-        self.settingsController = [[DKSettingsWindowController alloc] initWithDockController:self.controller];
-    }
-    [self.settingsController showSettingsWindowSelectingTab:self.settingsController.selectedTab];
+    [CoveSettingsBridge.shared showWithDockController:self.controller];
 }
 
 - (void)showOnboardingWindow {
-    if (!self.onboardingController) {
-        self.onboardingController = [[DKOnboardingWindowController alloc] initWithDockController:self.controller];
-        __weak typeof(self) weakSelf = self;
-        self.onboardingController.onFinish = ^(BOOL openSettings) {
-            if (openSettings) {
-                [weakSelf showSettingsWindow];
-            }
-        };
-    }
-    [self.onboardingController showOnboardingFromStart];
+    __weak typeof(self) weakSelf = self;
+    [CoveOnboardingBridge.shared showWithDockController:self.controller onFinish:^(BOOL openSettings) {
+        if (openSettings) {
+            [weakSelf showSettingsWindow];
+        }
+    }];
 }
 
 - (void)openSettingsMenuAction:(id)sender   { (void)sender; [self showSettingsWindow]; }
@@ -99,7 +89,6 @@
                           [args containsObject:@"--open-onboarding"] ||
                           [args containsObject:@"--preview-messages"];
 
-    // Enforce single running instance cleanly (unless opened with helper UI flag to bring existing instance forward)
     NSString *bid = NSBundle.mainBundle.bundleIdentifier;
     if (bid.length > 0 && !allowSecondary) {
         NSArray<NSRunningApplication *> *others = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
@@ -133,10 +122,22 @@
 
     if ([args containsObject:@"--open-settings"]) {
         [self showSettingsWindow];
+        for (NSString *a in args) {
+            if ([a hasPrefix:@"--settings-tab="]) {
+                NSInteger idx = [[a substringFromIndex:@"--settings-tab=".length] integerValue];
+                [CoveSettingsBridge.shared selectTabIndex:idx];
+            }
+        }
     } else if ([args containsObject:@"--open-onboarding"] ||
                (!self.preferences.hasCompletedOnboarding && ![args containsObject:@"--skip-onboarding"])) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(240 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             [weakSelf showOnboardingWindow];
+            for (NSString *a in args) {
+                if ([a hasPrefix:@"--onboarding-step="]) {
+                    NSInteger idx = [[a substringFromIndex:@"--onboarding-step=".length] integerValue];
+                    [CoveOnboardingBridge.shared jumpToStepForTesting:idx];
+                }
+            }
         });
     }
 }
