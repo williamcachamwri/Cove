@@ -253,33 +253,146 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
 
 @end
 
-#pragma mark - Style 1 Root Container (Handles Scroll/Swipe Paging)
+#pragma mark - Style 1 Root Container (Smooth Paged Horizontal Scroll with Rubber-Band & Snap)
+
+static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, CGFloat range) {
+    if (value < minVal) {
+        CGFloat over = minVal - value;
+        return minVal - (over * range) / (over + range);
+    }
+    if (value > maxVal) {
+        CGFloat over = value - maxVal;
+        return maxVal + (over * range) / (over + range);
+    }
+    return value;
+}
 
 @interface DKGroupGlassRootView : NSView
+@property (nonatomic, assign) NSInteger totalPages;
+@property (nonatomic, assign) NSInteger currentPage;
+@property (nonatomic, assign) CGFloat pageWidth;
+@property (nonatomic, assign) BOOL isDraggingScroll;
+@property (nonatomic, assign) BOOL scrollAxisLocked;
+@property (nonatomic, assign) BOOL scrollIsHorizontal;
+@property (nonatomic, assign) CGFloat dragOffsetX;
+@property (nonatomic, assign) CGFloat velocityX;
+@property (nonatomic, assign) NSTimeInterval lastScrollTimestamp;
+@property (nonatomic, assign) NSTimeInterval lastDiscreteStepTime;
+@property (nonatomic, copy, nullable) CGFloat (^onScrollGestureBegan)(void);
+@property (nonatomic, copy, nullable) void (^onScrollDragChanged)(CGFloat tx);
+@property (nonatomic, copy, nullable) void (^onScrollGestureEnded)(NSInteger targetPage, CGFloat velocityX);
 @property (nonatomic, copy, nullable) void (^onStepPage)(NSInteger delta);
-@property (nonatomic, assign) CGFloat accumScrollX;
-@property (nonatomic, assign) BOOL scrollDidFlip;
 @end
 
 @implementation DKGroupGlassRootView
 
 - (void)scrollWheel:(NSEvent *)event {
-    if (!self.onStepPage) return;
+    if (self.totalPages <= 1 || self.pageWidth <= 1.0) return;
+
+    // Discrete (notched) mouse wheel: step cleanly 1 page at a time with short debounce
+    if (!event.hasPreciseScrollingDeltas) {
+        CGFloat dx = (fabs(event.scrollingDeltaX) >= fabs(event.scrollingDeltaY))
+            ? event.scrollingDeltaX
+            : -event.scrollingDeltaY;
+        if (fabs(dx) < 0.25) return;
+        NSTimeInterval now = event.timestamp;
+        if ((now - self.lastDiscreteStepTime) < 0.22) return;
+        self.lastDiscreteStepTime = now;
+        NSInteger delta = (dx < 0.0) ? 1 : -1;
+        if (self.onStepPage) self.onStepPage(delta);
+        return;
+    }
+
+    // Ignore macOS inertia momentum phase so a single flick snaps cleanly 1 page at a time
+    // instead of coasting past the detent or double-flipping pages.
+    if (event.momentumPhase != NSEventPhaseNone) {
+        return;
+    }
+
+    CGFloat minX = -(CGFloat)(self.totalPages - 1) * self.pageWidth;
+    CGFloat maxX = 0.0;
+
     if (event.phase == NSEventPhaseBegan || event.phase == NSEventPhaseMayBegin) {
-        self.accumScrollX = 0.0;
-        self.scrollDidFlip = NO;
+        self.isDraggingScroll = NO;
+        self.scrollAxisLocked = NO;
+        self.scrollIsHorizontal = NO;
+        self.velocityX = 0.0;
+        self.lastScrollTimestamp = event.timestamp;
+        self.dragOffsetX = -(CGFloat)self.currentPage * self.pageWidth;
+        return;
     }
-    if (fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY) && fabs(event.scrollingDeltaX) > 1.0) {
-        self.accumScrollX += event.scrollingDeltaX;
-        if (!self.scrollDidFlip && fabs(self.accumScrollX) >= 34.0) {
-            self.scrollDidFlip = YES;
-            NSInteger delta = (self.accumScrollX < 0.0) ? 1 : -1;
-            self.onStepPage(delta);
+
+    if (event.phase == NSEventPhaseChanged) {
+        CGFloat dx = event.scrollingDeltaX;
+        CGFloat dy = event.scrollingDeltaY;
+
+        if (!self.scrollAxisLocked) {
+            if (fabs(dx) < 0.8 && fabs(dy) < 0.8) return;
+            self.scrollAxisLocked = YES;
+            self.scrollIsHorizontal = (fabs(dx) >= fabs(dy) * 0.75);
+            if (self.scrollIsHorizontal) {
+                self.isDraggingScroll = YES;
+                if (self.onScrollGestureBegan) {
+                    self.dragOffsetX = self.onScrollGestureBegan();
+                } else {
+                    self.dragOffsetX = -(CGFloat)self.currentPage * self.pageWidth;
+                }
+                self.lastScrollTimestamp = event.timestamp;
+            }
         }
+        if (!self.scrollIsHorizontal) return;
+
+        NSTimeInterval dt = event.timestamp - self.lastScrollTimestamp;
+        self.lastScrollTimestamp = event.timestamp;
+        if (dt > 0.001 && dt < 0.25) {
+            CGFloat instV = dx / (CGFloat)dt;
+            self.velocityX = self.velocityX * 0.35 + instV * 0.65;
+        }
+
+        // Apply slight resistance only beyond the first/last page edges (iOS rubber-band)
+        self.dragOffsetX += dx;
+        CGFloat visualTx = DKRubberBandClamp(self.dragOffsetX, minX, maxX, 76.0);
+        if (self.onScrollDragChanged) {
+            self.onScrollDragChanged(visualTx);
+        }
+        return;
     }
+
     if (event.phase == NSEventPhaseEnded || event.phase == NSEventPhaseCancelled) {
-        self.accumScrollX = 0.0;
-        self.scrollDidFlip = NO;
+        if (!self.isDraggingScroll) {
+            self.scrollAxisLocked = NO;
+            self.scrollIsHorizontal = NO;
+            return;
+        }
+        BOOL cancelled = (event.phase == NSEventPhaseCancelled);
+        self.isDraggingScroll = NO;
+        self.scrollAxisLocked = NO;
+        self.scrollIsHorizontal = NO;
+
+        NSInteger targetPage = self.currentPage;
+        if (!cancelled) {
+            CGFloat clampedX = MAX(minX, MIN(maxX, self.dragOffsetX));
+            CGFloat pageFloat = -clampedX / self.pageWidth;
+            CGFloat relFromStart = pageFloat - (CGFloat)self.currentPage;
+
+            // Fast flick snaps cleanly by 1 discrete page (iOS detent feel)
+            if (self.velocityX < -210.0) {
+                targetPage = self.currentPage + 1;
+            } else if (self.velocityX > 210.0) {
+                targetPage = self.currentPage - 1;
+            } else if (relFromStart >= 0.24) {
+                targetPage = (NSInteger)ceil(pageFloat);
+            } else if (relFromStart <= -0.24) {
+                targetPage = (NSInteger)floor(pageFloat);
+            } else {
+                targetPage = (NSInteger)llround(pageFloat);
+            }
+            targetPage = MAX(0, MIN(self.totalPages - 1, targetPage));
+        }
+        if (self.onScrollGestureEnded) {
+            self.onScrollGestureEnded(targetPage, self.velocityX);
+        }
+        self.velocityX = 0.0;
     }
 }
 
@@ -531,8 +644,13 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
 @property (nonatomic, assign, readwrite) NSInteger currentPage;
 @property (nonatomic, assign, readwrite) NSInteger totalPages;
 @property (nonatomic, strong, nullable) NSPanel *panel;
+@property (nonatomic, weak, nullable) DKGroupGlassRootView *glassRootView;
 @property (nonatomic, weak, nullable) NSView *gridHostView;
 @property (nonatomic, weak, nullable) NSView *pageDotsHostView;
+@property (nonatomic, assign) CGFloat gridPageWidth;
+@property (nonatomic, assign) CGFloat currentTrackOffsetX;
+@property (nonatomic, assign) uint64_t snapGeneration;
+@property (nonatomic, assign) BOOL isScrollAnimatingOrDragging;
 @property (nonatomic, weak, nullable) DKGroupRadialCanvasView *radialCanvas;
 @property (nonatomic, assign) NSRect anchorRect;
 @property (nonatomic, assign) DKOrientation orientation;
@@ -705,26 +823,33 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
 - (void)goToPage:(NSInteger)page animated:(BOOL)animated {
     if (!self.expanded || !self.activeTile || self.totalPages <= 1) return;
     NSInteger clamped = MAX(0, MIN(self.totalPages - 1, page));
-    if (clamped == self.currentPage) return;
-    NSInteger dir = (clamped > self.currentPage) ? 1 : -1;
+    BOOL changed = (clamped != self.currentPage);
     self.currentPage = clamped;
-    [self clearTooltip];
+    if (self.glassRootView) {
+        self.glassRootView.currentPage = clamped;
+        self.glassRootView.totalPages = self.totalPages;
+    }
+    if (changed) {
+        [self clearTooltip];
+    }
 
     if (self.activeStyle == DKAppGroupOpenStyleRadialArc && self.orientation == DKOrientationBottom) {
+        if (!changed) return;
         [self.panel orderOut:nil];
         self.panel = nil;
         self.radialCanvas = nil;
         [self showRadialArcPage:clamped animated:animated];
-    } else if (self.panel && self.gridHostView) {
-        // Keep the 3x3 Liquid Glass squircle completely stationary while sliding icons cleanly!
-        [self populateGlassGridHost:self.gridHostView forPage:clamped slideDirection:dir animated:animated];
-        [self rebuildPageDotsInHost:self.pageDotsHostView activePage:clamped];
-    } else {
+    } else if (self.panel && self.gridHostView && self.gridPageWidth > 1.0) {
+        // Keep the 3x3 Liquid Glass squircle completely stationary while smoothly snapping the side-by-side page track!
+        [self snapGlassTrackToPage:clamped velocityX:0.0 animated:animated];
+        [self updatePageDotsActivePage:clamped animated:animated];
+    } else if (changed) {
         [self.panel orderOut:nil];
         self.panel = nil;
+        self.glassRootView = nil;
         self.gridHostView = nil;
         self.pageDotsHostView = nil;
-        [self showGlassGridPage:clamped slideDirection:dir animated:animated];
+        [self showGlassGridPage:clamped slideDirection:0 animated:animated];
     }
 }
 
@@ -743,8 +868,13 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
     self.expanded = NO;
     self.activeTile = nil;
     self.panel = nil;
+    self.glassRootView = nil;
     self.gridHostView = nil;
     self.pageDotsHostView = nil;
+    self.gridPageWidth = 0.0;
+    self.currentTrackOffsetX = 0.0;
+    self.snapGeneration++;
+    self.isScrollAnimatingOrDragging = NO;
     self.radialCanvas = nil;
 
     if (p) {
@@ -810,117 +940,218 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
 
 #pragma mark - Style 1 Implementation: 1:1 Image 2 Fixed 3x3 Liquid Glass Squircle (9 apps/page)
 
-- (void)populateGlassGridHost:(NSView *)gridHost
-                      forPage:(NSInteger)page
-               slideDirection:(NSInteger)slideDir
-                     animated:(BOOL)animated {
+- (CGFloat)presentationTrackOffsetX {
+    CALayer *layer = self.gridHostView.layer;
+    if (!layer) return self.currentTrackOffsetX;
+    CALayer *pres = layer.presentationLayer;
+    if (pres) {
+        return pres.transform.m41;
+    }
+    return layer.transform.m41;
+}
+
+- (void)applyTrackOffsetXImmediate:(CGFloat)tx {
+    CALayer *layer = self.gridHostView.layer;
+    if (!layer) return;
+    self.snapGeneration++;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [layer removeAnimationForKey:@"dkPageSnap"];
+    layer.transform = CATransform3DMakeTranslation(tx, 0.0, 0.0);
+    [CATransaction commit];
+    self.currentTrackOffsetX = tx;
+
+    if (self.gridPageWidth > 1.0 && self.totalPages > 1) {
+        NSInteger previewPage = MAX(0, MIN(self.totalPages - 1, (NSInteger)llround(-tx / self.gridPageWidth)));
+        [self updatePageDotsActivePage:previewPage animated:YES];
+    }
+}
+
+- (void)snapGlassTrackToPage:(NSInteger)page
+                   velocityX:(CGFloat)velocityX
+                    animated:(BOOL)animated {
+    CALayer *layer = self.gridHostView.layer;
+    if (!layer || self.gridPageWidth <= 1.0) return;
+
+    CGFloat targetX = -(CGFloat)page * self.gridPageWidth;
+    CGFloat fromX = [self presentationTrackOffsetX];
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+
+    if (!animated || reduceMotion || fabs(targetX - fromX) < 0.5) {
+        self.isScrollAnimatingOrDragging = NO;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [layer removeAnimationForKey:@"dkPageSnap"];
+        layer.transform = CATransform3DMakeTranslation(targetX, 0.0, 0.0);
+        [CATransaction commit];
+        self.currentTrackOffsetX = targetX;
+        return;
+    }
+
+    // Critically damped iOS-style detent spring (crisp stop, zero sloppy wobble!)
+    CGFloat distance = targetX - fromX;
+    CGFloat normV = 0.0;
+    if (fabs(distance) > 1.0) {
+        normV = MAX(-14.0, MIN(14.0, velocityX / fabs(distance)));
+        if (distance < 0.0) normV = -normV;
+    }
+
+    CASpringAnimation *snap = [CASpringAnimation animationWithKeyPath:@"transform.translation.x"];
+    snap.fromValue = @(fromX);
+    snap.toValue = @(targetX);
+    snap.mass = 1.0;
+    snap.stiffness = 380.0;
+    snap.damping = 34.0;
+    snap.initialVelocity = normV;
+    snap.duration = MIN(0.55, snap.settlingDuration);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.transform = CATransform3DMakeTranslation(targetX, 0.0, 0.0);
+    [CATransaction commit];
+    self.currentTrackOffsetX = targetX;
+
+    [layer removeAnimationForKey:@"dkPageSnap"];
+    uint64_t gen = ++self.snapGeneration;
+    self.isScrollAnimatingOrDragging = YES;
+    [CATransaction begin];
+    __weak typeof(self) weakSelf = self;
+    [CATransaction setCompletionBlock:^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s && s.snapGeneration == gen && (!s.glassRootView || !s.glassRootView.isDraggingScroll)) {
+            s.isScrollAnimatingOrDragging = NO;
+        }
+    }];
+    [layer addAnimation:snap forKey:@"dkPageSnap"];
+    [CATransaction commit];
+}
+
+- (void)populateAllPagesInTrackHost:(NSView *)trackHost
+                          pageWidth:(CGFloat)pageWidth
+                        sidePadding:(CGFloat)pad
+                           animated:(BOOL)animated
+                        initialPage:(NSInteger)initialPage {
     DKTile *groupTile = self.activeTile;
     NSScreen *screen = self.screen;
-    if (!gridHost || !groupTile || !screen) return;
+    if (!trackHost || !groupTile || !screen) return;
 
-    for (NSView *sub in [gridHost.subviews copy]) {
+    for (NSView *sub in [trackHost.subviews copy]) {
         [sub removeFromSuperview];
     }
 
     NSArray<DKTileRecord *> *allItems = groupTile.groupItems ?: @[];
-    NSUInteger startIdx = (NSUInteger)MAX(0, page) * DK_APP_GROUP_PAGE_SIZE;
-    NSUInteger sliceLen = (startIdx < allItems.count) ? MIN((NSUInteger)DK_APP_GROUP_PAGE_SIZE, allItems.count - startIdx) : 0;
-    NSArray<DKTileRecord *> *pageItems = (sliceLen > 0) ? [allItems subarrayWithRange:NSMakeRange(startIdx, sliceLen)] : @[];
-
     const NSUInteger cols = 3;
     const CGFloat iconSz = 74.0;
     const CGFloat gap = 6.0;
-    const CGFloat gridW = gridHost.bounds.size.width;
-    const CGFloat gridH = gridHost.bounds.size.height;
+    const CGFloat gridH = trackHost.bounds.size.height;
     CGFloat scale = screen.backingScaleFactor ?: 2.0;
     BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     __weak typeof(self) weakSelf = self;
 
-    if (pageItems.count == 0) {
+    if (allItems.count == 0) {
         NSTextField *empty = [NSTextField labelWithString:NSLocalizedString(@"Empty Group", nil)];
         empty.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
         empty.textColor = [NSColor colorWithWhite:1.0 alpha:0.85];
         empty.alignment = NSTextAlignmentCenter;
-        empty.frame = NSMakeRect(4.0, (gridH - 20.0) * 0.5, gridW - 8.0, 20.0);
-        [gridHost addSubview:empty];
+        empty.frame = NSMakeRect(4.0, (gridH - 20.0) * 0.5, pageWidth - 8.0, 20.0);
+        [trackHost addSubview:empty];
         return;
     }
 
-    for (NSUInteger i = 0; i < pageItems.count; ++i) {
-        NSUInteger col = i % cols;
-        NSUInteger row = i / cols;
-        CGFloat cx = col * (iconSz + gap);
-        CGFloat cy = gridH - (row + 1) * iconSz - row * gap;
+    for (NSInteger pg = 0; pg < self.totalPages; ++pg) {
+        NSUInteger startIdx = (NSUInteger)pg * DK_APP_GROUP_PAGE_SIZE;
+        NSUInteger sliceLen = (startIdx < allItems.count) ? MIN((NSUInteger)DK_APP_GROUP_PAGE_SIZE, allItems.count - startIdx) : 0;
+        CGFloat pageOriginX = (CGFloat)pg * pageWidth + pad;
 
-        DKGroupIconCellView *cell = [[DKGroupIconCellView alloc] initWithFrame:NSMakeRect(cx, cy, iconSz, iconSz)
-                                                                        record:pageItems[i]
-                                                                   globalIndex:startIdx + i
-                                                                         scale:scale];
-        cell.onActivate = ^(DKTileRecord *rec) {
-            __strong typeof(weakSelf) s = weakSelf;
-            if (!s) return;
-            [s dismissAnimated:YES];
-            if (s.onLaunchAppRecord) s.onLaunchAppRecord(rec);
-        };
-        cell.onRemove = ^(NSUInteger idx, BOOL pinBack) {
-            __strong typeof(weakSelf) s = weakSelf;
-            DKTile *gt = s.activeTile;
-            if (!s || !gt) return;
-            if (s.onRemoveAppAtIndex) s.onRemoveAppAtIndex(gt, idx, pinBack);
-            if (gt.groupItems.count == 0) {
+        for (NSUInteger i = 0; i < sliceLen; ++i) {
+            NSUInteger col = i % cols;
+            NSUInteger row = i / cols;
+            CGFloat cx = pageOriginX + col * (iconSz + gap);
+            CGFloat cy = gridH - (row + 1) * iconSz - row * gap;
+
+            DKGroupIconCellView *cell = [[DKGroupIconCellView alloc] initWithFrame:NSMakeRect(cx, cy, iconSz, iconSz)
+                                                                            record:allItems[startIdx + i]
+                                                                       globalIndex:startIdx + i
+                                                                             scale:scale];
+            cell.onActivate = ^(DKTileRecord *rec) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s || s.isScrollAnimatingOrDragging) return;
                 [s dismissAnimated:YES];
-            } else {
-                NSInteger oldTotal = s.totalPages;
-                s.totalPages = MAX((NSInteger)1, (NSInteger)((gt.groupItems.count + DK_APP_GROUP_PAGE_SIZE - 1) / DK_APP_GROUP_PAGE_SIZE));
-                if (s.currentPage >= s.totalPages) s.currentPage = s.totalPages - 1;
-                if (oldTotal == s.totalPages && s.gridHostView) {
-                    [s populateGlassGridHost:s.gridHostView forPage:s.currentPage slideDirection:0 animated:NO];
-                    [s rebuildPageDotsInHost:s.pageDotsHostView activePage:s.currentPage];
+                if (s.onLaunchAppRecord) s.onLaunchAppRecord(rec);
+            };
+            cell.onRemove = ^(NSUInteger idx, BOOL pinBack) {
+                __strong typeof(weakSelf) s = weakSelf;
+                DKTile *gt = s.activeTile;
+                if (!s || !gt) return;
+                if (s.onRemoveAppAtIndex) s.onRemoveAppAtIndex(gt, idx, pinBack);
+                if (gt.groupItems.count == 0) {
+                    [s dismissAnimated:YES];
                 } else {
-                    [s.panel orderOut:nil];
-                    s.panel = nil;
-                    s.gridHostView = nil;
-                    s.pageDotsHostView = nil;
-                    [s showGlassGridPage:s.currentPage slideDirection:0 animated:NO];
+                    NSInteger oldTotal = s.totalPages;
+                    s.totalPages = MAX((NSInteger)1, (NSInteger)((gt.groupItems.count + DK_APP_GROUP_PAGE_SIZE - 1) / DK_APP_GROUP_PAGE_SIZE));
+                    if (s.currentPage >= s.totalPages) s.currentPage = s.totalPages - 1;
+                    if (oldTotal == s.totalPages && s.gridHostView) {
+                        [s populateAllPagesInTrackHost:s.gridHostView
+                                             pageWidth:s.gridPageWidth
+                                           sidePadding:pad
+                                              animated:NO
+                                           initialPage:s.currentPage];
+                        [s snapGlassTrackToPage:s.currentPage velocityX:0.0 animated:NO];
+                        [s rebuildPageDotsInHost:s.pageDotsHostView activePage:s.currentPage];
+                    } else {
+                        [s.panel orderOut:nil];
+                        s.panel = nil;
+                        s.glassRootView = nil;
+                        s.gridHostView = nil;
+                        s.pageDotsHostView = nil;
+                        [s showGlassGridPage:s.currentPage slideDirection:0 animated:NO];
+                    }
                 }
-            }
-        };
-        cell.onHoverChanged = ^(DKGroupIconCellView *c, BOOL hovered) {
-            __strong typeof(weakSelf) s = weakSelf;
-            if (!s || !s.onHoverTooltip) return;
-            if (hovered && c.window) {
-                NSRect inWin = [c convertRect:c.bounds toView:nil];
-                NSRect inScr = [c.window convertRectToScreen:inWin];
-                s.onHoverTooltip(DKGroupDisplayTitleForRecord(c.record), inScr, s.screen);
-            } else {
-                s.onHoverTooltip(nil, NSZeroRect, nil);
-            }
-        };
-        [gridHost addSubview:cell];
+            };
+            cell.onHoverChanged = ^(DKGroupIconCellView *c, BOOL hovered) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s || !s.onHoverTooltip) return;
+                if (hovered && !s.isScrollAnimatingOrDragging && c.window) {
+                    NSRect inWin = [c convertRect:c.bounds toView:nil];
+                    NSRect inScr = [c.window convertRectToScreen:inWin];
+                    s.onHoverTooltip(DKGroupDisplayTitleForRecord(c.record), inScr, s.screen);
+                } else {
+                    s.onHoverTooltip(nil, NSZeroRect, nil);
+                }
+            };
+            [trackHost addSubview:cell];
 
-        if (animated && slideDir == 0 && !reduceMotion) {
-            CFTimeInterval delay = 0.012 * (double)i;
-            CASpringAnimation *pop = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
-            pop.fromValue = @0.80;
-            pop.toValue = @1.0;
-            pop.stiffness = 380.0;
-            pop.damping = 25.0;
-            pop.beginTime = CACurrentMediaTime() + delay;
-            pop.fillMode = kCAFillModeBackwards;
-            pop.duration = pop.settlingDuration;
-            [cell.iconLayer addAnimation:pop forKey:@"dkIconPop"];
+            if (animated && pg == initialPage && !reduceMotion) {
+                CFTimeInterval delay = 0.012 * (double)i;
+                CASpringAnimation *pop = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
+                pop.fromValue = @0.80;
+                pop.toValue = @1.0;
+                pop.stiffness = 380.0;
+                pop.damping = 25.0;
+                pop.beginTime = CACurrentMediaTime() + delay;
+                pop.fillMode = kCAFillModeBackwards;
+                pop.duration = pop.settlingDuration;
+                [cell.iconLayer addAnimation:pop forKey:@"dkIconPop"];
+            }
         }
     }
+}
 
-    if (animated && slideDir != 0 && !reduceMotion) {
-        CASpringAnimation *slide = [CASpringAnimation animationWithKeyPath:@"transform.translation.x"];
-        slide.fromValue = @(slideDir * 44.0);
-        slide.toValue = @0.0;
-        slide.stiffness = 380.0;
-        slide.damping = 30.0;
-        slide.duration = slide.settlingDuration;
-        [gridHost.layer addAnimation:slide forKey:@"dkPageSlide"];
+- (void)updatePageDotsActivePage:(NSInteger)page animated:(BOOL)animated {
+    NSView *dotsHost = self.pageDotsHostView;
+    if (!dotsHost || self.totalPages <= 1) return;
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:animated ? 0.16 : 0.0];
+    [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+    for (NSView *sub in dotsHost.subviews) {
+        if (![sub isKindOfClass:[NSButton class]]) continue;
+        CALayer *dot = sub.layer.sublayers.firstObject;
+        if (!dot) continue;
+        BOOL active = (sub.tag == page);
+        dot.backgroundColor = [NSColor colorWithWhite:1.0 alpha:active ? 0.96 : 0.34].CGColor;
+        dot.transform = active ? CATransform3DMakeScale(1.16, 1.16, 1.0) : CATransform3DIdentity;
     }
+    [CATransaction commit];
 }
 
 - (void)rebuildPageDotsInHost:(nullable NSView *)dotsHost activePage:(NSInteger)page {
@@ -946,7 +1177,9 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
         CALayer *dot = [CALayer layer];
         dot.frame = CGRectMake(3.0, 3.0, dotSz, dotSz);
         dot.cornerRadius = dotSz * 0.5;
-        dot.backgroundColor = [NSColor colorWithWhite:1.0 alpha:(pg == page) ? 0.96 : 0.36].CGColor;
+        BOOL active = (pg == page);
+        dot.backgroundColor = [NSColor colorWithWhite:1.0 alpha:active ? 0.96 : 0.34].CGColor;
+        dot.transform = active ? CATransform3DMakeScale(1.16, 1.16, 1.0) : CATransform3DIdentity;
         [dotBtn.layer addSublayer:dot];
         [dotsHost addSubview:dotBtn];
     }
@@ -1012,12 +1245,38 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
     DKGroupGlassRootView *root = [[DKGroupGlassRootView alloc] initWithFrame:NSMakeRect(0, 0, panelW, panelH)];
     root.wantsLayer = YES;
     root.layer.masksToBounds = NO;
+    root.totalPages = self.totalPages;
+    root.currentPage = page;
+    root.pageWidth = panelW;
     __weak typeof(self) weakSelf = self;
+    root.onScrollGestureBegan = ^CGFloat{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return 0.0;
+        s.isScrollAnimatingOrDragging = YES;
+        [s clearTooltip];
+        CGFloat liveX = [s presentationTrackOffsetX];
+        [s applyTrackOffsetXImmediate:liveX];
+        return liveX;
+    };
+    root.onScrollDragChanged = ^(CGFloat tx) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s applyTrackOffsetXImmediate:tx];
+    };
+    root.onScrollGestureEnded = ^(NSInteger targetPage, CGFloat velocityX) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.currentPage = targetPage;
+        if (s.glassRootView) s.glassRootView.currentPage = targetPage;
+        [s updatePageDotsActivePage:targetPage animated:YES];
+        [s snapGlassTrackToPage:targetPage velocityX:velocityX animated:YES];
+    };
     root.onStepPage = ^(NSInteger delta) {
         __strong typeof(weakSelf) s = weakSelf;
         if (s) [s goToPage:s.currentPage + delta animated:YES];
     };
     p.contentView = root;
+    self.glassRootView = root;
 
     // 1:1 Image 2 Thick-Bevel Prismatic Liquid Glass Squircle (shared DKGlassStyleLiquidSquircle!)
     DKGlassFloorView *glassView = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
@@ -1038,18 +1297,36 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
     contentOverlay.layer.borderWidth = 0.0;
     [root addSubview:contentOverlay positioned:NSWindowAbove relativeTo:glassView];
 
-    NSView *gridHost = [[NSView alloc] initWithFrame:NSMakeRect(pad, pad + pagerH, gridW, gridH)];
-    gridHost.wantsLayer = YES;
-    gridHost.layer.masksToBounds = NO;
-    [contentOverlay addSubview:gridHost];
-    self.gridHostView = gridHost;
+    // Clipped full-width viewport spanning the vertical padding so top/bottom hover pops,
+    // running dots, and soft shadows are never clipped while pages glide behind the curved bezel.
+    CGFloat vpBottom = pagerH;
+    CGFloat vpHeight = panelH - pagerH;
+    NSView *gridViewport = [[NSView alloc] initWithFrame:NSMakeRect(0.0, vpBottom, panelW, vpHeight)];
+    gridViewport.wantsLayer = YES;
+    gridViewport.layer.masksToBounds = YES;
+    [contentOverlay addSubview:gridViewport];
+
+    CGFloat trackW = (CGFloat)MAX(1, self.totalPages) * panelW;
+    NSView *gridTrack = [[NSView alloc] initWithFrame:NSMakeRect(0.0, pad, trackW, gridH)];
+    gridTrack.wantsLayer = YES;
+    gridTrack.layer.masksToBounds = NO;
+    [gridViewport addSubview:gridTrack];
+    self.gridHostView = gridTrack;
+    self.gridPageWidth = panelW;
+    self.currentTrackOffsetX = -(CGFloat)page * panelW;
+    self.isScrollAnimatingOrDragging = NO;
+    gridTrack.layer.transform = CATransform3DMakeTranslation(self.currentTrackOffsetX, 0.0, 0.0);
 
     NSView *dotsHost = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 4.0, panelW, pagerH + pad * 0.4)];
     dotsHost.wantsLayer = YES;
     [contentOverlay addSubview:dotsHost];
     self.pageDotsHostView = dotsHost;
 
-    [self populateGlassGridHost:gridHost forPage:page slideDirection:slideDir animated:animated];
+    [self populateAllPagesInTrackHost:gridTrack
+                            pageWidth:panelW
+                          sidePadding:pad
+                             animated:(animated && slideDir == 0)
+                          initialPage:page];
     [self rebuildPageDotsInHost:dotsHost activePage:page];
 
     self.panel = p;
