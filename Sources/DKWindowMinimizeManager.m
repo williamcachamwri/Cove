@@ -226,6 +226,174 @@ static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid) {
     }
     CFRelease(list);
 
+    if (onScreenWIDs.count <= 1) {
+        return (NSInteger)onScreenWIDs.count;
+    }
+
+    // Intersect live on-screen CGWindowIDs with real non-minimized AXWindows so auxiliary
+    // Apple helper/backdrop windows never inflate a single-window app into multi-window mode.
+    AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(appEl, 0.12f);
+    CFTypeRef winsVal = NULL;
+    NSInteger axCount = -1;
+    if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
+        if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
+            axCount = 0;
+            CFArrayRef arr = (CFArrayRef)winsVal;
+            CFIndex n = CFArrayGetCount(arr);
+            for (CFIndex i = 0; i < n; ++i) {
+                AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                if (DKAXCopyBool(w, kAXMinimizedAttribute)) continue;
+                CGWindowID wid = DKWindowIDFromAXWindow(w);
+                if (wid != kCGNullWindowID && [onScreenWIDs containsObject:@(wid)]) {
+                    axCount++;
+                }
+            }
+        }
+        CFRelease(winsVal);
+    }
+    CFRelease(appEl);
+
+    if (axCount >= 0) {
+        return axCount;
+    }
     return (NSInteger)onScreenWIDs.count;
 }
 
+@implementation DKMinimizedWindowEntry
+@end
+
+@interface DKWindowMinimizeManager () {
+    _Atomic(BOOL) _tapActive;
+    os_unfair_lock _tapLock;
+    CFMachPortRef _eventTap;
+    CFRunLoopRef _tapRunLoop;
+}
+@property (nonatomic, assign, readwrite, getter=isRunning) BOOL running;
+@property (nonatomic, strong) DKGenieOverlayController *genieOverlay;
+@property (nonatomic, strong) NSMutableArray<DKMinimizedWindowEntry *> *entries;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSValue *> *recentBoundsByWID;
+@property (nonatomic, strong) NSThread *tapThread;
+@property (nonatomic, strong) dispatch_queue_t syncQueue;
+@property (nonatomic, strong, nullable) dispatch_source_t syncTimer;
+@end
+
+static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
+                                                       CGEventType type,
+                                                       CGEventRef event,
+                                                       void *refcon);
+
+@implementation DKWindowMinimizeManager
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _genieOverlay = [[DKGenieOverlayController alloc] init];
+        _entries = [NSMutableArray array];
+        _recentBoundsByWID = [NSMutableDictionary dictionary];
+        _syncQueue = dispatch_queue_create("com.dockclone.minimize-sync", DISPATCH_QUEUE_SERIAL);
+        _tapLock = OS_UNFAIR_LOCK_INIT;
+        atomic_init(&_tapActive, NO);
+    }
+    return self;
+}
+
+- (id)overlayController {
+    return self.genieOverlay;
+}
+
+- (void)dealloc {
+    [self stop];
+}
+
+- (void)start {
+    if (self.running) return;
+    self.running = YES;
+
+    NSNotificationCenter *wc = NSWorkspace.sharedWorkspace.notificationCenter;
+    [wc addObserver:self
+           selector:@selector(workspaceDidUnhideApp:)
+               name:NSWorkspaceDidUnhideApplicationNotification
+             object:nil];
+    [wc addObserver:self
+           selector:@selector(workspaceDidTerminateApp:)
+               name:NSWorkspaceDidTerminateApplicationNotification
+             object:nil];
+
+    if (AXIsProcessTrusted()) {
+        [self startEventTapThread];
+        if (!CGPreflightScreenCaptureAccess()) {
+            CGRequestScreenCaptureAccess();
+        }
+    } else {
+        // Prompt macOS to add DockClone to System Settings -> Privacy & Security -> Accessibility
+        // so the user can toggle it ON once; our watcher auto-starts the tap without restart!
+        [self promptForAccessibilityIfNeeded];
+    }
+
+    // Light background sync (900ms): also watches AXIsProcessTrusted() so EventTap starts
+    // immediately the moment the user grants Accessibility in System Settings!
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.syncQueue);
+    dispatch_source_set_timer(timer,
+                              dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC),
+                              900 * NSEC_PER_MSEC,
+                              150 * NSEC_PER_MSEC);
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(timer, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.running) return;
+        if (AXIsProcessTrusted() && !atomic_load(&s->_tapActive)) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (s.running && !s.isEventTapActive) {
+                    [s startEventTapThread];
+                }
+            });
+        }
+        [s syncExternalMinimizedWindowsOnQueue];
+    });
+    self.syncTimer = timer;
+    dispatch_resume(timer);
+}
+
+- (BOOL)isEventTapActive {
+    return atomic_load(&_tapActive);
+}
+
+- (void)promptForAccessibilityIfNeeded {
+    if (AXIsProcessTrusted()) return;
+    NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+}
+
+- (void)stop {
+    if (!self.running) return;
+    self.running = NO;
+
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+
+    if (self.syncTimer) {
+        dispatch_source_cancel(self.syncTimer);
+        self.syncTimer = nil;
+    }
+
+    [self stopEventTapThread];
+    [self.genieOverlay cancelAll];
+
+    // Safety guarantee: unhide any apps hidden solely for DockClone's Genie minimize
+    // so quitting DockClone NEVER leaves a user's window hidden!
+    for (DKMinimizedWindowEntry *entry in [self.entries copy]) {
+        if (entry.hiddenByAppHide && entry.ownerPID > 0) {
+            if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
+                [self.delegate windowMinimizeManager:self didChangeHiddenByMinimize:NO forPID:entry.ownerPID];
+            }
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:entry.ownerPID];
+            if (app && !app.isTerminated && app.isHidden) {
+                [app unhide];
+            }
+        }
+    }
+    [self.entries removeAllObjects];
+}
+
+
+@end
