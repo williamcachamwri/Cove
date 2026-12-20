@@ -1086,5 +1086,81 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     return NSPointInRect(localPt, self.floorView.frame);
 }
 
+#pragma mark - DKDockHostViewDelegate (Mouse, Drag Reorder, Resize, External DnD)
+
+- (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt {
+    if (self.isMagnificationFrozen) {
+        return;
+    }
+    self.lastScreenMouse = screenPt;
+    NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
+
+    BOOL inFloor = [self isLocalPointInFloor:localPt];
+    BOOL inMiniPlayer = (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame));
+    DKTile *hit = inMiniPlayer ? nil : [self tileAtLocalPoint:localPt];
+
+    if (inMiniPlayer) {
+        self.pointerInsideMiniPlayer = YES;
+        [self.miniPlayerHideTimer invalidate];
+        self.miniPlayerHideTimer = nil;
+        // Calm fisheye smoothly while pointer is inside the Mini Player so ⏮ ⏸ ⏭ stay rock-steady under the cursor
+        [self stopFishing];
+        if (self.model.preferences.orientation == DKOrientationBottom) {
+            [self.labelWindow hideTooltip];
+        }
+        CGPoint mpLocal = CGPointMake(localPt.x - self.miniPlayerCurrentFrame.origin.x,
+                                      localPt.y - self.miniPlayerCurrentFrame.origin.y);
+        DKMiniPlayerHitRegion reg = [self.miniPlayerLayer hitRegionAtLocalPoint:mpLocal];
+        self.miniPlayerLayer.hoveredRegion = reg;
+        if (reg == DKMiniPlayerHitPrevious || reg == DKMiniPlayerHitPlayPause || reg == DKMiniPlayerHitNext || reg == DKMiniPlayerHitLike || reg == DKMiniPlayerHitProgressBar) {
+            [NSCursor.pointingHandCursor set];
+        } else {
+            [NSCursor.arrowCursor set];
+        }
+    } else if (self.pointerInsideMiniPlayer) {
+        self.pointerInsideMiniPlayer = NO;
+        self.miniPlayerLayer.hoveredRegion = DKMiniPlayerHitNone;
+        if (inFloor || hit != nil) {
+            [self startFishing];
+        }
+        if (self.miniPlayerTarget > 0.5 &&
+            (!self.nowPlayingMonitor.currentSnapshot || !self.nowPlayingMonitor.currentSnapshot.playing)) {
+            [self scheduleMiniPlayerHideAfterDelay:0.9];
+        }
+    }
+
+    if (inFloor || hit != nil || inMiniPlayer) {
+        if (!self.pointerInsideDock) {
+            self.pointerInsideDock = YES;
+            if (!inMiniPlayer) {
+                [self startFishing];
+            }
+        }
+        if (!inMiniPlayer) {
+            // Cursor switches to resize arrow over separator hairline
+            if (hit && (hit.kind == DKTileKindSeparator || hit.kind == DKTileKindRecentSeparator)) {
+                if (self.model.preferences.orientation == DKOrientationBottom) {
+                    [NSCursor.resizeUpDownCursor set];
+                } else {
+                    [NSCursor.resizeLeftRightCursor set];
+                }
+            } else {
+                [NSCursor.arrowCursor set];
+            }
+        }
+
+        DKTile *labelTile = (hit && hit.kind != DKTileKindSeparator && hit.kind != DKTileKindRecentSeparator && hit.kind != DKTileKindSpacer) ? hit : nil;
+        if (labelTile != self.hoveredTile) {
+            self.hoveredTile = labelTile;
+            if (!labelTile && !inMiniPlayer) {
+                [self.labelWindow hideTooltip];
+            }
+        }
+        [self relayoutImmediate];
+    } else if (self.pointerInsideDock) {
+        [self dockViewMouseExited];
+    }
+}
+
 
 @end
