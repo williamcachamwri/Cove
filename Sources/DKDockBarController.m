@@ -70,3 +70,39 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     });
 }
 
+#pragma mark - Interactive Dock Host View
+
+@class DKDockHostView;
+
+@protocol DKDockHostViewDelegate <NSObject>
+- (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt;
+- (void)dockViewMouseExited;
+- (void)dockViewMouseDown:(NSEvent *)event;
+- (void)dockViewMouseDragged:(NSEvent *)event;
+- (void)dockViewMouseUp:(NSEvent *)event;
+- (void)dockViewRightMouseDown:(NSEvent *)event;
+- (void)dockViewScrollWheel:(NSEvent *)event;
+- (NSDragOperation)dockViewDraggingUpdated:(id<NSDraggingInfo>)sender;
+- (void)dockViewDraggingExited:(id<NSDraggingInfo>)sender;
+- (BOOL)dockViewPerformDragOperation:(id<NSDraggingInfo>)sender;
+@end
+
+// Dedicated NSView sitting strictly ABOVE DKGlassFloorView in AppKit's view z-order
+// so NSGlassEffectView's CABackdropLayer NEVER samples or refracts the Dock icons.
+@interface DKTilesOverlayView : NSView
+@end
+
+@implementation DKTilesOverlayView
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        self.layer.masksToBounds = NO;
+        self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    }
+    return self;
+}
+- (BOOL)isOpaque { return NO; }
+- (nullable NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+@end
+
