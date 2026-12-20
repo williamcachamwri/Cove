@@ -558,5 +558,223 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     return YES;
 }
 
+- (BOOL)handleTappedMouseDownEvent:(CGEventRef)event {
+    CGPoint pt = CGEventGetLocation(event);
+    CGEventFlags flags = CGEventGetFlags(event);
+    int64_t clickState = CGEventGetIntegerValueField(event, kCGMouseEventClickState);
+    pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
+
+    // 1. Z-order-accurate search for topmost on-screen Layer-0 window containing pt.
+    //    CRITICAL: never break on Layer>0 hover tooltips (layer=103) or tiny helper overlays
+    //    that macOS 27 spawns over native Apple traffic lights (Finder, System Settings, Messages, Safari)!
+    pid_t topPID = 0;
+    CGWindowID topWID = kCGNullWindowID;
+    CGRect topBounds = CGRectZero;
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    if (list) {
+        NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)list;
+        for (NSDictionary *w in wins) {
+            NSInteger layer = [w[(id)kCGWindowLayer] integerValue];
+            if (layer < 0) continue;
+            CGRect b = CGRectZero;
+            if (!w[(id)kCGWindowBounds] ||
+                !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b)) {
+                continue;
+            }
+            if (!CGRectContainsPoint(b, pt)) continue;
+            if ([w[(id)kCGWindowAlpha] doubleValue] < 0.02) continue;
+
+            pid_t ownerPID = (pid_t)[w[(id)kCGWindowOwnerPID] intValue];
+            if (ownerPID == selfPID) {
+                break; // Clicked inside DockClone
+            }
+            if (layer == 0 && b.size.width >= 100.0 && b.size.height >= 60.0) {
+                topPID = ownerPID;
+                topWID = (CGWindowID)[w[(id)kCGWindowNumber] unsignedIntValue];
+                topBounds = b;
+            }
+            break;
+        }
+        CFRelease(list);
+    }
+
+    if (topPID <= 0 || topPID == selfPID || topWID == kCGNullWindowID) {
+        return NO;
+    }
+
+    // Fast reject if click is outside top 88pt titlebar/Liquid Glass toolbar zone (0.05ms fast-path)
+    if (pt.y < topBounds.origin.y - 4.0 || pt.y > topBounds.origin.y + 64.0) {
+        return NO;
+    }
+
+    BOOL matchedMinimize = NO;
+    NSString *title = nil;
+    pid_t resolvedPID = topPID;
+    CGWindowID resolvedWID = topWID;
+    CGRect resolvedBounds = topBounds;
+
+    // 2. Primary AXWindow -> AXMinimizeButton hit-test (with Catalyst/SwiftUI/CoreServices fallbacks)
+    AXUIElementRef winEl = [self copyAXWindowForPID:topPID windowID:topWID expectedBounds:topBounds];
+    if (winEl) {
+        BOOL isFullScreen = DKAXCopyBool(winEl, CFSTR("AXFullScreen"));
+        BOOL isMinimized = DKAXCopyBool(winEl, kAXMinimizedAttribute);
+        if (!isFullScreen && !isMinimized) {
+            AXUIElementRef minBtn = DKAXCopyMinimizeButtonForWindow(winEl);
+            if (minBtn) {
+                CGRect btnRect = CGRectZero;
+                if (DKAXCopyBoolDefault(minBtn, kAXEnabledAttribute, YES) &&
+                    DKAXCopyRectMinSize(minBtn, &btnRect, 6.0)) {
+                    if (CGRectContainsPoint(CGRectInset(btnRect, -4.0, -4.0), pt)) {
+                        matchedMinimize = YES;
+                    }
+                }
+                CFRelease(minBtn);
+            }
+            if (matchedMinimize) {
+                title = DKAXCopyString(winEl, kAXTitleAttribute);
+            }
+        }
+        CFRelease(winEl);
+    }
+
+    // 3. Fallback AX element hit-test (handles ViewBridge / ExtensionKit / Catalyst / CoreServices
+    //    windows like System Settings, Messages, QuickLook, and Archive Utility, plus double-click titlebar)
+    if (!matchedMinimize) {
+        AXUIElementRef hitEl = NULL;
+        AXUIElementRef appEl = AXUIElementCreateApplication(topPID);
+        AXUIElementSetMessagingTimeout(appEl, 0.10f);
+        AXError err = AXUIElementCopyElementAtPosition(appEl, (float)pt.x, (float)pt.y, &hitEl);
+        CFRelease(appEl);
+
+
+        if (err == kAXErrorSuccess && hitEl) {
+            AXUIElementRef btnCand = NULL;
+            if (DKAXIsMinimizeButtonElement(hitEl)) {
+                btnCand = (AXUIElementRef)CFRetain(hitEl);
+            } else {
+                CFTypeRef parentVal = NULL;
+                if (AXUIElementCopyAttributeValue(hitEl, kAXParentAttribute, &parentVal) == kAXErrorSuccess && parentVal) {
+                    if (DKAXIsMinimizeButtonElement((AXUIElementRef)parentVal)) {
+                        btnCand = (AXUIElementRef)parentVal;
+                    } else {
+                        CFRelease(parentVal);
+                    }
+                }
+            }
+
+            if (btnCand) {
+                if (DKAXCopyBoolDefault(btnCand, kAXEnabledAttribute, YES)) {
+                    AXUIElementRef hitWin = DKAXCopyWindowFromElement(btnCand);
+                    if (hitWin) {
+                        BOOL isFS = DKAXCopyBool(hitWin, CFSTR("AXFullScreen"));
+                        BOOL isMin = DKAXCopyBool(hitWin, kAXMinimizedAttribute);
+                        if (!isFS && !isMin) {
+                            CGWindowID hw = DKWindowIDFromAXWindow(hitWin);
+                            if (hw != kCGNullWindowID) resolvedWID = hw;
+                            pid_t hp = 0;
+                            if (AXUIElementGetPid(hitWin, &hp) == kAXErrorSuccess && hp > 0 && hp != selfPID) {
+                                resolvedPID = hp;
+                            }
+                            CGRect hr = CGRectZero;
+                            if (DKAXCopyRect(hitWin, &hr)) resolvedBounds = hr;
+                            title = DKAXCopyString(hitWin, kAXTitleAttribute);
+                            matchedMinimize = YES;
+                        }
+                        CFRelease(hitWin);
+                    } else {
+                        matchedMinimize = YES;
+                    }
+                }
+                CFRelease(btnCand);
+            } else if (NO && clickState == 2 &&
+                       pt.y <= topBounds.origin.y + 40.0 &&
+                       pt.x >= topBounds.origin.x + 76.0 &&
+                       DKShouldDoubleClickTitlebarMinimize()) {
+                // Double-click empty titlebar when macOS AppleActionOnDoubleClick == "Minimize"
+                NSString *role = DKAXCopyString(hitEl, kAXRoleAttribute);
+                if ([role isEqualToString:@"AXWindow"] ||
+                    [role isEqualToString:@"AXToolbar"] ||
+                    [role isEqualToString:@"AXGroup"] ||
+                    [role isEqualToString:@"AXStaticText"]) {
+                    AXUIElementRef hitWin = DKAXCopyWindowFromElement(hitEl);
+                    if (hitWin) {
+                        BOOL isFS = DKAXCopyBool(hitWin, CFSTR("AXFullScreen"));
+                        BOOL isMin = DKAXCopyBool(hitWin, kAXMinimizedAttribute);
+                        AXUIElementRef mb = DKAXCopyMinimizeButtonForWindow(hitWin);
+                        BOOL canMin = (mb != NULL) && DKAXCopyBoolDefault(mb, kAXEnabledAttribute, YES);
+                        if (mb) CFRelease(mb);
+                        if (!isFS && !isMin && canMin) {
+                            title = DKAXCopyString(hitWin, kAXTitleAttribute);
+                            matchedMinimize = YES;
+                        }
+                        CFRelease(hitWin);
+                    }
+                }
+            }
+            CFRelease(hitEl);
+        }
+    }
+
+    if (!matchedMinimize) {
+        return NO;
+    }
+
+    BOOL shift = (flags & kCGEventFlagMaskShift) != 0;
+    BOOL ctrl = (flags & kCGEventFlagMaskControl) != 0;
+    BOOL opt = (flags & kCGEventFlagMaskAlternate) != 0;
+    BOOL cmd = (flags & kCGEventFlagMaskCommand) != 0;
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf minimizeWindowWithID:resolvedWID
+                                   pid:resolvedPID
+                                 title:title
+                           fallbackRect:resolvedBounds
+                             shiftHeld:shift
+                           controlHeld:ctrl
+                            optionHeld:opt
+                           commandHeld:cmd];
+    });
+    return YES;
+}
+
+static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
+                                                       CGEventType type,
+                                                       CGEventRef event,
+                                                       void *refcon) {
+    (void)proxy;
+    DKWindowMinimizeManager *mgr = (__bridge DKWindowMinimizeManager *)refcon;
+    if (!mgr) return event;
+
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        os_unfair_lock_lock(&mgr->_tapLock);
+        CFMachPortRef tap = mgr->_eventTap ? (CFMachPortRef)CFRetain(mgr->_eventTap) : NULL;
+        os_unfair_lock_unlock(&mgr->_tapLock);
+        if (tap) {
+            if (atomic_load(&mgr->_tapActive)) {
+                CGEventTapEnable(tap, true);
+            }
+            CFRelease(tap);
+        }
+        return event;
+    }
+
+    @autoreleasepool {
+        if (type == kCGEventKeyDown) {
+            if ([mgr handleTappedKeyEvent:event]) {
+                return NULL;
+            }
+        } else if (type == kCGEventLeftMouseDown) {
+            if ([mgr handleTappedMouseDownEvent:event]) {
+                return NULL;
+            }
+        }
+    }
+    return event;
+}
+
 
 @end
