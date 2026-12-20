@@ -39,11 +39,10 @@ static NSString * _Nullable DKAXCopyString(AXUIElementRef el, CFStringRef attr) 
 }
 
 static BOOL DKAXCopyBoolDefault(AXUIElementRef el, CFStringRef attr, BOOL defaultVal) {
-    (void)defaultVal;
-    if (!el) return NO;
+    if (!el) return defaultVal;
     CFTypeRef val = NULL;
-    if (AXUIElementCopyAttributeValue(el, attr, &val) != kAXErrorSuccess || !val) return NO;
-    BOOL b = (CFGetTypeID(val) == CFBooleanGetTypeID()) ? CFBooleanGetValue((CFBooleanRef)val) : NO;
+    if (AXUIElementCopyAttributeValue(el, attr, &val) != kAXErrorSuccess || !val) return defaultVal;
+    BOOL b = (CFGetTypeID(val) == CFBooleanGetTypeID()) ? CFBooleanGetValue((CFBooleanRef)val) : defaultVal;
     CFRelease(val);
     return b;
 }
