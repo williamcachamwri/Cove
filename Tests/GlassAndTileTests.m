@@ -906,6 +906,64 @@ int main(int argc, const char *argv[]) {
             } else {
                 printf("  DKMinimizeStage geometry test passed (Screen Recording not granted: live capture skipped)\n");
             }
+
+            // 22. Synchronized multi-window batch Genie (6 concurrent animations with background-prepared
+            //     Metal textures, single Frame-0 callback, dynamic vertexRing capacity).
+            {
+                CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+                CGContextRef bctx = CGBitmapContextCreate(NULL, 640, 420, 8, 640 * 4, cs,
+                                                          kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+                CGColorSpaceRelease(cs);
+                CGContextSetRGBFillColor(bctx, 0.25, 0.55, 0.95, 1.0);
+                CGContextFillRect(bctx, CGRectMake(0, 0, 640, 420));
+                CGImageRef sampleImg = CGBitmapContextCreateImage(bctx);
+                CGContextRelease(bctx);
+                assert(sampleImg != NULL);
+
+                DKGenieOverlayController *batchOverlay = [[DKGenieOverlayController alloc] init];
+                __block NSMutableArray *preparedTexs = [NSMutableArray arrayWithCapacity:6];
+                dispatch_semaphore_t texDone = dispatch_semaphore_create(0);
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+                    for (int i = 0; i < 6; ++i) {
+                        id<MTLTexture> tx = [batchOverlay prepareTextureFromCGImage:sampleImg];
+                        if (tx) [preparedTexs addObject:tx];
+                    }
+                    dispatch_semaphore_signal(texDone);
+                });
+                while (dispatch_semaphore_wait(texDone, DISPATCH_TIME_NOW) != 0) {
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+                }
+                assert(preparedTexs.count == 6);
+
+                __block int firstFrameCount = 0;
+                __block int completedCount = 0;
+                NSMutableArray<DKGenieAnimationSpec *> *specs = [NSMutableArray arrayWithCapacity:6];
+                for (int i = 0; i < 6; ++i) {
+                    DKGenieAnimationSpec *sp = [[DKGenieAnimationSpec alloc] init];
+                    sp.preparedTexture = preparedTexs[i];
+                    sp.srcRectQuartz = CGRectMake(120 + i * 90, 140 + i * 35, 320, 210);
+                    sp.dstRectProvider = ^CGRect{ return CGRectMake(720, 960, 44, 44); };
+                    sp.orientation = DKOrientationBottom;
+                    sp.effect = DKMinimizeEffectGenie;
+                    sp.minimizing = NO;
+                    sp.fadeOutAtEnd = YES;
+                    sp.durationMs = 90.0;
+                    sp.completion = ^{ completedCount++; };
+                    [specs addObject:sp];
+                }
+                [batchOverlay playBatchAnimations:specs onFirstFrame:^{
+                    firstFrameCount++;
+                }];
+                NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
+                while ((completedCount < 6 || firstFrameCount < 1) && [deadline timeIntervalSinceNow] > 0.0) {
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                }
+                assert(firstFrameCount == 1);
+                assert(completedCount == 6);
+                [batchOverlay cancelAll];
+                CGImageRelease(sampleImg);
+                printf("  Synchronized 6-window batch Genie test passed\n");
+            }
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];

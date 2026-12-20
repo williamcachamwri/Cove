@@ -75,6 +75,9 @@ static NSString *const kDKGenieMetalShaderSource =
      "    return c * (in.alpha * aa);\n"
      "}\n";
 
+@implementation DKGenieAnimationSpec
+@end
+
 @interface DKGenieActiveAnim : NSObject
 @property (nonatomic, strong) id<MTLTexture> texture;
 @property (nonatomic, assign) CGRect srcRectQuartz;
@@ -83,6 +86,7 @@ static NSString *const kDKGenieMetalShaderSource =
 @property (nonatomic, assign) DKMinimizeEffect effect;
 @property (nonatomic, assign) BOOL minimizing;
 @property (nonatomic, assign) BOOL fadeOutAtEnd;
+@property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) double startTimeSec;
 @property (nonatomic, assign) double durationSec;
 @property (nonatomic, assign) BOOL firstFrameFired;
@@ -101,7 +105,7 @@ static NSString *const kDKGenieMetalShaderSource =
 @property (nonatomic, strong, nullable) id<MTLCommandQueue> commandQueue;
 @property (nonatomic, strong, nullable) id<MTLRenderPipelineState> pipelineState;
 @property (nonatomic, strong, nullable) id<MTLSamplerState> samplerState;
-@property (nonatomic, copy, nullable) NSArray<id<MTLBuffer>> *vertexRing;
+@property (nonatomic, strong, nullable) NSMutableArray<id<MTLBuffer>> *vertexRing;
 @property (nonatomic, assign) NSUInteger vertexRingIndex;
 
 @property (nonatomic, strong, nullable) NSWindow *overlayWindow;
@@ -236,14 +240,19 @@ static NSString *const kDKGenieMetalShaderSource =
     sd.maxAnisotropy = 8;
     self.samplerState = [self.device newSamplerStateWithDescriptor:sd];
 
-    // Triple-buffered shared GPU vertex ring (24576 vertices/frame for 2-pass shadow + 12-col tessellation)
-    NSUInteger bufBytes = 24576 * sizeof(DKGenieGPUVertex);
+    // Triple-buffered shared GPU vertex ring (131072 vertices/frame -> supports 16+ simultaneous
+    // full-resolution 2-pass Genie animations without clipping, and grows dynamically if needed).
+    NSUInteger bufBytes = 131072 * sizeof(DKGenieGPUVertex);
     NSMutableArray<id<MTLBuffer>> *ring = [NSMutableArray arrayWithCapacity:3];
     for (int i = 0; i < 3; ++i) {
         id<MTLBuffer> b = [self.device newBufferWithLength:bufBytes options:MTLResourceStorageModeShared];
         if (b) [ring addObject:b];
     }
     self.vertexRing = ring;
+}
+
+- (nullable id<MTLTexture>)prepareTextureFromCGImage:(CGImageRef)image {
+    return [self textureFromCGImage:image];
 }
 
 - (nullable id<MTLTexture>)textureFromCGImage:(CGImageRef)image {
@@ -261,6 +270,49 @@ static NSString *const kDKGenieMetalShaderSource =
         h = (size_t)MAX(1.0, floor((double)h * ratio));
     }
 
+    NSUInteger mipLevels = (NSUInteger)floor(log2((double)(w > h ? w : h))) + 1;
+    if (mipLevels < 1) mipLevels = 1;
+
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:w
+                                                                                 height:h
+                                                                              mipmapped:(mipLevels > 1)];
+    td.mipmapLevelCount = mipLevels;
+    td.usage = MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+
+    // Zero-redraw fast path when SLSHWCaptureWindowList already produced native 32bpp premultiplied BGRA8.
+    CGBitmapInfo bi = CGImageGetBitmapInfo(image);
+    BOOL exactBGRA = (w == srcW && h == srcH &&
+                      CGImageGetBitsPerComponent(image) == 8 &&
+                      CGImageGetBitsPerPixel(image) == 32 &&
+                      (bi & kCGBitmapByteOrderMask) == kCGBitmapByteOrder32Little &&
+                      (bi & kCGBitmapAlphaInfoMask) == kCGImageAlphaPremultipliedFirst);
+    if (exactBGRA) {
+        CGDataProviderRef prov = CGImageGetDataProvider(image);
+        CFDataRef raw = prov ? CGDataProviderCopyData(prov) : NULL;
+        size_t bpr = CGImageGetBytesPerRow(image);
+        if (raw && bpr >= w * 4 && (size_t)CFDataGetLength(raw) >= bpr * h) {
+            id<MTLTexture> tex = [self.device newTextureWithDescriptor:td];
+            if (tex) {
+                [tex replaceRegion:MTLRegionMake2D(0, 0, w, h)
+                       mipmapLevel:0
+                         withBytes:CFDataGetBytePtr(raw)
+                       bytesPerRow:bpr];
+                if (mipLevels > 1 && self.commandQueue) {
+                    id<MTLCommandBuffer> cb = [self.commandQueue commandBuffer];
+                    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+                    [blit generateMipmapsForTexture:tex];
+                    [blit endEncoding];
+                    [cb commit];
+                }
+                CFRelease(raw);
+                return tex;
+            }
+        }
+        if (raw) CFRelease(raw);
+    }
+
     size_t bytesPerRow = w * 4;
     void *pixels = calloc(h, bytesPerRow);
     if (!pixels) return nil;
@@ -276,17 +328,6 @@ static NSString *const kDKGenieMetalShaderSource =
     CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
     CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), image);
     CGContextRelease(ctx);
-
-    NSUInteger mipLevels = (NSUInteger)floor(log2((double)(w > h ? w : h))) + 1;
-    if (mipLevels < 1) mipLevels = 1;
-
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                  width:w
-                                                                                 height:h
-                                                                              mipmapped:(mipLevels > 1)];
-    td.mipmapLevelCount = mipLevels;
-    td.usage = MTLTextureUsageShaderRead;
-    td.storageMode = MTLStorageModeShared;
 
     id<MTLTexture> tex = [self.device newTextureWithDescriptor:td];
     if (tex) {
@@ -402,40 +443,78 @@ static NSString *const kDKGenieMetalShaderSource =
                         onFirstFrame:(nullable void (^)(void))onFirstFrame
                           onProgress:(nullable void (^)(float progress))onProgress
                           completion:(nullable void (^)(void))completion {
-    if (!self.device || !self.pipelineState || !windowImage || !dstRectProvider) {
+    if (!windowImage || !dstRectProvider) {
         if (onFirstFrame) onFirstFrame();
         if (completion) completion();
         return;
     }
+    DKGenieAnimationSpec *spec = [[DKGenieAnimationSpec alloc] init];
+    spec.windowImage = windowImage;
+    spec.srcRectQuartz = srcRectQuartz;
+    spec.dstRectProvider = dstRectProvider;
+    spec.orientation = orientation;
+    spec.effect = effect;
+    spec.minimizing = minimizing;
+    spec.fadeOutAtEnd = fadeOutAtEnd;
+    spec.durationMs = durationMs;
+    spec.onProgress = onProgress;
+    spec.completion = completion;
+    [self playBatchAnimations:@[spec] onFirstFrame:onFirstFrame];
+}
 
-    id<MTLTexture> tex = [self textureFromCGImage:windowImage];
-    if (!tex) {
+- (void)playBatchAnimations:(NSArray<DKGenieAnimationSpec *> *)specs
+               onFirstFrame:(nullable void (^)(void))onFirstFrame {
+    if (!self.device || !self.pipelineState || specs.count == 0) {
         if (onFirstFrame) onFirstFrame();
-        if (completion) completion();
+        for (DKGenieAnimationSpec *spec in specs) {
+            if (spec.completion) spec.completion();
+        }
         return;
     }
 
-    NSScreen *scr = [self screenCoveringQuartzRect:srcRectQuartz];
+    NSMutableArray<DKGenieActiveAnim *> *created = [NSMutableArray arrayWithCapacity:specs.count];
+    for (DKGenieAnimationSpec *spec in specs) {
+        if (!spec.dstRectProvider) {
+            if (spec.completion) spec.completion();
+            continue;
+        }
+        id<MTLTexture> tex = spec.preparedTexture ?: (spec.windowImage ? [self textureFromCGImage:spec.windowImage] : nil);
+        if (!tex) {
+            if (spec.completion) spec.completion();
+            continue;
+        }
+        DKGenieActiveAnim *anim = [[DKGenieActiveAnim alloc] init];
+        anim.texture = tex;
+        anim.srcRectQuartz = spec.srcRectQuartz;
+        anim.dstRectProvider = spec.dstRectProvider;
+        anim.orientation = spec.orientation;
+        anim.effect = spec.effect;
+        anim.minimizing = spec.minimizing;
+        anim.fadeOutAtEnd = spec.fadeOutAtEnd;
+        anim.started = NO;
+        anim.startTimeSec = 0.0;
+        anim.durationSec = MAX(0.08, spec.durationMs / 1000.0);
+        anim.onProgress = spec.onProgress;
+        anim.completion = spec.completion;
+        [created addObject:anim];
+    }
+
+    if (created.count == 0) {
+        if (onFirstFrame) onFirstFrame();
+        return;
+    }
+
+    // Attach the batch onFirstFrame callback to the first item so it fires once right after
+    // the single synchronized Frame-0 command buffer covering ALL animations in the batch is scheduled.
+    created.firstObject.onFirstFrame = onFirstFrame;
+
+    NSScreen *scr = [self screenCoveringQuartzRect:created.firstObject.srcRectQuartz];
     [self ensureOverlayWindowForScreen:scr];
 
-    DKGenieActiveAnim *anim = [[DKGenieActiveAnim alloc] init];
-    anim.texture = tex;
-    anim.srcRectQuartz = srcRectQuartz;
-    anim.dstRectProvider = dstRectProvider;
-    anim.orientation = orientation;
-    anim.effect = effect;
-    anim.minimizing = minimizing;
-    anim.fadeOutAtEnd = fadeOutAtEnd;
-    anim.startTimeSec = CACurrentMediaTime();
-    anim.durationSec = MAX(0.08, durationMs / 1000.0);
-    anim.onFirstFrame = onFirstFrame;
-    anim.onProgress = onProgress;
-    anim.completion = completion;
-
-    [self.activeAnims addObject:anim];
+    [self.activeAnims addObjectsFromArray:created];
     [self.overlayWindow orderFrontRegardless];
     [self startDisplayLoop];
-    // Render Frame 0 synchronously so overlay already covers srcRect before onFirstFrame hides the real window
+    // Render Frame 0 synchronously once for the entire batch so all animations launch on the exact same VSync.
     [self renderTick];
 }
 
@@ -634,12 +713,14 @@ static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float 
         return;
     }
 
+    id<CAMetalDrawable> drawable = [self.metalLayer nextDrawable];
+    if (!drawable) return;
+
+    // Sample frame clock AFTER acquiring the drawable so any cold-window drawable wait never
+    // causes Frame 1 to jump forward past Frame 0, and every animation in a batch shares exact t=0.
     double now = CACurrentMediaTime();
     NSMutableArray<DKGenieActiveAnim *> *toRemove = nil;
     NSMutableArray<DKGenieActiveAnim *> *newlyPresented = nil;
-
-    id<CAMetalDrawable> drawable = [self.metalLayer nextDrawable];
-    if (!drawable) return;
 
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
     rpd.colorAttachments[0].texture = drawable.texture;
@@ -652,7 +733,17 @@ static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float 
     [enc setRenderPipelineState:self.pipelineState];
     [enc setFragmentSamplerState:self.samplerState atIndex:0];
 
-    id<MTLBuffer> ringBuf = (self.vertexRing.count > 0) ? self.vertexRing[self.vertexRingIndex % self.vertexRing.count] : nil;
+    NSUInteger ringSlot = (self.vertexRing.count > 0) ? (self.vertexRingIndex % self.vertexRing.count) : 0;
+    id<MTLBuffer> ringBuf = (self.vertexRing.count > 0) ? self.vertexRing[ringSlot] : nil;
+    NSUInteger neededVerts = MAX((NSUInteger)131072, self.activeAnims.count * 12288);
+    if (ringBuf && (ringBuf.length / sizeof(DKGenieGPUVertex)) < neededVerts && self.device) {
+        id<MTLBuffer> grown = [self.device newBufferWithLength:(neededVerts * sizeof(DKGenieGPUVertex))
+                                                       options:MTLResourceStorageModeShared];
+        if (grown) {
+            self.vertexRing[ringSlot] = grown;
+            ringBuf = grown;
+        }
+    }
     self.vertexRingIndex = (self.vertexRingIndex + 1) % MAX((NSUInteger)1, self.vertexRing.count);
     NSUInteger ringCapVerts = ringBuf ? (ringBuf.length / sizeof(DKGenieGPUVertex)) : 0;
     DKGenieGPUVertex *ringPtr = ringBuf ? (DKGenieGPUVertex *)ringBuf.contents : NULL;
@@ -660,6 +751,10 @@ static inline DKGenieGPUVertex DKMakeGPUVert(float gx, float gy, float u, float 
 
     if (ringPtr && ringCapVerts > 0) {
         for (DKGenieActiveAnim *anim in self.activeAnims) {
+            if (!anim.started) {
+                anim.started = YES;
+                anim.startTimeSec = now;
+            }
             double raw = (now - anim.startTimeSec) / anim.durationSec;
             BOOL done = (raw >= 1.0);
             if (raw < 0.0) raw = 0.0;
