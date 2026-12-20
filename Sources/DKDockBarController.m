@@ -1,0 +1,72 @@
+#import "DKDockBarController.h"
+#import "DKGeometry.h"
+#import "DKGenieOverlayController.h"
+#import "DKAnimatedProperty.h"
+#import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
+#import <math.h>
+
+#pragma mark - Poof Cloud Removal Window
+
+static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        return;
+    }
+    CGFloat sz = 88.0;
+    NSPanel *poof = [[NSPanel alloc] initWithContentRect:NSMakeRect(screenPt.x - sz * 0.5, screenPt.y - sz * 0.5, sz, sz)
+                                               styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                 backing:NSBackingStoreBuffered
+                                                   defer:NO];
+    poof.opaque = NO;
+    poof.backgroundColor = NSColor.clearColor;
+    poof.ignoresMouseEvents = YES;
+    poof.level = kCGDockWindowLevel + 5;
+
+    NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, sz, sz)];
+    v.wantsLayer = YES;
+    poof.contentView = v;
+
+    // 7 puff lobes expanding radially & fading out over 360ms
+    for (int i = 0; i < 7; ++i) {
+        double ang = (double)i * (2.0 * M_PI / 7.0);
+        CALayer *puff = [CALayer layer];
+        CGFloat d = (i == 0) ? 30.0 : 22.0;
+        puff.bounds = CGRectMake(0, 0, d, d);
+        puff.cornerRadius = d * 0.5;
+        puff.backgroundColor = [NSColor colorWithWhite:0.94 alpha:0.82].CGColor;
+        puff.position = CGPointMake(sz * 0.5, sz * 0.5);
+        [v.layer addSublayer:puff];
+
+        CGFloat dist = (i == 0) ? 0.0 : 24.0;
+        CGPoint dst = CGPointMake(sz * 0.5 + cos(ang) * dist, sz * 0.5 + sin(ang) * dist);
+
+        CABasicAnimation *pos = [CABasicAnimation animationWithKeyPath:@"position"];
+        pos.fromValue = [NSValue valueWithPoint:puff.position];
+        pos.toValue = [NSValue valueWithPoint:dst];
+        pos.duration = 0.34;
+        pos.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+
+        CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        sc.fromValue = @0.45;
+        sc.toValue = @1.55;
+        sc.duration = 0.34;
+
+        CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        op.fromValue = @0.85;
+        op.toValue = @0.0;
+        op.duration = 0.34;
+
+        CAAnimationGroup *grp = [CAAnimationGroup animation];
+        grp.animations = @[pos, sc, op];
+        grp.duration = 0.34;
+        grp.fillMode = kCAFillModeForwards;
+        grp.removedOnCompletion = NO;
+        [puff addAnimation:grp forKey:@"poof"];
+    }
+
+    [poof orderFrontRegardless];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(380 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        [poof orderOut:nil];
+    });
+}
+
