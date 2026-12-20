@@ -579,5 +579,90 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     return menu;
 }
 
+#pragma mark - Exact Apple Fisheye, Freeze & Autohide Transitions
+
+- (BOOL)isMagnificationFrozen {
+    return self.contextMenuOpen || self.twoFingerTouchActive || self.stackOpenFreeze;
+}
+
+- (float)currentFishStrength {
+    return self.fishAnim.now;
+}
+
+- (float)currentFishCenter {
+    return self.lastLayout.fishCenter;
+}
+
+- (void)freezeFisheyeInPlaceAtScreenPoint:(NSPoint)screenPt {
+    double nowMs = CACurrentMediaTime() * 1000.0;
+    // Capture exact in-progress scale animation frame and lock it dead still
+    DKFloatAnimUpdate(&_fishAnim, nowMs);
+    DKFloatAnimSetImmediate(&_fishAnim, _fishAnim.now);
+    self.frozenMouseScreenPt = self.pointerInsideDock ? self.lastScreenMouse : screenPt;
+    [self.autoHideGraceTimer invalidate];
+    self.autoHideGraceTimer = nil;
+    [self.autoShowDelayTimer invalidate];
+    self.autoShowDelayTimer = nil;
+}
+
+- (void)beginContextMenuFreezeForTile:(nullable DKTile *)tile atScreenPoint:(NSPoint)screenPt {
+    [self.twoFingerSafetyTimer invalidate];
+    self.twoFingerSafetyTimer = nil;
+    self.twoFingerTouchActive = NO;
+
+    self.contextMenuOpen = YES;
+    self.menuTile = tile;
+    [self freezeFisheyeInPlaceAtScreenPoint:screenPt];
+    [self.labelWindow hideTooltip];
+    self.hoveredTile = nil;
+    if (self.stackController.isExpanded) {
+        self.stackOpenFreeze = NO;
+        [self.stackController dismiss];
+    }
+    if (tile) {
+        [tile.layer setPressedDimmed:YES animated:YES];
+    }
+    [self relayoutImmediate];
+}
+
+- (void)endContextMenuFreeze {
+    if (!self.contextMenuOpen) return;
+    self.contextMenuOpen = NO;
+    DKTile *prevTile = self.menuTile;
+    self.menuTile = nil;
+    if (prevTile) {
+        [prevTile.layer setPressedDimmed:NO animated:YES];
+    }
+    [self reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+}
+
+- (void)reconcilePointerAtScreenPoint:(NSPoint)screenPt {
+    if (self.isMagnificationFrozen) return;
+    self.lastScreenMouse = screenPt;
+    NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
+    BOOL inFloor = [self isLocalPointInFloor:localPt];
+    DKTile *hit = [self tileAtLocalPoint:localPt];
+
+    if (inFloor || hit != nil) {
+        self.pointerInsideDock = YES;
+        [self startFishing];
+        [self dockViewMouseMovedAtScreenPoint:screenPt];
+    } else {
+        self.pointerInsideDock = NO;
+        self.hoveredTile = nil;
+        [NSCursor.arrowCursor set];
+        [self.labelWindow hideTooltip];
+        [self stopFishing];
+        if (self.model.preferences.autohide) {
+            [self startAutoHide];
+        }
+    }
+}
+
+- (void)menuDidClose:(NSMenu *)menu {
+    (void)menu;
+    [self endContextMenuFreeze];
+}
+
 
 @end
