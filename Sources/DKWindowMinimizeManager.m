@@ -590,12 +590,20 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
             if (ownerPID == selfPID) {
                 break; // Clicked inside DockClone
             }
-            if (layer == 0 && b.size.width >= 100.0 && b.size.height >= 60.0) {
-                topPID = ownerPID;
-                topWID = (CGWindowID)[w[(id)kCGWindowNumber] unsignedIntValue];
-                topBounds = b;
+            if (layer == 0) {
+                if (b.size.width >= 100.0 && b.size.height >= 60.0) {
+                    topPID = ownerPID;
+                    topWID = (CGWindowID)[w[(id)kCGWindowNumber] unsignedIntValue];
+                    topBounds = b;
+                    break;
+                }
+                continue; // Tiny accessory/child window at layer 0 does not occlude main window
             }
-            break;
+            // Only abort on real floating panels/modals blocking clicks underneath;
+            // ignore tooltips (layer >= 25), status bar, and small traffic-light popovers.
+            if (layer >= 3 && layer <= 20 && b.size.width >= 200.0 && b.size.height >= 120.0) {
+                break;
+            }
         }
         CFRelease(list);
     }
