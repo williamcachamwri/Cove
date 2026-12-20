@@ -1179,5 +1179,43 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self stopFishing];
 }
 
+- (void)dockViewMouseDown:(NSEvent *)event {
+    // Control + Click opens the same context menu and freezes the Dock just like two-finger tap/click
+    if ((event.modifierFlags & NSEventModifierFlagControl) != 0) {
+        [self dockViewRightMouseDown:event];
+        return;
+    }
+    NSPoint localPt = event.locationInWindow;
+    NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
+    self.mouseDownScreenPt = screenPt;
+
+    // Interactive Mini Player controls (Previous / Play-Pause / Next / Artwork click -> open app)
+    if (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame)) {
+        CGPoint mpLocal = CGPointMake(localPt.x - self.miniPlayerCurrentFrame.origin.x,
+                                      localPt.y - self.miniPlayerCurrentFrame.origin.y);
+        DKMiniPlayerHitRegion reg = [self.miniPlayerLayer hitRegionAtLocalPoint:mpLocal];
+        self.miniPlayerPressedRegion = reg;
+        self.miniPlayerLayer.pressedRegion = reg;
+        return;
+    }
+
+    DKTile *hit = [self tileAtLocalPoint:localPt];
+    if (!hit) return;
+
+    if (hit.kind == DKTileKindSeparator || hit.kind == DKTileKindRecentSeparator) {
+        self.draggingSeparatorResize = YES;
+        self.resizeStartTileSize = self.model.preferences.tileSize;
+        [self.labelWindow hideTooltip];
+        return;
+    }
+
+    self.pressedTile = hit;
+    [hit.layer setPressedDimmed:YES animated:YES];
+    if (self.model.preferences.enablePressScale) {
+        [hit beginPressScaleAtMs:CACurrentMediaTime() * 1000.0];
+        [self wakeupAnimationLoop];
+    }
+}
+
 
 @end
