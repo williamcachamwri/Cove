@@ -1222,5 +1222,148 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     }
 }
 
+- (void)syncExternalMinimizedWindowsOnQueue {
+    if (!AXIsProcessTrusted()) return;
+    pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
+
+    // 1. Cache visible window rects & discover PIDs that actually own Layer-0 windows
+    //    (prevents issuing AX IPC timeouts to dozens of windowless background Accessory daemons).
+    NSMutableSet<NSNumber *> *windowedPIDs = [NSMutableSet set];
+    CFArrayRef allWins = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
+    if (allWins) {
+        NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)allWins;
+        for (NSDictionary *w in wins) {
+            if ([w[(id)kCGWindowLayer] integerValue] != 0) continue;
+            CGRect b = CGRectZero;
+            if (!w[(id)kCGWindowBounds] ||
+                !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b)) {
+                continue;
+            }
+            if (b.size.width < 100.0 || b.size.height < 80.0) continue;
+            pid_t ownerPID = (pid_t)[w[(id)kCGWindowOwnerPID] intValue];
+            if (ownerPID > 0 && ownerPID != selfPID) {
+                [windowedPIDs addObject:@(ownerPID)];
+            }
+            if ([w[(id)kCGWindowIsOnscreen] boolValue]) {
+                CGWindowID wid = [w[(id)kCGWindowNumber] unsignedIntValue];
+                if (wid != kCGNullWindowID) {
+                    self.recentBoundsByWID[@(wid)] = [NSValue valueWithRect:NSRectFromCGRect(b)];
+                }
+            }
+        }
+        CFRelease(allWins);
+    }
+
+    // 2. Discover all currently AXMinimized windows across regular + windowed CoreServices apps
+    NSMutableDictionary<NSNumber *, NSDictionary *> *axMinMap = [NSMutableDictionary dictionary];
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (app.isTerminated || DKIsProtectedSystemProcess(app)) continue;
+        if (app.activationPolicy == NSApplicationActivationPolicyProhibited) continue;
+        pid_t pid = app.processIdentifier;
+        if (pid == selfPID) continue;
+
+        AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+        AXUIElementSetMessagingTimeout(appEl, 0.12f);
+        CFTypeRef winsVal = NULL;
+        if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
+            if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
+                CFArrayRef arr = (CFArrayRef)winsVal;
+                CFIndex n = MIN(CFArrayGetCount(arr), (CFIndex)16);
+                for (CFIndex i = 0; i < n; ++i) {
+                    AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                    if (!DKAXCopyBool(w, kAXMinimizedAttribute)) continue;
+                    CGWindowID wid = DKWindowIDFromAXWindow(w);
+                    if (wid == kCGNullWindowID) continue;
+                    NSString *title = DKAXCopyString(w, kAXTitleAttribute) ?: (app.localizedName ?: @"Window");
+                    CGRect rect = CGRectZero;
+                    if (!DKAXCopyRect(w, &rect) && self.recentBoundsByWID[@(wid)]) {
+                        rect = NSRectToCGRect(self.recentBoundsByWID[@(wid)].rectValue);
+                    }
+                    axMinMap[@(wid)] = @{
+                        @"wid": @(wid),
+                        @"pid": @(pid),
+                        @"bid": app.bundleIdentifier ?: @"",
+                        @"appName": app.localizedName ?: @"App",
+                        @"title": title,
+                        @"rect": [NSValue valueWithRect:NSRectFromCGRect(rect)],
+                    };
+                }
+            }
+            CFRelease(winsVal);
+        }
+        CFRelease(appEl);
+    }
+
+    NSDictionary<NSNumber *, NSDictionary *> *snapshot = [axMinMap copy];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.running) return;
+        [s reconcileExternalMinimizedSnapshotOnMain:snapshot];
+    });
+}
+
+- (void)reconcileExternalMinimizedSnapshotOnMain:(NSDictionary<NSNumber *, NSDictionary *> *)axMinMap {
+    // Remove non-app-hidden entries that are no longer AXMinimized
+    for (DKMinimizedWindowEntry *e in [self.entries copy]) {
+        if (e.hiddenByAppHide || e.animating) continue;
+        if (axMinMap[@(e.windowID)] == nil) {
+            [self removeEntryLocally:e animated:YES];
+        }
+    }
+
+    // Add newly discovered externally-minimized windows
+    for (NSNumber *widNum in axMinMap) {
+        CGWindowID wid = (CGWindowID)widNum.unsignedIntValue;
+        if ([self entryForWindowID:wid] != nil) continue;
+
+        NSDictionary *info = axMinMap[widNum];
+        pid_t pid = (pid_t)[info[@"pid"] intValue];
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+
+        CGImageRef snapCG = [DKGenieOverlayController copyWindowSnapshotForWindowID:wid];
+        NSImage *thumb = nil;
+        if (snapCG) {
+            thumb = [[NSImage alloc] initWithCGImage:snapCG
+                                                size:NSMakeSize(CGImageGetWidth(snapCG) * 0.5, CGImageGetHeight(snapCG) * 0.5)];
+            CGImageRelease(snapCG);
+        }
+
+        DKMinimizedWindowEntry *entry = [[DKMinimizedWindowEntry alloc] init];
+        entry.windowID = wid;
+        entry.ownerPID = pid;
+        entry.bundleIdentifier = info[@"bid"] ?: @"";
+        entry.appName = info[@"appName"] ?: @"App";
+        entry.windowTitle = info[@"title"] ?: entry.appName;
+        entry.originalQuartzRect = NSRectToCGRect([info[@"rect"] rectValue]);
+        entry.thumbnailImage = thumb;
+        entry.appIcon = app.icon;
+        entry.hiddenByAppHide = NO;
+        entry.animating = NO;
+        [self.entries addObject:entry];
+
+        if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didAddEntry:animated:)]) {
+            [self.delegate windowMinimizeManager:self didAddEntry:entry animated:YES];
+        }
+    }
+}
+
+#pragma mark - Queries
+
+- (NSArray<DKMinimizedWindowEntry *> *)entriesForPID:(pid_t)pid {
+    if (pid <= 0) return @[];
+    NSMutableArray<DKMinimizedWindowEntry *> *out = [NSMutableArray array];
+    for (DKMinimizedWindowEntry *e in self.entries) {
+        if (e.ownerPID == pid) [out addObject:e];
+    }
+    return out;
+}
+
+- (nullable DKMinimizedWindowEntry *)entryForWindowID:(CGWindowID)windowID {
+    for (DKMinimizedWindowEntry *e in self.entries) {
+        if (e.windowID == windowID) return e;
+    }
+    return nil;
+}
 
 @end
