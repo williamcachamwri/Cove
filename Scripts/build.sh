@@ -152,7 +152,7 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKTile.o" "$out/obj/DKGlassFloorView.o" \
     "$out/obj/DKNowPlayingMonitor.o" "$out/obj/DKMiniPlayerLayer.o" \
     "$out/obj/DKMessagesMonitor.o" "$out/obj/DKMessagesPillLayer.o" \
-    "$out/obj/DKGenieOverlayController.o" "$out/obj/DKWindowMinimizeManager.o" \
+    "$out/obj/DKGenieOverlayController.o" "$out/obj/DKMinimizeStage.o" "$out/obj/DKWindowMinimizeManager.o" \
     "$out/obj/DKDockModel.o" "$out/obj/DKActions.o" \
     "$out/obj/DKStackController.o" "$out/obj/DKAppGroupController.o" "$out/obj/DKWindowPreviewController.o" "$out/obj/DKDropShelfController.o" "$out/obj/DKSystemObserver.o" \
     "$out/obj/DKSparkleUpdater.o" "$out/obj/DKDockBarController.o" \

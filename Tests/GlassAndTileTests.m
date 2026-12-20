@@ -7,6 +7,7 @@
 #import "DKTrashMonitor.h"
 #import "DKDockBarController.h"
 #import "DKGenieOverlayController.h"
+#import "DKMinimizeStage.h"
 #import "CoveSwiftUI-Swift.h"
 
 int main(int argc, const char *argv[]) {
@@ -859,6 +860,52 @@ int main(int argc, const char *argv[]) {
             assert([ctrl handleKeyboardEvent:escKey] == YES);
             assert(ctrl.isKeyboardFocusActive == NO);
             printf("  Spring-loading prefs, Eject asset, AXDockList & Keyboard Focus (arrows/Esc) test passed\n");
+
+            // 21. DKMinimizeStage: pure geometry + (when Screen Recording is granted) a real capture -> present -> dismiss
+            //     lifecycle. A stage hides the stock Dock's own minimize animation, so a stuck panel would be fatal.
+            CGRect q = [DKMinimizeStage quartzRectForScreenFrame:NSMakeRect(0, 0, 1680, 1050) primaryScreenHeight:1050];
+            assert(CGRectEqualToRect(q, CGRectMake(0, 0, 1680, 1050)));
+            // secondary display above the primary: AppKit y=1050 -> Quartz y=-height
+            CGRect q2 = [DKMinimizeStage quartzRectForScreenFrame:NSMakeRect(100, 1050, 1920, 1080) primaryScreenHeight:1050];
+            assert(CGRectEqualToRect(q2, CGRectMake(100, -1080, 1920, 1080)));
+            // a 200x100 rect at the bottom-left of a 1680x1050 screen sits at layer y=0
+            CGRect lr = [DKMinimizeStage layerRectForQuartzRect:CGRectMake(0, 950, 200, 100) inScreenQuartz:CGRectMake(0, 0, 1680, 1050)];
+            assert(CGRectEqualToRect(lr, CGRectMake(0, 0, 200, 100)));
+            CGRect lr2 = [DKMinimizeStage layerRectForQuartzRect:CGRectMake(120, 40, 300, 200) inScreenQuartz:CGRectMake(100, 0, 1920, 1080)];
+            assert(CGRectEqualToRect(lr2, CGRectMake(20, 840, 300, 200)));
+            if ([DKMinimizeStage isAvailable]) {
+                NSWindow *probe = [[NSWindow alloc] initWithContentRect:NSMakeRect(220, 220, 320, 200)
+                                                              styleMask:NSWindowStyleMaskTitled
+                                                                backing:NSBackingStoreBuffered
+                                                                  defer:NO];
+                [probe orderFrontRegardless];
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.15]];
+                CGRect probeQ = [DKGenieOverlayController quartzRectFromAppKitRect:probe.frame];
+                __block DKMinimizeStage *captured = nil;
+                dispatch_semaphore_t done = dispatch_semaphore_create(0);
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    captured = [DKMinimizeStage captureExcludingWindowID:(CGWindowID)probe.windowNumber
+                                                            excludedRect:probeQ
+                                                            dockWindowID:kCGNullWindowID
+                                                           dockPatchRect:CGRectZero];
+                    dispatch_semaphore_signal(done);
+                });
+                while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0) {
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                }
+                assert(captured != nil);
+                assert(captured.presented == NO);
+                [captured present];
+                assert(captured.presented == YES);
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+                [captured dismiss];
+                assert(captured.presented == NO);
+                [captured dismiss]; // idempotent
+                [probe orderOut:nil];
+                printf("  DKMinimizeStage geometry + live capture/present/dismiss test passed\n");
+            } else {
+                printf("  DKMinimizeStage geometry test passed (Screen Recording not granted: live capture skipped)\n");
+            }
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];
