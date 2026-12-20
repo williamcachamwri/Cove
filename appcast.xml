@@ -6,6 +6,22 @@
     <description>Cove native macOS Liquid Glass Dock updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.3</title>
+      <sparkle:version>256</sparkle:version>
+      <sparkle:shortVersionString>1.0.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 20 Dec 2026 16:10:50 +0000</pubDate>
+      <description><![CDATA[
+        <style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h3 { font-size: 14px; margin: 12px 0 6px; } ul { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; }</style>
+        <h3>✨ Features</h3><ul><li>add launchd login item and fullscreen auto-hide (a857c80)</li></ul><h3>🐛 Bug Fixes</h3><ul><li>include quarantine install guide and empty-body commits in release notes (7165bce)</li></ul><h3>Contributors</h3><ul><li>@williamcachamwri</li></ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/williamcachamwri/Cove/releases/download/v1.0.3/Cove-v1.0.3-arm64.dmg"
+        sparkle:edSignature="OYiXrgiRhl6oP5X7pZmGfkPy+899h6mk+Yte4xmqzCLRLTXyoFkE1qmbERjxQl/n+MsG5RHNXEXwI4fpXPHCBA=="
+        length="4558491"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.0.2</title>
       <sparkle:version>252</sparkle:version>
       <sparkle:shortVersionString>1.0.2</sparkle:shortVersionString>
