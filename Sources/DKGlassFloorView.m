@@ -1,6 +1,25 @@
 #import "DKGlassFloorView.h"
 #import <AppKit/NSGlassEffectView.h>
+#import <dlfcn.h>
 #import <math.h>
+#import <objc/message.h>
+
+static NSString *DKAppIconMinificationFilter(void) {
+    static NSString *filter = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *qc = dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY);
+        void *sym = qc ? dlsym(qc, "kCAFilterLanczos") : NULL;
+        if (sym) {
+            CFTypeRef ref = *(CFTypeRef *)sym;
+            if (ref && CFGetTypeID(ref) == CFStringGetTypeID()) {
+                filter = [(__bridge NSString *)ref copy];
+            }
+        }
+        if (!filter) filter = kCAFilterTrilinear;
+    });
+    return filter;
+}
 
 #pragma mark - Safe CABackdropLayer glassBackground & CASDFKeyFillHighlightEffect Optics Tuning
 
@@ -251,6 +270,8 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 @property (nonatomic, strong, nullable) NSVisualEffectView *fallbackView;
 @property (nonatomic, strong) CAGradientLayer *rimGradientLayer;
 @property (nonatomic, strong) CAShapeLayer *rimMaskLayer;
+@property (nonatomic, strong, nullable) CALayer *appIconForegroundLayer;
+@property (nonatomic, assign) CGFloat appIconPadding;
 @property (nonatomic, assign, readwrite) BOOL usesNativeGlassEffectView;
 @property (nonatomic, assign, readwrite) BOOL opticsTuned;
 @property (nonatomic, assign) BOOL refreshQueued;
@@ -371,8 +392,82 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 - (void)setDarkAppearance:(BOOL)darkAppearance {
     if (_darkAppearance == darkAppearance) return;
     _darkAppearance = darkAppearance;
+    [self syncAppIconGlassAppearance];
     [self updateRimColors];
     [self scheduleOpticsRefresh];
+}
+
+- (void)setGlassTintColor:(nullable NSColor *)glassTintColor {
+    if (_glassTintColor == glassTintColor || [_glassTintColor isEqual:glassTintColor]) return;
+    _glassTintColor = glassTintColor;
+    [self syncAppIconGlassAppearance];
+}
+
+- (void)syncAppIconGlassAppearance {
+    if (!self.glassView) return;
+    if (self.glassStyle == DKGlassStyleAppIcon) {
+        NSAppearance *app = [NSAppearance appearanceNamed:(self.darkAppearance ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+        self.glassView.appearance = app;
+        if ([self.glassView respondsToSelector:@selector(setTintColor:)]) {
+            self.glassView.tintColor = self.glassTintColor;
+        }
+        SEL varSel = sel_registerName("set_variant:");
+        if ([self.glassView respondsToSelector:varSel]) {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(self.glassView, varSel, 3);
+        }
+    } else {
+        if (self.glassView.appearance != nil) {
+            self.glassView.appearance = nil;
+        }
+        if ([self.glassView respondsToSelector:@selector(setTintColor:)] && self.glassView.tintColor != nil) {
+            self.glassView.tintColor = nil;
+        }
+    }
+}
+
+- (void)setAppIconForegroundImage:(nullable CGImageRef)cgImage
+                compositingFilter:(nullable NSString *)filterName
+              allowsColorMatching:(BOOL)allowsColorMatching
+               prefersHighDynamic:(BOOL)prefersHDR
+                      iconPadding:(CGFloat)iconPadding {
+    self.appIconPadding = MAX(0.0, iconPadding);
+    if (!cgImage) {
+        self.appIconForegroundLayer.hidden = YES;
+        self.appIconForegroundLayer.contents = nil;
+        return;
+    }
+    if (!self.appIconForegroundLayer) {
+        CALayer *fg = [CALayer layer];
+        fg.contentsGravity = kCAGravityResizeAspect;
+        fg.minificationFilter = DKAppIconMinificationFilter();
+        fg.magnificationFilter = kCAFilterLinear;
+        fg.contentsScale = 2.0;
+        fg.actions = @{
+            @"bounds": NSNull.null,
+            @"position": NSNull.null,
+            @"frame": NSNull.null,
+            @"contents": NSNull.null,
+            @"opacity": NSNull.null,
+            @"compositingFilter": NSNull.null,
+        };
+        [self.layer addSublayer:fg];
+        self.appIconForegroundLayer = fg;
+    }
+    CALayer *fg = self.appIconForegroundLayer;
+    fg.hidden = NO;
+    fg.contents = (__bridge id)cgImage;
+    fg.compositingFilter = filterName;
+    if ([fg respondsToSelector:sel_registerName("setAllowsColorMatching:")]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(fg, sel_registerName("setAllowsColorMatching:"), allowsColorMatching);
+    }
+    if (@available(macOS 26.0, *)) {
+        if ([fg respondsToSelector:@selector(setPreferredDynamicRange:)]) {
+            fg.preferredDynamicRange = prefersHDR ? CADynamicRangeConstrainedHigh : CADynamicRangeStandard;
+        }
+    }
+    CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
+    fg.contentsScale = scale;
+    fg.frame = CGRectInset(self.bounds, -self.appIconPadding, -self.appIconPadding);
 }
 
 - (void)updateRimColors {
@@ -425,6 +520,11 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     } else if (self.fallbackView) {
         self.fallbackView.frame = self.bounds;
     }
+    if (self.appIconForegroundLayer && !self.appIconForegroundLayer.hidden) {
+        CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
+        self.appIconForegroundLayer.contentsScale = scale;
+        self.appIconForegroundLayer.frame = CGRectInset(self.bounds, -self.appIconPadding, -self.appIconPadding);
+    }
     [self updateRimGeometry];
     [self scheduleOpticsRefresh];
 }
@@ -464,10 +564,16 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 - (void)setGlassStyle:(DKGlassStyle)glassStyle {
     if (_glassStyle == glassStyle) return;
     _glassStyle = glassStyle;
+    [self syncAppIconGlassAppearance];
     [self scheduleOpticsRefresh];
 }
 
 - (void)refreshOptics {
+    if (self.glassStyle == DKGlassStyleAppIcon) {
+        [self syncAppIconGlassAppearance];
+        self.opticsTuned = YES;
+        return;
+    }
     if (!self.window || !self.glassView.layer) {
         self.opticsTuned = NO;
         return;

@@ -1,6 +1,7 @@
 #import "DKTile.h"
 #import "DKGeometry.h"
 #import "DKTrashMonitor.h"
+#import "DKIconAppearanceMonitor.h"
 #import <CoreText/CoreText.h>
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
 #import <math.h>
@@ -775,7 +776,8 @@
                          options:NSDirectoryEnumerationSkipsHiddenFiles
                            error:&err];
     if (err || urls.count == 0) {
-        return [NSWorkspace.sharedWorkspace iconForFile:folderPath];
+        return [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:folderPath size:256.0 forGlassBackdrop:NO]
+            ?: [NSWorkspace.sharedWorkspace iconForFile:folderPath];
     }
 
     // Sort matching tile.sortBy
@@ -812,11 +814,13 @@
     NSMutableArray<NSImage *> *icons = [NSMutableArray arrayWithCapacity:count];
     for (NSUInteger i = 0; i < count; ++i) {
         [topURLs addObject:sorted[i]];
-        NSImage *ic = [NSWorkspace.sharedWorkspace iconForFile:sorted[i].path];
+        NSImage *ic = [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:sorted[i].path size:256.0 forGlassBackdrop:NO]
+            ?: [NSWorkspace.sharedWorkspace iconForFile:sorted[i].path];
         if (ic) [icons addObject:ic];
     }
     if (icons.count == 0) {
-        return [NSWorkspace.sharedWorkspace iconForFile:folderPath];
+        return [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:folderPath size:256.0 forGlassBackdrop:NO]
+            ?: [NSWorkspace.sharedWorkspace iconForFile:folderPath];
     }
 
     NSImage * (^composeFan)(NSArray<NSImage *> *) = ^NSImage *(NSArray<NSImage *> *imgs) {
@@ -955,9 +959,13 @@
 
     // Bottom-right application badge icon (exact macOS DOCKWindowTile miniature badge!)
     NSImage *badge = self.appBadgeIcon;
-    if (!badge && self.bundleIdentifier.length > 0) {
+    if (self.bundleIdentifier.length > 0) {
         NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:self.bundleIdentifier];
-        if (u) badge = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+        if (u) {
+            NSImage *styledBadge = [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:u.path size:128.0 forGlassBackdrop:NO];
+            if (styledBadge) badge = styledBadge;
+            else if (!badge) badge = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+        }
     }
     if (badge) {
         CGFloat badgeSz = 108.0;
@@ -1327,15 +1335,22 @@
 
 static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGFloat pxSize) {
     NSImage *appIcon = nil;
+    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     if ([rec.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
         appIcon = [DKTrashMonitor calendarIconForDate:NSDate.date size:pxSize];
     } else if ([rec.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
         appIcon = [DKTrashMonitor clockIconForDate:NSDate.date size:pxSize darkAppearance:YES];
     } else if (rec.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:rec.path]) {
+        CGImageRef styledCG = [iconMon copyCGImageForFilePath:rec.path size:pxSize forGlassBackdrop:NO];
+        if (styledCG) return styledCG;
         appIcon = [NSWorkspace.sharedWorkspace iconForFile:rec.path];
     } else if (rec.bundleIdentifier.length > 0) {
         NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:rec.bundleIdentifier];
-        if (u) appIcon = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+        if (u) {
+            CGImageRef styledCG = [iconMon copyCGImageForFilePath:u.path size:pxSize forGlassBackdrop:NO];
+            if (styledCG) return styledCG;
+            appIcon = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+        }
     }
     if (!appIcon) appIcon = [NSImage imageNamed:NSImageNameApplicationIcon];
     if (!appIcon) return NULL;
@@ -1557,10 +1572,16 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
 
 - (void)refreshIconForDarkAppearance:(BOOL)dark trashFull:(BOOL)trashFull {
     NSImage *img = nil;
+    self.glassForegroundIcon = nil;
+    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     if (self.kind == DKTileKindSeparator || self.kind == DKTileKindRecentSeparator || self.kind == DKTileKindSpacer) {
         return;
     } else if (self.kind == DKTileKindTrash) {
-        img = [DKTrashMonitor trashIconForFull:trashFull darkAppearance:dark];
+        BOOL darkTrash = dark || iconMon.isDarkIconAppearance;
+        img = [DKTrashMonitor trashIconForFull:trashFull darkAppearance:darkTrash];
+        if (img && (iconMon.style == DKIconAppearanceStyleTintedLight || iconMon.style == DKIconAppearanceStyleTintedDark)) {
+            img = [iconMon styledCustomIconFromImage:img size:256.0];
+        }
     } else if (self.kind == DKTileKindAppGroup) {
         img = [DKTile renderAppGroupIconForItems:self.groupItems
                                   darkAppearance:dark
@@ -1570,6 +1591,7 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
         NSURL *resolvedByBID = (!pathExists && self.bundleIdentifier.length > 0)
             ? [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:self.bundleIdentifier]
             : nil;
+        NSString *resolvedPath = pathExists ? self.path : resolvedByBID.path;
         BOOL isBroken = (self.pinned && !self.isFinder && !self.running && self.path.length > 0 && !pathExists && !resolvedByBID);
         self.broken = isBroken;
 
@@ -1579,10 +1601,14 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
             img = [DKTrashMonitor calendarIconForDate:NSDate.date size:256.0];
         } else if ([self.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
             img = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:dark];
-        } else if (pathExists) {
-            img = [NSWorkspace.sharedWorkspace iconForFile:self.path];
-        } else if (resolvedByBID) {
-            img = [NSWorkspace.sharedWorkspace iconForFile:resolvedByBID.path];
+        } else if (resolvedPath.length > 0) {
+            img = [iconMon iconForFilePath:resolvedPath size:256.0 forGlassBackdrop:NO];
+            if ([iconMon shouldUseLiveGlassBackdropForTileKind:self.kind
+                                              bundleIdentifier:self.bundleIdentifier
+                                                      isBroken:isBroken
+                                                 festiveFinder:self.festiveFinderEnabled]) {
+                self.glassForegroundIcon = [iconMon iconForFilePath:resolvedPath size:256.0 forGlassBackdrop:YES];
+            }
         }
         if (img && (self.isFinder || [self.bundleIdentifier isEqualToString:@"com.apple.finder"]) && self.festiveFinderEnabled) {
             NSURL *compiledURL = [NSBundle.mainBundle URLForResource:@"FestiveFinder" withExtension:@"png"];
@@ -1593,6 +1619,8 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
             } else {
                 img = [DKTile renderFestiveFinderIconFromBase:img];
             }
+            img = [iconMon styledCustomIconFromImage:img size:256.0];
+            self.glassForegroundIcon = nil;
         }
     } else if (self.kind == DKTileKindFolder) {
         BOOL exists = (self.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:self.path]);
@@ -1602,7 +1630,8 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
         } else if (exists) {
             img = (self.displayAs == DKStackDisplayAsStack)
                 ? [self renderStackPreviewForFolder:self.path]
-                : [NSWorkspace.sharedWorkspace iconForFile:self.path];
+                : ([iconMon iconForFilePath:self.path size:256.0 forGlassBackdrop:NO]
+                   ?: [NSWorkspace.sharedWorkspace iconForFile:self.path]);
         }
     } else if (self.kind == DKTileKindFile) {
         BOOL exists = (self.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:self.path]);
@@ -1610,7 +1639,8 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
         if (self.broken) {
             img = [DKTile renderBrokenTileIconForDarkAppearance:dark];
         } else if (exists) {
-            img = [NSWorkspace.sharedWorkspace iconForFile:self.path];
+            img = [iconMon iconForFilePath:self.path size:256.0 forGlassBackdrop:NO]
+                ?: [NSWorkspace.sharedWorkspace iconForFile:self.path];
         }
     } else if (self.kind == DKTileKindURL) {
         self.broken = NO;

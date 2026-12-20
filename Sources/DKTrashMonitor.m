@@ -1,4 +1,5 @@
 #import "DKTrashMonitor.h"
+#import "DKIconAppearanceMonitor.h"
 #import <fcntl.h>
 #import <unistd.h>
 
@@ -212,6 +213,9 @@
 
 + (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size {
     CGFloat pt = (size >= 128.0) ? size : 256.0;
+    DKIconAppearanceMonitor *mon = DKIconAppearanceMonitor.sharedMonitor;
+    DKIconAppearanceStyle style = mon.style;
+    NSColor *tint = mon.tintColor;
     NSImage *image = [NSImage imageWithSize:NSMakeSize(pt, pt) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
         CGFloat w = dstRect.size.width;
         CGFloat h = dstRect.size.height;
@@ -227,11 +231,59 @@
         shadow.shadowBlurRadius = w * 0.035;
         [shadow set];
 
-        // macOS 26/27 Calendar icon: crisp white squircle card, red full weekday label, bold dark day number
+        // macOS 26/27 Calendar icon adapting 1:1 across Default Light, Dark, Clear, and Tinted icon styles
         NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:card xRadius:radius yRadius:radius];
-        NSGradient *bgGrad = [[NSGradient alloc]
-            initWithStartingColor:[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0]
-                      endingColor:[NSColor colorWithSRGBRed:0.945 green:0.948 blue:0.96 alpha:1.0]];
+        NSColor *weekdayColor = [NSColor colorWithSRGBRed:0.92 green:0.22 blue:0.20 alpha:1.0];
+        NSColor *dayColor = [NSColor colorWithWhite:0.08 alpha:1.0];
+        NSColor *rimColor = [NSColor colorWithWhite:0.0 alpha:0.08];
+        NSGradient *bgGrad = nil;
+
+        if (style == DKIconAppearanceStyleDefaultDark) {
+            bgGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.165 green:0.168 blue:0.184 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.095 green:0.098 blue:0.112 alpha:1.0]];
+            weekdayColor = [NSColor colorWithSRGBRed:1.0 green:0.29 blue:0.25 alpha:1.0];
+            dayColor = [NSColor colorWithWhite:0.97 alpha:1.0];
+            rimColor = [NSColor colorWithWhite:1.0 alpha:0.16];
+        } else if (style == DKIconAppearanceStyleClearLight) {
+            bgGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.86 green:0.88 blue:0.91 alpha:0.62]
+                          endingColor:[NSColor colorWithSRGBRed:0.66 green:0.68 blue:0.72 alpha:0.56]];
+            weekdayColor = [NSColor colorWithWhite:1.0 alpha:0.95];
+            dayColor = [NSColor colorWithWhite:1.0 alpha:0.98];
+            rimColor = [NSColor colorWithWhite:1.0 alpha:0.55];
+        } else if (style == DKIconAppearanceStyleClearDark) {
+            bgGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.26 green:0.28 blue:0.32 alpha:0.68]
+                          endingColor:[NSColor colorWithSRGBRed:0.12 green:0.13 blue:0.16 alpha:0.72]];
+            weekdayColor = [NSColor colorWithWhite:0.96 alpha:0.88];
+            dayColor = [NSColor colorWithWhite:1.0 alpha:0.96];
+            rimColor = [NSColor colorWithWhite:1.0 alpha:0.36];
+        } else if (style == DKIconAppearanceStyleTintedLight) {
+            NSColor *t = [tint colorUsingColorSpace:NSColorSpace.sRGBColorSpace]
+                ?: [NSColor colorWithSRGBRed:0.55 green:0.55 blue:0.58 alpha:1.0];
+            NSColor *topC = [t blendedColorWithFraction:0.30 ofColor:NSColor.whiteColor] ?: t;
+            NSColor *botC = [t blendedColorWithFraction:0.18 ofColor:NSColor.blackColor] ?: t;
+            bgGrad = [[NSGradient alloc] initWithStartingColor:[topC colorWithAlphaComponent:0.88]
+                                                   endingColor:[botC colorWithAlphaComponent:0.84]];
+            weekdayColor = [NSColor colorWithWhite:1.0 alpha:0.90];
+            dayColor = [NSColor colorWithWhite:1.0 alpha:0.98];
+            rimColor = [NSColor colorWithWhite:1.0 alpha:0.46];
+        } else if (style == DKIconAppearanceStyleTintedDark) {
+            NSColor *t = [tint colorUsingColorSpace:NSColorSpace.sRGBColorSpace]
+                ?: [NSColor colorWithSRGBRed:0.55 green:0.55 blue:0.58 alpha:1.0];
+            NSColor *hi = [t blendedColorWithFraction:0.24 ofColor:NSColor.whiteColor] ?: t;
+            bgGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.15 green:0.155 blue:0.17 alpha:0.96]
+                          endingColor:[NSColor colorWithSRGBRed:0.085 green:0.09 blue:0.10 alpha:0.98]];
+            weekdayColor = hi;
+            dayColor = hi;
+            rimColor = [hi colorWithAlphaComponent:0.32];
+        } else {
+            bgGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.945 green:0.948 blue:0.96 alpha:1.0]];
+        }
         [bgGrad drawInBezierPath:cardPath angle:-90.0];
 
         [NSGraphicsContext restoreGraphicsState];
@@ -240,7 +292,7 @@
         [cardPath addClip];
 
         // Subtle glass rim around icon card
-        [[NSColor colorWithWhite:0.0 alpha:0.08] setStroke];
+        [rimColor setStroke];
         cardPath.lineWidth = MAX(1.0, w * 0.008);
         [cardPath stroke];
 
@@ -269,7 +321,7 @@
         for (int tries = 0; tries < 6; ++tries) {
             headerAttrs = @{
                 NSFontAttributeName: [NSFont systemFontOfSize:headerFontSize weight:NSFontWeightSemibold],
-                NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.92 green:0.22 blue:0.20 alpha:1.0],
+                NSForegroundColorAttributeName: weekdayColor,
                 NSParagraphStyleAttributeName: para,
             };
             hsz = [weekday sizeWithAttributes:headerAttrs];
@@ -285,7 +337,7 @@
 
         NSDictionary *dayAttrs = @{
             NSFontAttributeName: [NSFont systemFontOfSize:card.size.height * 0.56 weight:NSFontWeightRegular],
-            NSForegroundColorAttributeName: [NSColor colorWithWhite:0.08 alpha:1.0],
+            NSForegroundColorAttributeName: dayColor,
             NSParagraphStyleAttributeName: para,
         };
         NSSize dsz = [dayStr sizeWithAttributes:dayAttrs];
@@ -304,6 +356,9 @@
 + (NSImage *)clockIconForDate:(NSDate *)date size:(CGFloat)size darkAppearance:(BOOL)dark {
     (void)dark;
     CGFloat pt = (size >= 128.0) ? size : 256.0;
+    DKIconAppearanceMonitor *mon = DKIconAppearanceMonitor.sharedMonitor;
+    DKIconAppearanceStyle style = mon.style;
+    NSColor *tint = mon.tintColor;
     NSCalendar *cal = NSCalendar.currentCalendar;
     NSDateComponents *comps = [cal components:(NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitNanosecond)
                                      fromDate:date ?: NSDate.date];
@@ -321,7 +376,82 @@
         CGFloat cy = NSMidY(card);
         CGFloat dialR = card.size.width * 0.43;
 
-        // 1. Dark squircle body (exact macOS Clock.app bezel)
+        NSGradient *bezelGrad = nil;
+        NSGradient *faceGrad = nil;
+        NSColor *rimColor = [NSColor colorWithWhite:1.0 alpha:0.14];
+        NSColor *numColor = [NSColor colorWithWhite:0.10 alpha:1.0];
+        NSColor *handColor = [NSColor colorWithWhite:0.08 alpha:1.0];
+        NSColor *secondColor = [NSColor colorWithSRGBRed:1.0 green:0.58 blue:0.0 alpha:1.0];
+
+        if (style == DKIconAppearanceStyleDefaultDark) {
+            bezelGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.15 green:0.155 blue:0.17 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.07 green:0.075 blue:0.09 alpha:1.0]];
+            faceGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.20 green:0.205 blue:0.22 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.13 green:0.135 blue:0.15 alpha:1.0]];
+            numColor = [NSColor colorWithWhite:0.95 alpha:1.0];
+            handColor = [NSColor colorWithWhite:0.97 alpha:1.0];
+            rimColor = [NSColor colorWithWhite:1.0 alpha:0.18];
+        } else if (style == DKIconAppearanceStyleClearLight) {
+            bezelGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.84 green:0.86 blue:0.90 alpha:0.58]
+                          endingColor:[NSColor colorWithSRGBRed:0.64 green:0.66 blue:0.70 alpha:0.52]];
+            faceGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithWhite:1.0 alpha:0.32]
+                          endingColor:[NSColor colorWithWhite:0.90 alpha:0.22]];
+            numColor = [NSColor colorWithWhite:1.0 alpha:0.95];
+            handColor = [NSColor colorWithWhite:1.0 alpha:0.98];
+            secondColor = [NSColor colorWithWhite:1.0 alpha:0.82];
+            rimColor = [NSColor colorWithWhite:1.0 alpha:0.55];
+        } else if (style == DKIconAppearanceStyleClearDark) {
+            bezelGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.24 green:0.26 blue:0.30 alpha:0.66]
+                          endingColor:[NSColor colorWithSRGBRed:0.11 green:0.12 blue:0.15 alpha:0.72]];
+            faceGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithWhite:1.0 alpha:0.14]
+                          endingColor:[NSColor colorWithWhite:0.70 alpha:0.08]];
+            numColor = [NSColor colorWithWhite:0.96 alpha:0.92];
+            handColor = [NSColor colorWithWhite:1.0 alpha:0.96];
+            secondColor = [NSColor colorWithWhite:0.92 alpha:0.78];
+            rimColor = [NSColor colorWithWhite:1.0 alpha:0.34];
+        } else if (style == DKIconAppearanceStyleTintedLight) {
+            NSColor *t = [tint colorUsingColorSpace:NSColorSpace.sRGBColorSpace]
+                ?: [NSColor colorWithSRGBRed:0.55 green:0.55 blue:0.58 alpha:1.0];
+            NSColor *topC = [t blendedColorWithFraction:0.25 ofColor:NSColor.whiteColor] ?: t;
+            NSColor *botC = [t blendedColorWithFraction:0.22 ofColor:NSColor.blackColor] ?: t;
+            bezelGrad = [[NSGradient alloc] initWithStartingColor:[topC colorWithAlphaComponent:0.88]
+                                                      endingColor:[botC colorWithAlphaComponent:0.84]];
+            faceGrad = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithWhite:1.0 alpha:0.28]
+                                                     endingColor:[NSColor colorWithWhite:1.0 alpha:0.16]];
+            numColor = [NSColor colorWithWhite:1.0 alpha:0.95];
+            handColor = [NSColor colorWithWhite:1.0 alpha:0.98];
+            secondColor = [NSColor colorWithWhite:1.0 alpha:0.82];
+            rimColor = [NSColor colorWithWhite:1.0 alpha:0.46];
+        } else if (style == DKIconAppearanceStyleTintedDark) {
+            NSColor *t = [tint colorUsingColorSpace:NSColorSpace.sRGBColorSpace]
+                ?: [NSColor colorWithSRGBRed:0.55 green:0.55 blue:0.58 alpha:1.0];
+            NSColor *hi = [t blendedColorWithFraction:0.24 ofColor:NSColor.whiteColor] ?: t;
+            bezelGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.15 green:0.155 blue:0.17 alpha:0.96]
+                          endingColor:[NSColor colorWithSRGBRed:0.08 green:0.085 blue:0.10 alpha:0.98]];
+            faceGrad = [[NSGradient alloc]
+                initWithStartingColor:[t colorWithAlphaComponent:0.20]
+                          endingColor:[t colorWithAlphaComponent:0.10]];
+            numColor = hi;
+            handColor = hi;
+            secondColor = [hi blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor] ?: hi;
+            rimColor = [hi colorWithAlphaComponent:0.32];
+        } else {
+            bezelGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.17 green:0.175 blue:0.19 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.08 green:0.085 blue:0.10 alpha:1.0]];
+            faceGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.955 green:0.958 blue:0.97 alpha:1.0]];
+        }
+
+        // 1. Squircle bezel body
         [NSGraphicsContext saveGraphicsState];
         NSShadow *shadow = [[NSShadow alloc] init];
         shadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.28];
@@ -330,23 +460,16 @@
         [shadow set];
 
         NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:card xRadius:radius yRadius:radius];
-        NSGradient *bezelGrad = [[NSGradient alloc]
-            initWithStartingColor:[NSColor colorWithSRGBRed:0.17 green:0.175 blue:0.19 alpha:1.0]
-                      endingColor:[NSColor colorWithSRGBRed:0.08 green:0.085 blue:0.10 alpha:1.0]];
         [bezelGrad drawInBezierPath:cardPath angle:-90.0];
         [NSGraphicsContext restoreGraphicsState];
 
-        // Subtle rim on bezel
-        [[NSColor colorWithWhite:1.0 alpha:0.14] setStroke];
+        [rimColor setStroke];
         cardPath.lineWidth = MAX(1.0, w * 0.008);
         [cardPath stroke];
 
-        // 2. Crisp white circular clock face
+        // 2. Circular clock face
         NSRect dialRect = NSMakeRect(cx - dialR, cy - dialR, dialR * 2.0, dialR * 2.0);
         NSBezierPath *dialPath = [NSBezierPath bezierPathWithOvalInRect:dialRect];
-        NSGradient *faceGrad = [[NSGradient alloc]
-            initWithStartingColor:[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0]
-                      endingColor:[NSColor colorWithSRGBRed:0.955 green:0.958 blue:0.97 alpha:1.0]];
         [faceGrad drawInBezierPath:dialPath angle:-90.0];
 
         // 3. Hour numerals 1..12 cleanly positioned inside dial
@@ -355,7 +478,7 @@
         para.alignment = NSTextAlignmentCenter;
         NSDictionary *numAttrs = @{
             NSFontAttributeName: numFont,
-            NSForegroundColorAttributeName: [NSColor colorWithWhite:0.10 alpha:1.0],
+            NSForegroundColorAttributeName: numColor,
             NSParagraphStyleAttributeName: para,
         };
         CGFloat numR = dialR * 0.77;
@@ -387,22 +510,20 @@
         double minAngle  = (min  / 60.0) * 2.0 * M_PI;
         double secAngle  = (sec  / 60.0) * 2.0 * M_PI;
 
-        // 4. Hour & minute hands (crisp dark graphite)
-        NSColor *handDark = [NSColor colorWithWhite:0.08 alpha:1.0];
-        drawHand(hourAngle, dialR * 0.50, 0.0, dialR * 0.085, handDark);
-        drawHand(minAngle,  dialR * 0.78, 0.0, dialR * 0.062, handDark);
+        // 4. Hour & minute hands
+        drawHand(hourAngle, dialR * 0.50, 0.0, dialR * 0.085, handColor);
+        drawHand(minAngle,  dialR * 0.78, 0.0, dialR * 0.062, handColor);
 
-        // Center black hub
+        // Center hub
         CGFloat hubR = dialR * 0.075;
-        [[NSColor colorWithWhite:0.08 alpha:1.0] setFill];
+        [handColor setFill];
         [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - hubR, cy - hubR, hubR * 2.0, hubR * 2.0)] fill];
 
-        // 5. Authentic Apple orange sweeping second hand + center pin
-        NSColor *appleOrange = [NSColor colorWithSRGBRed:1.0 green:0.58 blue:0.0 alpha:1.0];
-        drawHand(secAngle, dialR * 0.86, dialR * 0.19, MAX(1.5, dialR * 0.028), appleOrange);
+        // 5. Sweeping second hand + center pin
+        drawHand(secAngle, dialR * 0.86, dialR * 0.19, MAX(1.5, dialR * 0.028), secondColor);
 
         CGFloat pinOuterR = dialR * 0.052;
-        [appleOrange setFill];
+        [secondColor setFill];
         [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - pinOuterR, cy - pinOuterR, pinOuterR * 2.0, pinOuterR * 2.0)] fill];
 
         CGFloat pinInnerR = dialR * 0.022;

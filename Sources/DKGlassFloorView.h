@@ -8,6 +8,7 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
     DKGlassStyleDockFloor = 0,
     DKGlassStyleTooltipPill = 1,
     DKGlassStyleLiquidSquircle = 2,
+    DKGlassStyleAppIcon = 3,
 };
 
 // 100% Pure Objective-C Liquid Glass floor using AppKit NSGlassEffectView (macOS 26+/27)
@@ -19,8 +20,15 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
 @property (nonatomic, assign) CGFloat cornerRadius;
 @property (nonatomic, assign) BOOL darkAppearance;
 @property (nonatomic, assign) DKGlassStyle glassStyle;
+@property (nonatomic, strong, nullable) NSColor *glassTintColor;
 @property (nonatomic, readonly) BOOL usesNativeGlassEffectView;
 @property (nonatomic, readonly) BOOL opticsTuned;
+
+- (void)setAppIconForegroundImage:(nullable CGImageRef)cgImage
+                compositingFilter:(nullable NSString *)filterName
+              allowsColorMatching:(BOOL)allowsColorMatching
+               prefersHighDynamic:(BOOL)prefersHDR
+                      iconPadding:(CGFloat)iconPadding;
 
 - (void)refreshOptics;
 + (BOOL)tuneGlassOpticsInLayerTree:(nullable CALayer *)rootLayer;

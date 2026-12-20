@@ -117,6 +117,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Visual representation
 @property (nonatomic, strong, nullable) NSImage *icon;
+// Foreground glass-blended glyph image (IconServices iconDescription bg=1) used when
+// macOS 26 Clear / Tinted icon appearance renders on top of a live NSGlassEffectView.
+@property (nonatomic, strong, nullable) NSImage *glassForegroundIcon;
 @property (nonatomic, strong, readonly) DKTileLayer *layer;
 @property (nonatomic, assign) BOOL usesExternalLiquidGlass;
 
