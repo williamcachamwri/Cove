@@ -157,6 +157,11 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _showMiniPlayer = YES;
         _showMessagesPill = YES;
         _maxMessagesAvatars = 2;
+        _showCalendarWidget = YES;
+        _calendarDisplayStyle = DKCalendarDisplayStylePopover;
+        _calendarShowCountdown = YES;
+        NSString *langCode = [NSLocale.currentLocale objectForKey:NSLocaleLanguageCode];
+        _calendarShowLunarDate = [langCode.lowercaseString isEqualToString:@"vi"];
         _showWindowPreviews = YES;
         _showDropShelf = YES;
         _stackHoverToOpen = YES;
@@ -237,6 +242,15 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         NSInteger m = [d integerForKey:@"max-messages-avatars"];
         self.maxMessagesAvatars = MIN(3, MAX(1, m));
     }
+    if ([d objectForKey:@"show-calendar-widget"]) self.showCalendarWidget = [d boolForKey:@"show-calendar-widget"];
+    if ([d objectForKey:@"calendar-display-style"]) {
+        NSInteger cs = [d integerForKey:@"calendar-display-style"];
+        self.calendarDisplayStyle = (cs == DKCalendarDisplayStyleInlineDock)
+            ? DKCalendarDisplayStyleInlineDock
+            : DKCalendarDisplayStylePopover;
+    }
+    if ([d objectForKey:@"calendar-show-countdown"]) self.calendarShowCountdown = [d boolForKey:@"calendar-show-countdown"];
+    if ([d objectForKey:@"calendar-show-lunar-date"]) self.calendarShowLunarDate = [d boolForKey:@"calendar-show-lunar-date"];
     if ([d objectForKey:@"show-window-previews"]) self.showWindowPreviews = [d boolForKey:@"show-window-previews"];
     if ([d objectForKey:@"show-drop-shelf"]) self.showDropShelf = [d boolForKey:@"show-drop-shelf"];
     if ([d objectForKey:@"stack-hover-to-open"]) self.stackHoverToOpen = [d boolForKey:@"stack-hover-to-open"];
@@ -306,6 +320,10 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     [d setBool:self.showMiniPlayer forKey:@"show-mini-player"];
     [d setBool:self.showMessagesPill forKey:@"show-messages-pill"];
     [d setInteger:MIN(3, MAX(1, self.maxMessagesAvatars)) forKey:@"max-messages-avatars"];
+    [d setBool:self.showCalendarWidget forKey:@"show-calendar-widget"];
+    [d setInteger:self.calendarDisplayStyle forKey:@"calendar-display-style"];
+    [d setBool:self.calendarShowCountdown forKey:@"calendar-show-countdown"];
+    [d setBool:self.calendarShowLunarDate forKey:@"calendar-show-lunar-date"];
     [d setBool:self.showWindowPreviews forKey:@"show-window-previews"];
     [d setBool:self.showDropShelf forKey:@"show-drop-shelf"];
     [d setBool:self.stackHoverToOpen forKey:@"stack-hover-to-open"];

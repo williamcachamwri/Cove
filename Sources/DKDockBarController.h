@@ -6,6 +6,8 @@
 #import "DKStackController.h"
 #import "DKAppGroupController.h"
 #import "DKWindowPreviewController.h"
+#import "DKCalendarPeekController.h"
+#import "DKCalendarPillLayer.h"
 #import "DKDropShelfController.h"
 #import "DKSystemObserver.h"
 #import "DKNowPlayingMonitor.h"
@@ -24,12 +26,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, readonly) DKStackController *stackController;
 @property (nonatomic, strong, readonly) DKAppGroupController *appGroupController;
 @property (nonatomic, strong, readonly) DKWindowPreviewController *windowPreviewController;
+@property (nonatomic, strong, readonly) DKCalendarPeekController *calendarPeekController;
 @property (nonatomic, strong, readonly) DKDropShelfController *dropShelfController;
 @property (nonatomic, strong, readonly) DKSystemObserver *systemObserver;
 @property (nonatomic, strong, readonly) DKNowPlayingMonitor *nowPlayingMonitor;
 @property (nonatomic, strong, readonly) DKMiniPlayerLayer *miniPlayerLayer;
 @property (nonatomic, strong, readonly) DKMessagesMonitor *messagesMonitor;
 @property (nonatomic, strong, readonly) DKMessagesPillLayer *messagesPillLayer;
+@property (nonatomic, strong, readonly) DKCalendarPillLayer *calendarPillLayer;
 @property (nonatomic, strong, readonly) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readonly) NSPanel *dockWindow;
 @property (nonatomic, strong, readonly) DKGlassFloorView *floorView;
@@ -41,6 +45,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSTimeInterval miniPlayerEmptyGraceDelay;
 @property (nonatomic, readonly) CGFloat messagesPillRevealProgress;
 @property (nonatomic, readonly) CGRect messagesPillCurrentFrame;
+@property (nonatomic, readonly) CGFloat calendarPillRevealProgress;
+@property (nonatomic, readonly) CGRect calendarPillCurrentFrame;
 @property (nonatomic, copy, nullable) void (^onRequestOpenSettings)(void);
 @property (nonatomic, copy, nullable) void (^onRequestOpenAppGroupsSettings)(void);
 @property (nonatomic, copy, nullable) void (^onRequestOpenOnboarding)(void);
@@ -57,6 +63,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setAutoHideEnabled:(BOOL)enabled;
 - (void)toggleAutoHide;
 - (void)presentHoverWindowPreviewForTile:(DKTile *)tile;
+- (void)presentCalendarPeekForTile:(DKTile *)tile;
 - (NSRect)dockInteractiveScreenRect;
 - (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt;
 - (NSTimeInterval)menuPopupInterval;

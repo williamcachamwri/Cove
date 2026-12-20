@@ -3,6 +3,7 @@
 #import "DKGenieOverlayController.h"
 #import "DKAnimatedProperty.h"
 #import "DKTrashMonitor.h"
+#import "DKIconAppearanceMonitor.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <math.h>
@@ -216,20 +217,24 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, readwrite) DKStackController *stackController;
 @property (nonatomic, strong, readwrite) DKAppGroupController *appGroupController;
 @property (nonatomic, strong, readwrite) DKWindowPreviewController *windowPreviewController;
+@property (nonatomic, strong, readwrite) DKCalendarPeekController *calendarPeekController;
 @property (nonatomic, strong, readwrite) DKDropShelfController *dropShelfController;
 @property (nonatomic, strong, readwrite) DKSystemObserver *systemObserver;
 @property (nonatomic, strong, readwrite) DKNowPlayingMonitor *nowPlayingMonitor;
 @property (nonatomic, strong, readwrite) DKMiniPlayerLayer *miniPlayerLayer;
 @property (nonatomic, strong, readwrite) DKMessagesMonitor *messagesMonitor;
 @property (nonatomic, strong, readwrite) DKMessagesPillLayer *messagesPillLayer;
+@property (nonatomic, strong, readwrite) DKCalendarPillLayer *calendarPillLayer;
 @property (nonatomic, strong, readwrite) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readwrite) NSPanel *dockWindow;
 @property (nonatomic, strong) DKDockHostView *hostView;
 @property (nonatomic, strong, readwrite) DKGlassFloorView *floorView;
 @property (nonatomic, strong) DKTilesOverlayView *widgetGlassHostView;
 @property (nonatomic, strong, nullable) DKGlassFloorView *messagesGlassView;
+@property (nonatomic, strong, nullable) DKGlassFloorView *calendarGlassView;
 @property (nonatomic, strong, nullable) DKGlassFloorView *miniPlayerGlassView;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DKGlassFloorView *> *appGroupGlassViews;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, DKGlassFloorView *> *iconGlassViews;
 @property (nonatomic, strong) DKLabelWindow *labelWindow;
 
 // Inline Mini Player spring reveal/collapse & interaction state
@@ -255,6 +260,14 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign) NSInteger hoveredMessagesAvatarIndex;
 @property (nonatomic, assign) NSInteger pressedMessagesAvatarIndex;
 @property (nonatomic, assign) NSUInteger lastMessagesDisplayedCount;
+
+// Inline Calendar capsule spring reveal/collapse & interaction state
+@property (nonatomic, assign) double calendarPillSpringPos;
+@property (nonatomic, assign) double calendarPillSpringVel;
+@property (nonatomic, assign) double calendarPillTarget;
+@property (nonatomic, assign, readwrite) CGRect calendarPillCurrentFrame;
+@property (nonatomic, assign) BOOL pointerInsideCalendarPill;
+@property (nonatomic, assign) BOOL calendarPillPressed;
 
 // Live system observer snapshots (badges + progress + modal/attention bounce PIDs)
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByBundleID;
@@ -292,6 +305,10 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 // Drag-reorder / drag-to-group / drag-remove / separator resize state
 @property (nonatomic, strong, nullable) DKTile *draggedTile;
 @property (nonatomic, strong, nullable) NSPanel *tileDragWindow;
+@property (nonatomic, strong, nullable) NSView *tileDragBadgeView;
+@property (nonatomic, strong, nullable) NSTextField *tileDragBadgeLabel;
+@property (nonatomic, assign) CGFloat tileDragIconSize;
+@property (nonatomic, strong, nullable) id dragFlagsMonitor;
 @property (nonatomic, weak, nullable) DKTile *pendingMergeCandidate;
 @property (nonatomic, weak, nullable) DKTile *mergeTargetTile;
 @property (nonatomic, strong, nullable) NSTimer *mergeDwellTimer;
@@ -318,12 +335,15 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, nullable) NSTimer *hoverPreviewDismissTimer;
 @property (nonatomic, strong, nullable) NSTimer *stackHoverDwellTimer;
 @property (nonatomic, strong, nullable) NSTimer *stackHoverDismissTimer;
+@property (nonatomic, strong, nullable) NSTimer *calendarPeekDwellTimer;
+@property (nonatomic, strong, nullable) NSTimer *calendarPeekDismissTimer;
 @property (nonatomic, strong, nullable) id globalMouseMonitor;
 @property (nonatomic, strong, nullable) id localMouseMonitor;
 @property (nonatomic, assign) BOOL autoHideRevealed;
 @property (nonatomic, assign) BOOL fullscreenActive;
 @property (nonatomic, strong, nullable) NSTimer *fullscreenPollTimer;
 @property (nonatomic, assign) BOOL previewOpenFreeze;
+@property (nonatomic, assign) BOOL calendarPeekOpenFreeze;
 
 // Spring-loading (Dock.app DragController + DRAGTimerInfo + SystemSpringingPreferencesMonitor)
 @property (nonatomic, assign, readwrite) BOOL springingEnabled;
@@ -703,6 +723,11 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             [s.model moveAppInGroupTile:groupTile fromIndex:fromIdx toIndex:toIdx];
             [s relayoutImmediate];
         };
+        _appGroupController.onBeginDragOutAppAtIndex = ^BOOL(DKTile *groupTile, NSUInteger index, DKTileRecord *record, NSPoint screenPt) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return NO;
+            return [s beginDragOutOfAppRecord:record fromGroupTile:groupTile atIndex:index atScreenPoint:screenPt];
+        };
         _appGroupController.onDropFilesOntoApp = ^(DKTileRecord *record, NSArray<NSURL *> *fileURLs) {
             __strong typeof(weakSelf) s = weakSelf;
             if (!s || !record || fileURLs.count == 0) return;
@@ -785,6 +810,50 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             return [s.windowMinimizeManager restoreMinimizedWindowWithID:windowID shiftHeld:NO controlHeld:NO];
         };
 
+        _calendarPeekController = [[DKCalendarPeekController alloc] init];
+        _calendarPeekController.onVisibilityChanged = ^(BOOL visible) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (visible) {
+                [s.labelWindow hideTooltip];
+                [s.autoHideGraceTimer invalidate];
+                s.autoHideGraceTimer = nil;
+            } else {
+                s.calendarPeekOpenFreeze = NO;
+                if (!s.isMagnificationFrozen) {
+                    [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+                } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
+                    [s scheduleAutoHideIfNeeded];
+                }
+            }
+        };
+        _calendarPeekController.onPointerEntered = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s.calendarPeekDismissTimer invalidate];
+            s.calendarPeekDismissTimer = nil;
+            [s.autoHideGraceTimer invalidate];
+            s.autoHideGraceTimer = nil;
+            if (!s.calendarPeekOpenFreeze) {
+                s.calendarPeekOpenFreeze = YES;
+                [s freezeFisheyeInPlaceAtScreenPoint:s.lastScreenMouse];
+            }
+        };
+        _calendarPeekController.onPointerExited = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.calendarPeekOpenFreeze = NO;
+            [s scheduleCalendarPeekDismiss];
+        };
+        _calendarPeekController.onTodayEventsUpdated = ^(NSArray<DKCalendarEventSummary *> *events) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.calendarPillLayer.referenceDate = NSDate.date;
+            s.calendarPillLayer.hasCalendarAccess = ([DKCalendarPeekController hasCalendarAccess] || s.calendarPeekController.hasInjectedTestEvents);
+            s.calendarPillLayer.todayEvents = events ?: @[];
+            [s relayoutImmediate];
+        };
+
         _dropShelfController = [[DKDropShelfController alloc] init];
         _dropShelfController.enabled = model.preferences.showDropShelf;
         _dropShelfController.dockFloorScreenRectProvider = ^NSRect {
@@ -827,6 +896,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         _messagesPillLayer = [[DKMessagesPillLayer alloc] init];
         _messagesPillLayer.hidden = YES;
         _messagesPillLayer.zPosition = -1.0;
+        _calendarPillLayer = [[DKCalendarPillLayer alloc] init];
+        _calendarPillLayer.hidden = YES;
+        _calendarPillLayer.zPosition = -1.0;
         _hoveredMessagesAvatarIndex = -1;
         _pressedMessagesAvatarIndex = -1;
         _labelWindow = [[DKLabelWindow alloc] init];
@@ -851,8 +923,10 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
         [self createDockWindow];
         [self.hostView.tilesContainerLayer addSublayer:_messagesPillLayer];
+        [self.hostView.tilesContainerLayer addSublayer:_calendarPillLayer];
         [self.hostView.tilesContainerLayer addSublayer:_miniPlayerLayer];
         [self setupDisplayLink];
+        [self syncCalendarWidgetState];
     }
     return self;
 }
@@ -902,6 +976,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.floorView = floor;
     self.widgetGlassHostView = glassHost;
     self.appGroupGlassViews = [NSMutableDictionary dictionary];
+    self.iconGlassViews = [NSMutableDictionary dictionary];
 
     if (floor.usesNativeGlassEffectView) {
         DKGlassFloorView *msgGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
@@ -910,6 +985,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         [glassHost addSubview:msgGlass];
         self.messagesGlassView = msgGlass;
         self.messagesPillLayer.usesExternalLiquidGlass = YES;
+
+        DKGlassFloorView *calGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
+        calGlass.glassStyle = DKGlassStyleLiquidSquircle;
+        calGlass.hidden = YES;
+        [glassHost addSubview:calGlass];
+        self.calendarGlassView = calGlass;
+        self.calendarPillLayer.usesExternalLiquidGlass = YES;
 
         DKGlassFloorView *mpGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
         mpGlass.glassStyle = DKGlassStyleLiquidSquircle;
@@ -977,6 +1059,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         [self.windowMinimizeManager start];
         [self.dropShelfController startMonitoring];
     }
+    [self syncCalendarWidgetState];
     [self syncTileSublayers];
     [self syncFolderProgressSubscribers];
     [self relayoutImmediate];
@@ -1062,6 +1145,10 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.stackHoverDwellTimer = nil;
     [self.stackHoverDismissTimer invalidate];
     self.stackHoverDismissTimer = nil;
+    [self.calendarPeekDwellTimer invalidate];
+    self.calendarPeekDwellTimer = nil;
+    [self.calendarPeekDismissTimer invalidate];
+    self.calendarPeekDismissTimer = nil;
     [self.twoFingerSafetyTimer invalidate];
     self.twoFingerSafetyTimer = nil;
     [self.longPressMenuTimer invalidate];
@@ -1080,6 +1167,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.stackOpenFreeze = NO;
     self.appGroupOpenFreeze = NO;
     self.previewOpenFreeze = NO;
+    self.calendarPeekOpenFreeze = NO;
+    [self teardownTileDragWindow];
     if (self.globalMouseMonitor) {
         [NSEvent removeMonitor:self.globalMouseMonitor];
         self.globalMouseMonitor = nil;
@@ -1101,6 +1190,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self setTrashShowingEjectState:NO];
     [self clearKeyboardFocus];
     [self.windowPreviewController dismissAnimated:NO];
+    [self.calendarPeekController stopInlineMonitoring];
+    [self.calendarPeekController dismissAnimated:NO];
     [self.dropShelfController stopMonitoring];
     [self.dropShelfController dismissAnimated:NO];
     [self.stackController dismiss];
@@ -1129,11 +1220,19 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self.floorView refreshOptics];
     self.messagesGlassView.darkAppearance = dark;
     [self.messagesGlassView refreshOptics];
+    self.calendarGlassView.darkAppearance = dark;
+    [self.calendarGlassView refreshOptics];
     self.miniPlayerGlassView.darkAppearance = dark;
     [self.miniPlayerGlassView refreshOptics];
     for (DKGlassFloorView *gv in self.appGroupGlassViews.allValues) {
         gv.darkAppearance = dark;
         [gv refreshOptics];
+    }
+    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
+    for (DKGlassFloorView *igv in self.iconGlassViews.allValues) {
+        igv.darkAppearance = iconMon.glassUsesDarkColorScheme;
+        igv.glassTintColor = iconMon.glassTintColor;
+        [igv refreshOptics];
     }
     [self refreshFullscreenState];
     [self relayoutImmediate];
@@ -1147,6 +1246,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     }
     if (self.messagesPillLayer) {
         [wanted addObject:self.messagesPillLayer];
+    }
+    if (self.calendarPillLayer) {
+        [wanted addObject:self.calendarPillLayer];
     }
     if (self.keyboardFocusRingLayer) {
         [wanted addObject:self.keyboardFocusRingLayer];
@@ -1361,7 +1463,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 #pragma mark - Exact Apple Fisheye, Freeze & Autohide Transitions
 
 - (BOOL)isMagnificationFrozen {
-    return self.contextMenuOpen || self.twoFingerTouchActive || self.stackOpenFreeze || self.appGroupOpenFreeze || self.previewOpenFreeze;
+    return self.contextMenuOpen || self.twoFingerTouchActive || self.stackOpenFreeze || self.appGroupOpenFreeze || self.previewOpenFreeze || self.calendarPeekOpenFreeze;
 }
 
 - (float)currentFishStrength {
@@ -1395,6 +1497,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.menuTile = tile;
     [self cancelHoverOverlayTimers];
     [self.windowPreviewController dismissAnimated:NO];
+    [self.calendarPeekController dismissAnimated:NO];
     [self freezeFisheyeInPlaceAtScreenPoint:screenPt];
     [self.labelWindow hideTooltip];
     self.hoveredTile = nil;
@@ -1506,6 +1609,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         y0 = MIN(y0, winF.origin.y + CGRectGetMinY(pf) - 2.0);
         y1 = MAX(y1, winF.origin.y + CGRectGetMaxY(pf) + 2.0);
     }
+    if (self.calendarPillSpringPos > 0.1 && !CGRectIsEmpty(self.calendarPillCurrentFrame)) {
+        CGRect cf = self.calendarPillCurrentFrame;
+        x0 = MIN(x0, winF.origin.x + CGRectGetMinX(cf) - 2.0);
+        x1 = MAX(x1, winF.origin.x + CGRectGetMaxX(cf) + 2.0);
+        y0 = MIN(y0, winF.origin.y + CGRectGetMinY(cf) - 2.0);
+        y1 = MAX(y1, winF.origin.y + CGRectGetMaxY(cf) + 2.0);
+    }
     return NSMakeRect(x0, y0, MAX(0.0, x1 - x0), MAX(0.0, y1 - y0));
 }
 
@@ -1518,6 +1628,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         self.pressedTile != nil ||
         self.miniPlayerPressedRegion != DKMiniPlayerHitNone ||
         self.pressedMessagesAvatarIndex >= 0 ||
+        self.calendarPillPressed ||
         self.contextMenuOpen) {
         return YES;
     }
@@ -1645,6 +1756,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         if (self.windowPreviewController.isVisible) {
             [self.windowPreviewController dismissAnimated:NO];
         }
+        if (self.calendarPeekController.isVisible) {
+            [self.calendarPeekController dismissAnimated:NO];
+        }
         if (self.stackController.isExpanded && self.stackController.openedByHover) {
             [self.stackController dismissAnimated:NO];
         }
@@ -1679,6 +1793,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         self.stackController.isExpanded ||
         self.appGroupController.isExpanded ||
         self.windowPreviewController.isVisible ||
+        self.calendarPeekController.isVisible ||
         self.dropShelfController.isVisible ||
         self.draggedTile != nil ||
         self.draggingSeparatorResize) {
@@ -1730,6 +1845,149 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.stackHoverDwellTimer = nil;
     [self.stackHoverDismissTimer invalidate];
     self.stackHoverDismissTimer = nil;
+    [self.calendarPeekDwellTimer invalidate];
+    self.calendarPeekDwellTimer = nil;
+    [self.calendarPeekDismissTimer invalidate];
+    self.calendarPeekDismissTimer = nil;
+}
+
+- (BOOL)isCalendarTile:(nullable DKTile *)tile {
+    if (!tile) return NO;
+    if (tile.kind != DKTileKindApplication && tile.kind != DKTileKindRecentApp) return NO;
+    if ([tile.bundleIdentifier isEqualToString:@"com.apple.iCal"]) return YES;
+    return [tile.path.lastPathComponent isEqualToString:@"Calendar.app"];
+}
+
+- (CGFloat)calendarPillRevealProgress {
+    return (CGFloat)self.calendarPillSpringPos;
+}
+
+- (void)setCalendarPillVisible:(BOOL)visible {
+    double target = visible ? 1.0 : 0.0;
+    BOOL changed = (fabs(self.calendarPillTarget - target) > 0.01);
+    self.calendarPillTarget = target;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.calendarPillSpringPos = target;
+        self.calendarPillSpringVel = 0.0;
+        [self relayoutImmediate];
+        return;
+    }
+    if (changed || fabs(self.calendarPillSpringPos - target) > 0.002) {
+        [self wakeupAnimationLoop];
+        [self relayoutImmediate];
+    }
+}
+
+- (void)syncCalendarWidgetState {
+    DKPreferences *p = self.model.preferences;
+    self.calendarPeekController.showCountdown = p.calendarShowCountdown;
+    self.calendarPeekController.showLunarDate = p.calendarShowLunarDate;
+
+    self.calendarPillLayer.showCountdown = p.calendarShowCountdown;
+    self.calendarPillLayer.showLunarDate = p.calendarShowLunarDate;
+    self.calendarPillLayer.referenceDate = NSDate.date;
+    self.calendarPillLayer.hasCalendarAccess = ([DKCalendarPeekController hasCalendarAccess] || self.calendarPeekController.hasInjectedTestEvents);
+    self.calendarPillLayer.todayEvents = self.calendarPeekController.todayEvents;
+
+    BOOL wantInline = p.showCalendarWidget && (p.calendarDisplayStyle == DKCalendarDisplayStyleInlineDock);
+    if (!p.showCalendarWidget && self.calendarPeekController.isVisible) {
+        [self.calendarPeekController dismissAnimated:YES];
+    }
+    if (wantInline && self.model.observeSystem) {
+        [self.calendarPeekController startInlineMonitoring];
+    } else if (!wantInline) {
+        [self.calendarPeekController stopInlineMonitoring];
+    }
+    [self setCalendarPillVisible:wantInline];
+}
+
+- (void)presentCalendarPeekForTile:(DKTile *)tile {
+    if (![self isCalendarTile:tile]) return;
+    if (!self.model.preferences.showCalendarWidget) return;
+    if (self.appGroupController.isExpanded) return;
+    NSScreen *screen = [self targetScreen];
+    if (!screen) return;
+    self.calendarPeekController.showCountdown = self.model.preferences.calendarShowCountdown;
+    self.calendarPeekController.showLunarDate = self.model.preferences.calendarShowLunarDate;
+    if (self.windowPreviewController.isVisible) {
+        [self.windowPreviewController dismissAnimated:NO];
+    }
+    if (self.stackController.isExpanded && self.stackController.openedByHover) {
+        [self.stackController dismissAnimated:YES];
+    }
+    [self.labelWindow hideTooltip];
+    NSRect winF = self.dockWindow.frame;
+    NSRect screenTile = NSOffsetRect(tile.currentFrame, winF.origin.x, winF.origin.y);
+    [self.calendarPeekController showForTile:tile
+                            anchorScreenRect:screenTile
+                                 orientation:self.model.preferences.orientation
+                                      screen:screen];
+}
+
+- (void)presentCalendarPeekAtScreenRect:(NSRect)anchorRect tile:(nullable DKTile *)tile {
+    if (!self.model.preferences.showCalendarWidget) return;
+    if (self.appGroupController.isExpanded) return;
+    NSScreen *screen = [self targetScreen];
+    if (!screen) return;
+    self.calendarPeekController.showCountdown = self.model.preferences.calendarShowCountdown;
+    self.calendarPeekController.showLunarDate = self.model.preferences.calendarShowLunarDate;
+    if (self.windowPreviewController.isVisible) {
+        [self.windowPreviewController dismissAnimated:NO];
+    }
+    [self.labelWindow hideTooltip];
+    [self.calendarPeekController showForTile:tile
+                            anchorScreenRect:anchorRect
+                                 orientation:self.model.preferences.orientation
+                                      screen:screen];
+}
+
+- (void)scheduleCalendarPeekForTile:(DKTile *)tile {
+    [self.calendarPeekDwellTimer invalidate];
+    self.calendarPeekDwellTimer = nil;
+    if (!self.model.preferences.showCalendarWidget) return;
+    if (self.model.preferences.calendarDisplayStyle != DKCalendarDisplayStylePopover) return;
+    if (![self isCalendarTile:tile]) return;
+    if (self.stackController.isExpanded && !self.stackController.openedByHover) return;
+    if (self.appGroupController.isExpanded) return;
+    if (self.calendarPeekController.isVisible && self.calendarPeekController.activeTile == tile) {
+        [self.calendarPeekDismissTimer invalidate];
+        self.calendarPeekDismissTimer = nil;
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    __weak DKTile *weakTile = tile;
+    self.calendarPeekDwellTimer = [NSTimer scheduledTimerWithTimeInterval:0.28 repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        DKTile *t = weakTile;
+        if (!s || !t) return;
+        s.calendarPeekDwellTimer = nil;
+        if (s.hoveredTile != t || s.isMagnificationFrozen || s.draggedTile != nil || s.autoHideAnim.now > 0.2f) {
+            return;
+        }
+        [s presentCalendarPeekForTile:t];
+    }];
+}
+
+- (void)scheduleCalendarPeekDismiss {
+    if (!self.calendarPeekController.isVisible) return;
+    [self.calendarPeekDismissTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.calendarPeekDismissTimer = [NSTimer scheduledTimerWithTimeInterval:0.22 repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.calendarPeekDismissTimer = nil;
+        NSPoint loc = NSEvent.mouseLocation;
+        if ([s.calendarPeekController containsOrBridgesScreenPoint:loc]) {
+            return;
+        }
+        if (s.hoveredTile && s.hoveredTile == s.calendarPeekController.activeTile && s.pointerInsideDock) {
+            return;
+        }
+        [s.calendarPeekController dismissAnimated:YES];
+    }];
 }
 
 - (void)presentHoverWindowPreviewForTile:(DKTile *)tile {
@@ -1879,6 +2137,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         if (self.previewOpenFreeze && ![self.windowPreviewController containsOrBridgesScreenPoint:screenPt]) {
             self.previewOpenFreeze = NO;
             [self scheduleHoverPreviewDismiss];
+        } else if (self.calendarPeekOpenFreeze && ![self.calendarPeekController containsOrBridgesScreenPoint:screenPt]) {
+            self.calendarPeekOpenFreeze = NO;
+            [self scheduleCalendarPeekDismiss];
         } else {
             return;
         }
@@ -1895,6 +2156,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         !self.stackController.isExpanded &&
         !self.appGroupController.isExpanded &&
         !self.windowPreviewController.isVisible &&
+        !self.calendarPeekController.isVisible &&
         !self.dropShelfController.isVisible) {
         NSScreen *pointerScreen = [self screenAtPoint:screenPt];
         if (pointerScreen && pointerScreen != screen &&
@@ -1912,6 +2174,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     NSRect interactiveRect = [self dockInteractiveScreenRect];
     BOOL inPreviewBridge = [self.windowPreviewController containsOrBridgesScreenPoint:screenPt];
     BOOL inStackBridge = [self.stackController containsOrBridgesScreenPoint:screenPt];
+    BOOL inCalendarBridge = [self.calendarPeekController containsOrBridgesScreenPoint:screenPt];
 
     if ([self effectiveAutoHideEnabled]) {
         if (!self.autoHideRevealed) {
@@ -1939,6 +2202,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                 [self isPointAtAutohideTriggerEdge:screenPt screen:screen] ||
                 inPreviewBridge ||
                 inStackBridge ||
+                inCalendarBridge ||
                 self.dropShelfController.isVisible) {
                 [self.autoHideGraceTimer invalidate];
                 self.autoHideGraceTimer = nil;
@@ -1950,12 +2214,15 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
     if (NSPointInRect(screenPt, interactiveRect)) {
         [self dockViewMouseMovedAtScreenPoint:screenPt];
-    } else if (inPreviewBridge || inStackBridge) {
-        // Keep preview/stack alive smoothly across the pointer bridge without jittering Dock icons
+    } else if (inPreviewBridge || inStackBridge || inCalendarBridge) {
+        // Keep preview/stack/calendar alive smoothly across the pointer bridge without jittering Dock icons
         [self.labelWindow hideTooltip];
     } else {
         if (self.windowPreviewController.isVisible) {
             [self scheduleHoverPreviewDismiss];
+        }
+        if (self.calendarPeekController.isVisible) {
+            [self scheduleCalendarPeekDismiss];
         }
         if (self.stackController.isExpanded && self.stackController.openedByHover) {
             [self scheduleHoverStackDismiss];
@@ -2046,6 +2313,32 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
     }
 
+    // Advance critically-damped spring for inline Calendar Liquid Glass capsule
+    if (fabs(self.calendarPillSpringPos - self.calendarPillTarget) > 0.0008 || fabs(self.calendarPillSpringVel) > 0.002) {
+        BOOL opening = (self.calendarPillTarget > 0.5);
+        double stiffness = opening ? 210.0 : 185.0;
+        double damping   = opening ? 28.5  : 28.0;
+        double subDt = dt / 4.0;
+        for (int step = 0; step < 4; ++step) {
+            double force = -stiffness * (self.calendarPillSpringPos - self.calendarPillTarget) - damping * self.calendarPillSpringVel;
+            self.calendarPillSpringVel += force * subDt;
+            self.calendarPillSpringPos += self.calendarPillSpringVel * subDt;
+        }
+        if (self.calendarPillSpringPos < 0.0) {
+            self.calendarPillSpringPos = 0.0;
+            if (self.calendarPillTarget <= 0.001) self.calendarPillSpringVel = 0.0;
+        } else if (self.calendarPillSpringPos > 1.0) {
+            self.calendarPillSpringPos = 1.0;
+            if (self.calendarPillTarget >= 0.999) self.calendarPillSpringVel = 0.0;
+        }
+        if (fabs(self.calendarPillSpringPos - self.calendarPillTarget) < 0.0012 && fabs(self.calendarPillSpringVel) < 0.003) {
+            self.calendarPillSpringPos = self.calendarPillTarget;
+            self.calendarPillSpringVel = 0.0;
+        } else {
+            anyAnimating = YES;
+        }
+    }
+
     // Advance critically-damped spring for live external drag-to-pin gap opening
     if (fabs(self.externalDragGapSpringPos - self.externalDragGapTarget) > 0.0008 || fabs(self.externalDragGapSpringVel) > 0.002) {
         double stiffness = 240.0;
@@ -2094,10 +2387,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     size_t dragGapIdx = includeDragGap ? (size_t)self.externalDragGapIndex : SIZE_MAX;
 
     NSUInteger msgTileIdx = NSNotFound;
+    NSUInteger calTileIdx = NSNotFound;
     for (NSUInteger i = 0; i < count; ++i) {
-        if ([tiles[i].bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) {
+        if (msgTileIdx == NSNotFound && [tiles[i].bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) {
             msgTileIdx = i;
-            break;
+        }
+        if (calTileIdx == NSNotFound && [self isCalendarTile:tiles[i]]) {
+            calTileIdx = i;
         }
     }
     NSUInteger msgAvatarCount = self.messagesPillLayer.threads.count > 0
@@ -2111,13 +2407,26 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     float msgSqueeze = (float)fmin(1.0, fmax(0.0, self.messagesPillSpringPos));
     float msgLiveUnits = includeMessagesPill ? (msgScale * msgSqueeze) : 0.0f;
 
-    // Insert inline Mini Player right before mainSeparatorTile so it glides naturally inside the Dock bar
+    BOOL includeCalendarPill = (self.calendarPillSpringPos > 0.002 || self.calendarPillTarget > 0.5);
+    BOOL calendarPillStandalone = (calTileIdx == NSNotFound);
+    float calBaseScale = (prefs.orientation == DKOrientationBottom)
+        ? (calendarPillStandalone ? (DK_CALENDAR_PILL_SCALE_H + 0.95f) : DK_CALENDAR_PILL_SCALE_H)
+        : DK_CALENDAR_PILL_SCALE_V;
+    float calSqueeze = (float)fmin(1.0, fmax(0.0, self.calendarPillSpringPos));
+    float calLiveUnits = includeCalendarPill ? (calBaseScale * calSqueeze) : 0.0f;
+
+    // Insert inline Mini Player (and standalone Calendar pill if Calendar isn't pinned) right before mainSeparatorTile
     size_t mpInsertIdx = count;
+    size_t calStandaloneInsertIdx = count;
+    NSUInteger sepIdx = [tiles indexOfObject:self.model.mainSeparatorTile];
+    size_t defaultPreSepIdx = (sepIdx != NSNotFound) ? (size_t)sepIdx : (count > 1 ? count - 1 : count);
     if (includeMiniPlayer) {
-        NSUInteger sepIdx = [tiles indexOfObject:self.model.mainSeparatorTile];
-        mpInsertIdx = (sepIdx != NSNotFound) ? (size_t)sepIdx : (count > 1 ? count - 1 : count);
+        mpInsertIdx = defaultPreSepIdx;
     }
-    size_t totalSlots = count + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeDragGap ? 1 : 0);
+    if (includeCalendarPill && calendarPillStandalone) {
+        calStandaloneInsertIdx = defaultPreSepIdx;
+    }
+    size_t totalSlots = count + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeCalendarPill ? 1 : 0) + (includeDragGap ? 1 : 0);
 
     DKTileLayoutInput *inputs = (DKTileLayoutInput *)calloc(totalSlots, sizeof(DKTileLayoutInput));
     DKTileLayoutOutput *outputs = (DKTileLayoutOutput *)calloc(totalSlots, sizeof(DKTileLayoutOutput));
@@ -2141,6 +2450,18 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             inputs[slot].fixedCrossSize = false;
             slot++;
             extraUnitsSoFar += dragGapUnits;
+        }
+        if (includeCalendarPill && calendarPillStandalone && i == calStandaloneInsertIdx) {
+            DKTile *sepTile = tiles[i];
+            insertUnitPos = sepTile.positionUnitAnim.now + extraUnitsSoFar;
+            inputs[slot].scale = calBaseScale;
+            inputs[slot].squeeze = calSqueeze;
+            inputs[slot].positionUnit = insertUnitPos;
+            inputs[slot].bounceHeight = 0.0f;
+            inputs[slot].notifyBounce = false;
+            inputs[slot].fixedCrossSize = true;
+            slot++;
+            extraUnitsSoFar += calLiveUnits;
         }
         if (includeMiniPlayer && i == mpInsertIdx) {
             DKTile *sepTile = tiles[i];
@@ -2182,12 +2503,30 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             slot++;
             extraUnitsSoFar += msgLiveUnits;
         }
+        if (includeCalendarPill && !calendarPillStandalone && i == (size_t)calTileIdx) {
+            float calPos = tilePosUnit + liveW;
+            inputs[slot].scale = calBaseScale;
+            inputs[slot].squeeze = calSqueeze;
+            inputs[slot].positionUnit = calPos;
+            inputs[slot].bounceHeight = 0.0f;
+            inputs[slot].notifyBounce = false;
+            inputs[slot].fixedCrossSize = true;
+            slot++;
+            extraUnitsSoFar += calLiveUnits;
+        }
     }
     if (includeDragGap && dragGapIdx == count) {
         inputs[slot].scale = 1.0f;
         inputs[slot].squeeze = dragGapSqueeze;
         inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
         inputs[slot].fixedCrossSize = false;
+        slot++;
+    }
+    if (includeCalendarPill && calendarPillStandalone && calStandaloneInsertIdx == count) {
+        inputs[slot].scale = calBaseScale;
+        inputs[slot].squeeze = calSqueeze;
+        inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
+        inputs[slot].fixedCrossSize = true;
         slot++;
     }
     if (includeMiniPlayer && mpInsertIdx == count) {
@@ -2255,11 +2594,35 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     size_t outIdx = 0;
     BOOL laidOutMiniPlayer = NO;
     BOOL laidOutMessagesPill = NO;
+    BOOL laidOutCalendarPill = NO;
     BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
+    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
+    BOOL useLiveGlassIcons = useNativeGlass && iconMon.requiresGlassBackground;
     NSMutableSet<NSString *> *activeGroupTileIDs = useNativeGlass ? [NSMutableSet set] : nil;
+    NSMutableSet<NSString *> *activeIconGlassIDs = useLiveGlassIcons ? [NSMutableSet set] : nil;
     for (size_t i = 0; i < count; ++i) {
         if (includeDragGap && i == dragGapIdx) {
             outIdx++; // Skip empty live drag-to-pin gap slot
+        }
+        if (includeCalendarPill && calendarPillStandalone && i == calStandaloneInsertIdx) {
+            DKFloatRect cfr = outputs[outIdx].frame;
+            CGRect localCalRect = CGRectMake(
+                cfr.x0 - winRect.origin.x,
+                cfr.y0 - winRect.origin.y,
+                DKFloatRectWidth(cfr),
+                DKFloatRectHeight(cfr)
+            );
+            self.calendarPillCurrentFrame = localCalRect;
+            self.calendarPillLayer.standaloneMode = YES;
+            self.calendarPillLayer.revealProgress = (CGFloat)self.calendarPillSpringPos;
+            [self.calendarPillLayer layoutForPillRect:localCalRect
+                                    calendarTileFrame:CGRectZero
+                                            tileInset:outputs[outIdx].tileInset
+                                          orientation:prefs.orientation
+                                       darkAppearance:dark
+                                                scale:scale];
+            laidOutCalendarPill = YES;
+            outIdx++;
         }
         if (includeMiniPlayer && i == mpInsertIdx) {
             DKFloatRect mfr = outputs[outIdx].frame;
@@ -2312,6 +2675,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
         // Sync live 1:1 Image 2 Liquid Glass squircle underneath each App Group Dock tile's 2x2 icons
         if (useNativeGlass && t.kind == DKTileKindAppGroup && t.identifier.length > 0) {
+            t.layer.imageLayer.hidden = NO;
             if (!t.usesExternalLiquidGlass) {
                 t.usesExternalLiquidGlass = YES;
                 [t refreshIconForDarkAppearance:dark trashFull:NO];
@@ -2342,6 +2706,50 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             gv.frame = NSRectFromCGRect(pocketFrame);
             gv.alphaValue = t.layer.opacity;
             gv.hidden = (pocketSide < 6.0 || t.layer.opacity <= 0.01f);
+        } else if (useLiveGlassIcons && t.glassForegroundIcon && t.identifier.length > 0) {
+            // Exact 1:1 macOS 26 Dock.app live Clear / Tinted Liquid Glass app icon (0x1000a0f90..0x1000a1560):
+            // NSGlassEffectView (variant=3, cornerRadius=0.26*w, inset=round(0.09765625*side)-0.5) +
+            // sibling foreground CALayer composited via kCAFilterClearIconBlendMode / kCAFilterScreenBlendMode.
+            [activeIconGlassIDs addObject:t.identifier];
+            DKGlassFloorView *igv = self.iconGlassViews[t.identifier];
+            if (!igv) {
+                igv = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
+                igv.glassStyle = DKGlassStyleAppIcon;
+                [self.widgetGlassHostView addSubview:igv];
+                self.iconGlassViews[t.identifier] = igv;
+            }
+            CGFloat iconInset = MIN(tileInsetVal, MIN(localTileRect.size.width, localTileRect.size.height) * 0.15);
+            CGRect iconRect = CGRectInset(localTileRect, iconInset, iconInset);
+            CGFloat mergeMul = t.layer.mergeTargetHighlighted ? 1.12 : 1.0;
+            CGFloat iconSide = MIN(iconRect.size.width, iconRect.size.height) * (CGFloat)ps * mergeMul;
+            CGFloat glassPad = MAX(0.0, round(iconSide * 0.09765625) - 0.5);
+            CGFloat glassSide = MAX(4.0, iconSide - 2.0 * glassPad);
+            CGFloat cx = CGRectGetMidX(iconRect);
+            CGFloat cy = CGRectGetMidY(iconRect);
+            if (fabsf(liftFrac) > 1e-4f) {
+                if (prefs.orientation == DKOrientationBottom) cy += liftFrac * localTileRect.size.height;
+                else if (prefs.orientation == DKOrientationLeft) cx += liftFrac * localTileRect.size.width;
+                else cx -= liftFrac * localTileRect.size.width;
+            }
+            CGRect glassFrame = CGRectMake(cx - glassSide * 0.5, cy - glassSide * 0.5, glassSide, glassSide);
+            igv.darkAppearance = iconMon.glassUsesDarkColorScheme;
+            igv.glassTintColor = iconMon.glassTintColor;
+            igv.cornerRadius = glassSide * 0.26;
+            igv.frame = NSRectFromCGRect(glassFrame);
+            CGFloat combinedAlpha = (CGFloat)t.layer.opacity * (CGFloat)t.layer.imageLayer.opacity;
+            igv.alphaValue = combinedAlpha;
+            igv.hidden = (glassSide < 6.0 || combinedAlpha <= 0.01);
+
+            NSRect proposed = NSMakeRect(0.0, 0.0, 256.0, 256.0);
+            CGImageRef fgCG = [t.glassForegroundIcon CGImageForProposedRect:&proposed context:nil hints:nil];
+            [igv setAppIconForegroundImage:fgCG
+                         compositingFilter:iconMon.iconCompositingFilterName
+                       allowsColorMatching:iconMon.allowsColorMatchingForGlassIcon
+                        prefersHighDynamic:iconMon.prefersHighDynamicRangeForGlassIcon
+                               iconPadding:glassPad];
+            t.layer.imageLayer.hidden = (fgCG != NULL);
+        } else {
+            t.layer.imageLayer.hidden = NO;
         }
         outIdx++;
 
@@ -2365,6 +2773,28 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             laidOutMessagesPill = YES;
             outIdx++;
         }
+
+        if (includeCalendarPill && !calendarPillStandalone && i == (size_t)calTileIdx) {
+            DKFloatRect cfr = outputs[outIdx].frame;
+            CGRect localCalSlot = CGRectMake(
+                cfr.x0 - winRect.origin.x,
+                cfr.y0 - winRect.origin.y,
+                DKFloatRectWidth(cfr),
+                DKFloatRectHeight(cfr)
+            );
+            CGRect pillUnion = CGRectUnion(localTileRect, localCalSlot);
+            self.calendarPillCurrentFrame = pillUnion;
+            self.calendarPillLayer.standaloneMode = NO;
+            self.calendarPillLayer.revealProgress = (CGFloat)self.calendarPillSpringPos;
+            [self.calendarPillLayer layoutForPillRect:pillUnion
+                                    calendarTileFrame:localTileRect
+                                            tileInset:outputs[outIdx].tileInset
+                                          orientation:prefs.orientation
+                                       darkAppearance:dark
+                                                scale:scale];
+            laidOutCalendarPill = YES;
+            outIdx++;
+        }
     }
 
     if (!laidOutMiniPlayer) {
@@ -2377,8 +2807,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         self.messagesPillLayer.revealProgress = 0.0;
         self.messagesPillLayer.hidden = YES;
     }
+    if (!laidOutCalendarPill) {
+        self.calendarPillCurrentFrame = CGRectZero;
+        self.calendarPillLayer.revealProgress = 0.0;
+        self.calendarPillLayer.hidden = YES;
+    }
 
-    // Sync live 1:1 Image 2 Liquid Glass capsules for Messages pill & Mini Player, and prune removed App Groups
+    // Sync live 1:1 Image 2 Liquid Glass capsules for Messages pill, Calendar pill & Mini Player, and prune removed App Groups
     if (self.messagesGlassView) {
         CGRect msgBox = self.messagesPillLayer.capsuleFrameInSuperlayer;
         BOOL showMsgGlass = laidOutMessagesPill && !self.messagesPillLayer.hidden &&
@@ -2389,6 +2824,18 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             self.messagesGlassView.cornerRadius = self.messagesPillLayer.capsuleCornerRadius;
             self.messagesGlassView.frame = NSRectFromCGRect(msgBox);
             self.messagesGlassView.alphaValue = self.messagesPillLayer.opacity;
+        }
+    }
+    if (self.calendarGlassView) {
+        CGRect calBox = self.calendarPillLayer.capsuleFrameInSuperlayer;
+        BOOL showCalGlass = laidOutCalendarPill && !self.calendarPillLayer.hidden &&
+                            calBox.size.width >= 6.0 && calBox.size.height >= 6.0;
+        self.calendarGlassView.hidden = !showCalGlass;
+        if (showCalGlass) {
+            self.calendarGlassView.darkAppearance = dark;
+            self.calendarGlassView.cornerRadius = self.calendarPillLayer.capsuleCornerRadius;
+            self.calendarGlassView.frame = NSRectFromCGRect(calBox);
+            self.calendarGlassView.alphaValue = self.calendarPillLayer.opacity;
         }
     }
     if (self.miniPlayerGlassView) {
@@ -2408,6 +2855,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             if (![activeGroupTileIDs containsObject:existingID]) {
                 [self.appGroupGlassViews[existingID] removeFromSuperview];
                 [self.appGroupGlassViews removeObjectForKey:existingID];
+            }
+        }
+    }
+    if (self.iconGlassViews.count > 0) {
+        for (NSString *existingID in [self.iconGlassViews.allKeys copy]) {
+            if (!activeIconGlassIDs || ![activeIconGlassIDs containsObject:existingID]) {
+                [self.iconGlassViews[existingID] removeFromSuperview];
+                [self.iconGlassViews removeObjectForKey:existingID];
             }
         }
     }
@@ -2450,14 +2905,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                                      screen:screen];
             }
         }
-    } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && !self.appGroupController.isExpanded && !self.windowPreviewController.isVisible && self.autoHideAnim.now < 0.2f) {
+    } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && !self.appGroupController.isExpanded && !self.windowPreviewController.isVisible && !self.calendarPeekController.isVisible && self.autoHideAnim.now < 0.2f) {
         NSRect screenTile = NSOffsetRect(self.hoveredTile.currentFrame, winRect.origin.x, winRect.origin.y);
         [self.labelWindow showLabel:self.hoveredTile.label
                      secondaryLabel:self.hoveredTile.secondaryLabel
                         forTileRect:screenTile
                         orientation:prefs.orientation
                              screen:screen];
-    } else if (self.windowPreviewController.isVisible || self.stackController.isExpanded) {
+    } else if (self.windowPreviewController.isVisible || self.calendarPeekController.isVisible || self.stackController.isExpanded) {
         [self.labelWindow hideTooltip];
     }
 
@@ -2515,6 +2970,24 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     BOOL inMessagesPill = (!inMiniPlayer && self.messagesPillSpringPos > 0.35 &&
                            !CGRectIsEmpty(self.messagesPillLayer.frame) &&
                            CGRectContainsPoint(self.messagesPillLayer.frame, localPt));
+    BOOL inCalendarPill = (!inMiniPlayer && !inMessagesPill && self.calendarPillSpringPos > 0.35 &&
+                           !CGRectIsEmpty(self.calendarPillLayer.frame) &&
+                           CGRectContainsPoint(self.calendarPillLayer.frame, localPt));
+    BOOL inCalendarPillContent = NO;
+    if (inCalendarPill) {
+        CGPoint calLocal = CGPointMake(localPt.x - self.calendarPillLayer.frame.origin.x,
+                                       localPt.y - self.calendarPillLayer.frame.origin.y);
+        inCalendarPillContent = [self.calendarPillLayer containsContentHitLocalPoint:calLocal];
+        self.pointerInsideCalendarPill = YES;
+        [self stopFishing];
+    } else if (self.pointerInsideCalendarPill) {
+        self.pointerInsideCalendarPill = NO;
+        if (inFloor && !inMiniPlayer && !inMessagesPill) {
+            [self startFishing];
+        }
+    }
+    self.calendarPillLayer.hovered = inCalendarPillContent;
+
     NSInteger msgAvatarIdx = -1;
     if (inMessagesPill) {
         CGPoint pillLocal = CGPointMake(localPt.x - self.messagesPillLayer.frame.origin.x,
@@ -2526,13 +2999,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         [self stopFishing];
     } else if (self.pointerInsideMessagesPill) {
         self.pointerInsideMessagesPill = NO;
-        if (inFloor && !inMiniPlayer) {
+        if (inFloor && !inMiniPlayer && !inCalendarPill) {
             [self startFishing];
         }
     }
     self.hoveredMessagesAvatarIndex = msgAvatarIdx;
     self.messagesPillLayer.hoveredAvatarIndex = msgAvatarIdx;
-    DKTile *hit = (inMiniPlayer || msgAvatarIdx >= 0) ? nil : [self tileAtLocalPoint:localPt];
+    DKTile *hit = (inMiniPlayer || msgAvatarIdx >= 0 || inCalendarPillContent) ? nil : [self tileAtLocalPoint:localPt];
 
     if (inMiniPlayer) {
         self.pointerInsideMiniPlayer = YES;
@@ -2566,15 +3039,15 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
     }
 
-    if (inFloor || hit != nil || inMiniPlayer || msgAvatarIdx >= 0) {
+    if (inFloor || hit != nil || inMiniPlayer || msgAvatarIdx >= 0 || inCalendarPillContent) {
         if (!self.pointerInsideDock) {
             self.pointerInsideDock = YES;
-            if (!inMiniPlayer && !inMessagesPill) {
+            if (!inMiniPlayer && !inMessagesPill && !inCalendarPill) {
                 [self startFishing];
             }
         }
         if (!inMiniPlayer) {
-            if (msgAvatarIdx >= 0) {
+            if (msgAvatarIdx >= 0 || inCalendarPillContent) {
                 [NSCursor.pointingHandCursor set];
             } else if (hit && (hit.kind == DKTileKindSeparator || hit.kind == DKTileKindRecentSeparator)) {
                 if (self.model.preferences.orientation == DKOrientationBottom) {
@@ -2594,12 +3067,25 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             self.hoverPreviewDwellTimer = nil;
             [self.stackHoverDwellTimer invalidate];
             self.stackHoverDwellTimer = nil;
+            [self.calendarPeekDwellTimer invalidate];
+            self.calendarPeekDwellTimer = nil;
 
             if (!labelTile && !inMiniPlayer && msgAvatarIdx < 0) {
                 [self.labelWindow hideTooltip];
             }
 
-            if (labelTile && labelTile.kind == DKTileKindApplication && labelTile.running && labelTile.processPID > 0) {
+            if (labelTile && [self isCalendarTile:labelTile]) {
+                if (self.windowPreviewController.isVisible) {
+                    [self.windowPreviewController dismissAnimated:YES];
+                }
+                if (self.stackController.isExpanded && self.stackController.openedByHover) {
+                    [self scheduleHoverStackDismiss];
+                }
+                [self scheduleCalendarPeekForTile:labelTile];
+            } else if (labelTile && labelTile.kind == DKTileKindApplication && labelTile.running && labelTile.processPID > 0) {
+                if (self.calendarPeekController.isVisible) {
+                    [self scheduleCalendarPeekDismiss];
+                }
                 [self scheduleHoverPreviewForTile:labelTile];
                 if (self.stackController.isExpanded && self.stackController.openedByHover) {
                     [self scheduleHoverStackDismiss];
@@ -2608,10 +3094,16 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                 if (self.windowPreviewController.isVisible) {
                     [self.windowPreviewController dismissAnimated:YES];
                 }
+                if (self.calendarPeekController.isVisible) {
+                    [self scheduleCalendarPeekDismiss];
+                }
                 [self scheduleHoverStackForTile:labelTile];
             } else {
                 if (self.windowPreviewController.isVisible) {
                     [self scheduleHoverPreviewDismiss];
+                }
+                if (self.calendarPeekController.isVisible) {
+                    [self scheduleCalendarPeekDismiss];
                 }
                 if (self.stackController.isExpanded && self.stackController.openedByHover) {
                     [self scheduleHoverStackDismiss];
@@ -2629,6 +3121,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     if (self.isMagnificationFrozen || self.draggedTile || self.draggingSeparatorResize) return;
     self.pointerInsideDock = NO;
     self.pointerInsideMessagesPill = NO;
+    self.pointerInsideCalendarPill = NO;
+    self.calendarPillLayer.hovered = NO;
     self.hoveredMessagesAvatarIndex = -1;
     self.messagesPillLayer.hoveredAvatarIndex = -1;
     if (self.pointerInsideMiniPlayer) {
@@ -2644,8 +3138,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.hoverPreviewDwellTimer = nil;
     [self.stackHoverDwellTimer invalidate];
     self.stackHoverDwellTimer = nil;
+    [self.calendarPeekDwellTimer invalidate];
+    self.calendarPeekDwellTimer = nil;
     if (self.windowPreviewController.isVisible) {
         [self scheduleHoverPreviewDismiss];
+    }
+    if (self.calendarPeekController.isVisible) {
+        [self scheduleCalendarPeekDismiss];
     }
     if (self.stackController.isExpanded && self.stackController.openedByHover) {
         [self scheduleHoverStackDismiss];
@@ -2750,6 +3249,18 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
     }
 
+    // Interactive Inline Calendar capsule content region (click opens meeting URL, grants access, or toggles month popover)
+    if (self.calendarPillSpringPos > 0.35 && !CGRectIsEmpty(self.calendarPillLayer.frame) &&
+        CGRectContainsPoint(self.calendarPillLayer.frame, localPt)) {
+        CGPoint calLocal = CGPointMake(localPt.x - self.calendarPillLayer.frame.origin.x,
+                                       localPt.y - self.calendarPillLayer.frame.origin.y);
+        if ([self.calendarPillLayer containsContentHitLocalPoint:calLocal]) {
+            self.calendarPillPressed = YES;
+            self.calendarPillLayer.pressed = YES;
+            return;
+        }
+    }
+
     DKTile *hit = [self tileAtLocalPoint:localPt];
     if (!hit) return;
 
@@ -2765,6 +3276,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self cancelHoverOverlayTimers];
     if (self.windowPreviewController.isVisible) {
         [self.windowPreviewController dismissAnimated:NO];
+    }
+    if (self.calendarPeekController.isVisible) {
+        [self.calendarPeekController dismissAnimated:NO];
     }
     [hit.layer setPressedDimmed:YES animated:YES];
     if (self.model.preferences.enablePressScale) {
@@ -2837,6 +3351,263 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     return nil;
 }
 
+- (void)showTileDragWindowWithImage:(nullable NSImage *)image iconSize:(CGFloat)iconSize atScreenPoint:(NSPoint)screenPt {
+    [self teardownTileDragWindow];
+    CGFloat sz = MAX(48.0, MIN(96.0, iconSize));
+    const CGFloat badgeBandH = 26.0;
+    CGFloat winW = MAX(sz, 132.0);
+    CGFloat winH = sz + badgeBandH;
+    NSRect frame = NSMakeRect(screenPt.x - winW * 0.5,
+                              screenPt.y - badgeBandH - sz * 0.5,
+                              winW,
+                              winH);
+    NSPanel *dw = [[NSPanel alloc] initWithContentRect:frame
+                                             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+    dw.opaque = NO;
+    dw.backgroundColor = NSColor.clearColor;
+    dw.ignoresMouseEvents = YES;
+    dw.level = kCGDockWindowLevel + 5;
+
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, winW, winH)];
+    root.wantsLayer = YES;
+    root.layer.masksToBounds = NO;
+
+    NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect((winW - sz) * 0.5, badgeBandH, sz, sz)];
+    iv.image = image;
+    iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [root addSubview:iv];
+
+    // Quiet macOS-native frosted action pill ("Remove" / "Remove Group" / "Ungroup") shown only when far off Dock
+    NSView *badge = [[NSView alloc] initWithFrame:NSMakeRect((winW - 76.0) * 0.5, 2.0, 76.0, 20.0)];
+    badge.wantsLayer = YES;
+    badge.layer.cornerRadius = 10.0;
+    badge.layer.cornerCurve = kCACornerCurveContinuous;
+    badge.layer.backgroundColor = [NSColor colorWithSRGBRed:0.10 green:0.11 blue:0.13 alpha:0.84].CGColor;
+    badge.layer.borderWidth = 0.5;
+    badge.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.20].CGColor;
+    badge.alphaValue = 0.0;
+
+    NSTextField *lbl = [NSTextField labelWithString:@""];
+    lbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+    lbl.textColor = [NSColor colorWithWhite:1.0 alpha:0.96];
+    lbl.alignment = NSTextAlignmentCenter;
+    lbl.frame = badge.bounds;
+    [badge addSubview:lbl];
+    [root addSubview:badge];
+
+    dw.contentView = root;
+    [dw orderFrontRegardless];
+    self.tileDragWindow = dw;
+    self.tileDragBadgeView = badge;
+    self.tileDragBadgeLabel = lbl;
+    self.tileDragIconSize = sz;
+}
+
+- (void)moveTileDragWindowToScreenPoint:(NSPoint)screenPt {
+    if (!self.tileDragWindow) return;
+    const CGFloat badgeBandH = 26.0;
+    CGFloat winW = self.tileDragWindow.frame.size.width;
+    CGFloat sz = (self.tileDragIconSize > 1.0) ? self.tileDragIconSize : 60.0;
+    [self.tileDragWindow setFrameOrigin:NSMakePoint(screenPt.x - winW * 0.5,
+                                                    screenPt.y - badgeBandH - sz * 0.5)];
+}
+
+- (void)updateTileDragActionBadgeTitle:(nullable NSString *)title {
+    NSView *badge = self.tileDragBadgeView;
+    NSTextField *lbl = self.tileDragBadgeLabel;
+    if (!badge || !lbl || !self.tileDragWindow) return;
+
+    if (title.length == 0) {
+        if (badge.alphaValue > 0.01) {
+            badge.alphaValue = 0.0;
+        }
+        return;
+    }
+
+    if (![lbl.stringValue isEqualToString:title]) {
+        lbl.stringValue = title;
+        NSSize tsz = [title sizeWithAttributes:@{ NSFontAttributeName: lbl.font }];
+        CGFloat pillW = MIN(self.tileDragWindow.frame.size.width - 4.0, MAX(64.0, ceil(tsz.width) + 18.0));
+        CGFloat pillH = 20.0;
+        CGFloat winW = self.tileDragWindow.frame.size.width;
+        badge.frame = NSMakeRect(round((winW - pillW) * 0.5), 2.0, pillW, pillH);
+        lbl.frame = NSMakeRect(0.0, floor((pillH - ceil(tsz.height)) * 0.5) - 0.5, pillW, ceil(tsz.height) + 1.0);
+    }
+    if (badge.alphaValue < 0.99) {
+        badge.alphaValue = 1.0;
+    }
+}
+
+- (void)updateDraggedTileBadgeAtScreenPoint:(NSPoint)screenPt modifierFlags:(NSEventModifierFlags)mods {
+    if (!self.draggedTile || !self.draggedTile.isRemovable) {
+        [self updateTileDragActionBadgeTitle:nil];
+        return;
+    }
+    DKFloatRect ff = self.lastLayout.floorFrame;
+    NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
+    NSRect keepZone = NSInsetRect(floorRect, -110.0, -110.0);
+    if (NSPointInRect(screenPt, keepZone)) {
+        [self updateTileDragActionBadgeTitle:nil];
+        return;
+    }
+    if (self.draggedTile.kind == DKTileKindAppGroup) {
+        BOOL optHeld = ((mods & NSEventModifierFlagOption) != 0);
+        [self updateTileDragActionBadgeTitle:optHeld
+            ? NSLocalizedString(@"Ungroup", nil)
+            : NSLocalizedString(@"Remove Group", nil)];
+    } else {
+        [self updateTileDragActionBadgeTitle:NSLocalizedString(@"Remove", nil)];
+    }
+}
+
+- (void)teardownTileDragWindow {
+    if (self.dragFlagsMonitor) {
+        [NSEvent removeMonitor:self.dragFlagsMonitor];
+        self.dragFlagsMonitor = nil;
+    }
+    if (self.tileDragWindow) {
+        [self.tileDragWindow orderOut:nil];
+        self.tileDragWindow = nil;
+    }
+    self.tileDragBadgeView = nil;
+    self.tileDragBadgeLabel = nil;
+    self.tileDragIconSize = 0.0;
+}
+
+- (BOOL)beginDragOutOfAppRecord:(DKTileRecord *)record
+                  fromGroupTile:(DKTile *)sourceGroup
+                        atIndex:(NSUInteger)index
+                  atScreenPoint:(NSPoint)startScreenPt {
+    if (!record || !sourceGroup || sourceGroup.kind != DKTileKindAppGroup) return NO;
+    if (index >= sourceGroup.groupItems.count) return NO;
+
+    [self.appGroupController dismissAnimated:YES];
+    self.appGroupOpenFreeze = NO;
+    [self.labelWindow hideTooltip];
+
+    NSImage *ic = nil;
+    if ([record.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
+        ic = [DKTrashMonitor calendarIconForDate:NSDate.date size:128.0];
+    } else if (record.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:record.path]) {
+        ic = [NSWorkspace.sharedWorkspace iconForFile:record.path];
+    } else if (record.bundleIdentifier.length > 0) {
+        NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:record.bundleIdentifier];
+        if (u) ic = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+    }
+    if (!ic) ic = [NSImage imageNamed:NSImageNameApplicationIcon];
+
+    CGFloat iconSz = MAX(52.0, MIN(84.0, (CGFloat)self.model.preferences.tileSize));
+    [self showTileDragWindowWithImage:ic iconSize:iconSz atScreenPoint:startScreenPt];
+
+    __block DKTile *targetGroupTile = nil;
+    __block NSUInteger plannedGapIdx = NSNotFound;
+    __block BOOL inDockZone = NO;
+    __block BOOL farOffDock = NO;
+    __block BOOL cancelled = NO;
+    NSPoint curPt = startScreenPt;
+
+    void (^updateAtPoint)(NSPoint) = ^(NSPoint sp) {
+        [self moveTileDragWindowToScreenPoint:sp];
+        DKFloatRect ff = self.lastLayout.floorFrame;
+        NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
+        NSRect dockZone = NSInsetRect(floorRect, -64.0, -64.0);
+        NSRect keepZone = NSInsetRect(floorRect, -110.0, -110.0);
+
+        if (NSPointInRect(sp, dockZone)) {
+            inDockZone = YES;
+            farOffDock = NO;
+            [self updateTileDragActionBadgeTitle:nil];
+            NSPoint localPt = [self.dockWindow convertPointFromScreen:sp];
+
+            // Allow dropping directly into a different App Group tile on the Dock
+            DKTile *groupHit = nil;
+            for (DKTile *cand in self.model.allTiles) {
+                if (cand.kind != DKTileKindAppGroup || cand == sourceGroup) continue;
+                NSRect pocket = NSInsetRect(cand.currentFrame, cand.currentFrame.size.width * 0.20, cand.currentFrame.size.height * 0.14);
+                if (NSPointInRect(localPt, pocket)) {
+                    groupHit = cand;
+                    break;
+                }
+            }
+            if (groupHit) {
+                targetGroupTile = groupHit;
+                plannedGapIdx = NSNotFound;
+                [self setExternalDragGapOpen:NO atIndex:0];
+                [self setExternalDragHighlightTileInternal:groupHit];
+            } else {
+                targetGroupTile = nil;
+                [self setExternalDragHighlightTileInternal:nil];
+                plannedGapIdx = [self externalPinIndexForLocalPoint:localPt inAppsSection:YES];
+                [self setExternalDragGapOpen:YES atIndex:plannedGapIdx];
+            }
+        } else {
+            inDockZone = NO;
+            targetGroupTile = nil;
+            plannedGapIdx = NSNotFound;
+            [self setExternalDragHighlightTileInternal:nil];
+            [self setExternalDragGapOpen:NO atIndex:0];
+            farOffDock = !NSPointInRect(sp, keepZone);
+            [self updateTileDragActionBadgeTitle:farOffDock ? NSLocalizedString(@"Remove", nil) : nil];
+        }
+        [self renderFrameAtMs:CACurrentMediaTime() * 1000.0];
+    };
+
+    updateAtPoint(curPt);
+
+    NSEventMask trackMask = NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskFlagsChanged | NSEventMaskKeyDown;
+    BOOL tracking = YES;
+    while (tracking) {
+        NSEvent *ev = [NSApp nextEventMatchingMask:trackMask
+                                         untilDate:[NSDate dateWithTimeIntervalSinceNow:1.0 / 60.0]
+                                            inMode:NSEventTrackingRunLoopMode
+                                           dequeue:YES];
+        curPt = NSEvent.mouseLocation;
+        if (!ev) {
+            if (!CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)) {
+                tracking = NO;
+            } else {
+                updateAtPoint(curPt);
+            }
+            continue;
+        }
+        if (ev.type == NSEventTypeKeyDown) {
+            if (ev.keyCode == 53) { // Escape cancels cleanly
+                cancelled = YES;
+                tracking = NO;
+            }
+        } else if (ev.type == NSEventTypeLeftMouseUp) {
+            updateAtPoint(curPt);
+            tracking = NO;
+        } else {
+            updateAtPoint(curPt);
+        }
+    }
+
+    [self clearExternalDragVisualState];
+    [self teardownTileDragWindow];
+
+    if (!cancelled) {
+        if (targetGroupTile && targetGroupTile != sourceGroup) {
+            [self.model moveAppAtIndex:index fromGroupTile:sourceGroup toGroupTile:targetGroupTile];
+        } else if (inDockZone && plannedGapIdx != NSNotFound) {
+            [self.model moveAppAtIndex:index fromGroupTile:sourceGroup toDockOverallIndex:plannedGapIdx];
+        } else if (farOffDock) {
+            if ([self.model removeAppAtIndex:index fromGroupTile:sourceGroup pinBackToDock:NO]) {
+                if (sourceGroup.groupItems.count == 0) {
+                    [self.model removeTile:sourceGroup];
+                }
+                DKShowPoofAtScreenPoint(curPt);
+            }
+        }
+    }
+
+    [self relayoutImmediate];
+    [self reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+    return YES;
+}
+
 - (void)beginDraggingTile:(DKTile *)tile atScreenPoint:(NSPoint)screenPt {
     self.draggedTile = tile;
     [self clearDragMergeCandidate];
@@ -2845,22 +3616,19 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self.appGroupController dismiss];
 
     CGFloat sz = MAX(48.0, MIN(96.0, tile.currentFrame.size.width));
-    NSPanel *dw = [[NSPanel alloc] initWithContentRect:NSMakeRect(screenPt.x - sz * 0.5, screenPt.y - sz * 0.5, sz, sz)
-                                             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                                               backing:NSBackingStoreBuffered
-                                                 defer:NO];
-    dw.opaque = NO;
-    dw.backgroundColor = NSColor.clearColor;
-    dw.ignoresMouseEvents = YES;
-    dw.level = kCGDockWindowLevel + 4;
-    NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, sz, sz)];
-    iv.image = (tile.kind == DKTileKindAppGroup)
+    NSImage *dragImg = (tile.kind == DKTileKindAppGroup)
         ? [DKTile renderAppGroupIconForItems:tile.groupItems darkAppearance:[self isDarkAppearance]]
         : tile.icon;
-    iv.imageScaling = NSImageScaleProportionallyUpOrDown;
-    dw.contentView = iv;
-    [dw orderFrontRegardless];
-    self.tileDragWindow = dw;
+    [self showTileDragWindowWithImage:dragImg iconSize:sz atScreenPoint:screenPt];
+
+    __weak typeof(self) weakSelf = self;
+    self.dragFlagsMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged handler:^NSEvent * _Nullable(NSEvent *ev) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s && s.draggedTile) {
+            [s updateDraggedTileBadgeAtScreenPoint:NSEvent.mouseLocation modifierFlags:ev.modifierFlags];
+        }
+        return ev;
+    }];
 }
 
 - (void)dockViewMouseDragged:(NSEvent *)event {
@@ -2918,8 +3686,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     }
 
     if (self.draggedTile) {
-        NSRect df = self.tileDragWindow.frame;
-        [self.tileDragWindow setFrameOrigin:NSMakePoint(screenPt.x - df.size.width * 0.5, screenPt.y - df.size.height * 0.5)];
+        [self moveTileDragWindowToScreenPoint:screenPt];
+        [self updateDraggedTileBadgeAtScreenPoint:screenPt modifierFlags:event.modifierFlags];
 
         // Determine if cursor is still close to bar -> merge-to-group (center pocket) or live reorder
         DKFloatRect ff = self.lastLayout.floorFrame;
@@ -3042,6 +3810,38 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         return;
     }
 
+    if (self.calendarPillPressed) {
+        self.calendarPillPressed = NO;
+        self.calendarPillLayer.pressed = NO;
+        if (self.calendarPillSpringPos > 0.35 && !CGRectIsEmpty(self.calendarPillLayer.frame)) {
+            CGPoint calLocal = CGPointMake(localPt.x - self.calendarPillLayer.frame.origin.x,
+                                           localPt.y - self.calendarPillLayer.frame.origin.y);
+            if ([self.calendarPillLayer containsContentHitLocalPoint:calLocal]) {
+                if (![DKCalendarPeekController hasCalendarAccess] && !self.calendarPeekController.hasInjectedTestEvents) {
+                    __weak typeof(self) weakSelf = self;
+                    [DKCalendarPeekController requestCalendarAccessWithCompletion:^(BOOL granted) {
+                        __strong typeof(weakSelf) s = weakSelf;
+                        if (!s) return;
+                        [s syncCalendarWidgetState];
+                        if (granted) {
+                            [s.calendarPeekController refreshTodayEventsNow];
+                        }
+                    }];
+                } else if (self.calendarPillLayer.activeEvent.meetingURL) {
+                    [self.calendarPeekController openEventItem:self.calendarPillLayer.activeEvent];
+                } else if (self.calendarPeekController.isVisible) {
+                    [self.calendarPeekController dismissAnimated:YES];
+                } else {
+                    NSRect winF = self.dockWindow.frame;
+                    NSRect pillScr = NSOffsetRect(NSRectFromCGRect(self.calendarPillCurrentFrame), winF.origin.x, winF.origin.y);
+                    [self presentCalendarPeekAtScreenRect:pillScr tile:[self.model tileForBundleIdentifier:@"com.apple.iCal"]];
+                }
+            }
+        }
+        [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
+        return;
+    }
+
     if (self.draggingSeparatorResize) {
         self.draggingSeparatorResize = NO;
         [self.model.preferences save];
@@ -3066,8 +3866,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         DKTile *mergeTarget = self.mergeTargetTile;
         self.draggedTile = nil;
         [self clearDragMergeCandidate];
-        [self.tileDragWindow orderOut:nil];
-        self.tileDragWindow = nil;
+        [self teardownTileDragWindow];
 
         // iOS-style Drag-to-Group merge when dropped onto a glowing target tile/group
         if (mergeTarget && mergeTarget != dragged) {
@@ -3083,12 +3882,15 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             }
         }
 
-        // If dragged far enough from the Dock floor, remove with Poof!
+        // If dragged far enough from the Dock floor, remove with Poof (or Option-drag App Group to Ungroup!)
         DKFloatRect ff = self.lastLayout.floorFrame;
         NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
         NSRect keepZone = NSInsetRect(floorRect, -110.0, -110.0);
         if (!NSPointInRect(screenPt, keepZone) && dragged.isRemovable) {
-            if ([self.model removeTile:dragged]) {
+            BOOL optHeld = ((event.modifierFlags & NSEventModifierFlagOption) != 0);
+            if (dragged.kind == DKTileKindAppGroup && optHeld) {
+                [self.model ungroupTileToDock:dragged];
+            } else if ([self.model removeTile:dragged]) {
                 DKShowPoofAtScreenPoint(screenPt);
             }
         }
@@ -3211,6 +4013,12 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                     self.scrollToOpenLastTriggerSec = nowSec;
                     self.scrollToOpenAccumDelta = 0.0;
                     [self actions:self.actions didRequestShowAppGroup:hit];
+                    return;
+                } else if ([self isCalendarTile:hit]) {
+                    self.scrollToOpenTriggered = YES;
+                    self.scrollToOpenLastTriggerSec = nowSec;
+                    self.scrollToOpenAccumDelta = 0.0;
+                    [self presentCalendarPeekForTile:hit];
                     return;
                 } else if (hit.kind == DKTileKindApplication && hit.running && !hit.notResponding) {
                     self.scrollToOpenTriggered = YES;
@@ -4141,6 +4949,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     } else if (self.messagesMonitor.unreadThreads.count > 0) {
         [self setMessagesPillVisible:YES];
     }
+    [self syncCalendarWidgetState];
     [self applyLiveBadgesAndLayout:NO];
     [self relayoutImmediate];
 }

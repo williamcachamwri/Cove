@@ -47,6 +47,12 @@ typedef enum DKAppGroupOpenStyle {
     DKAppGroupOpenStyleRadialArc = 2, // Curved radial fan beams + angled icons + title pill beak
 } DKAppGroupOpenStyle;
 
+// Calendar Dock integration presentation styles
+typedef enum DKCalendarDisplayStyle {
+    DKCalendarDisplayStylePopover    = 0, // Floating 1:1 Liquid Glass Quick-Peek popover on hover / scroll
+    DKCalendarDisplayStyleInlineDock = 1, // Inline Liquid Glass capsule right inside the Dock (like Messages & Mini Player)
+} DKCalendarDisplayStyle;
+
 // Exact DockMenus.plist showas / displayas / arrangement values
 typedef enum DKStackShowAs {
     DKStackShowAsAutomatic = 0, // 6001
@@ -180,6 +186,8 @@ typedef enum DKBounceMode {
 #define DK_SEPARATOR_SCALE           0.45f   // -[DOCKSeparatorTile initWithDock:] @ 0x1000989fc
 #define DK_MINI_PLAYER_SCALE_H       3.45f   // Compact native macOS 27 horizontal Mini Player width in tile units
 #define DK_MINI_PLAYER_SCALE_V       2.25f   // Compact vertical Mini Player card height in tile units
+#define DK_CALENDAR_PILL_SCALE_H     2.35f   // Compact inline Dock Calendar capsule width beside Calendar icon (tile units)
+#define DK_CALENDAR_PILL_SCALE_V     1.65f   // Compact vertical Dock Calendar capsule height (tile units)
 #define DK_PRESS_SCALE_TARGET        1.20f   // -[Tile beginPressScale] @ 0x10002e56c
 #define DK_PRESS_SCALE_DURATION_MS   250.0   // -[Tile beginPressScale] @ 0x10002e5d0
 #define DK_LAUNCH_BOUNCE_HALF_MS     350.0f  // -[DockBar handleDockEventAppLaunch:...] @ 0x10008e140

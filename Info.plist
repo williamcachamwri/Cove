@@ -34,6 +34,10 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Cove sends Finder Apple Events (such as Empty Trash) to mirror native macOS Dock behavior.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Cove optionally reads your Calendar events to show a compact schedule inside the Calendar Quick-Peek popover on the Dock.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Cove optionally reads your Calendar events to show a compact schedule inside the Calendar Quick-Peek popover on the Dock.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Cove optionally reads Contacts photos to show real portraits in the inline Messages unread avatars pill.</string>
 	<key>NSHighResolutionCapable</key>

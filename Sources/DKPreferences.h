@@ -43,6 +43,10 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) BOOL showMiniPlayer;        // Inline Now Playing Mini Player (auto-hides when idle)
 @property (nonatomic, assign) BOOL showMessagesPill;      // Inline Messages unread contact avatars pill
 @property (nonatomic, assign) NSInteger maxMessagesAvatars; // 1..3 unread avatars shown beside Messages (default 2)
+@property (nonatomic, assign) BOOL showCalendarWidget;    // Enable Calendar Quick-Peek popover or Inline Dock capsule
+@property (nonatomic, assign) DKCalendarDisplayStyle calendarDisplayStyle; // Popover (hover) vs Inline in Dock
+@property (nonatomic, assign) BOOL calendarShowCountdown; // Show "Next · in Xm" upcoming event countdown
+@property (nonatomic, assign) BOOL calendarShowLunarDate; // Show subtle lunar date (defaults YES on vi locale)
 @property (nonatomic, assign) BOOL showWindowPreviews;    // Hover live Exposé window thumbnail strip above running apps
 @property (nonatomic, assign) BOOL showDropShelf;         // Transient Liquid Glass drag-and-drop shelf near Dock
 @property (nonatomic, assign) BOOL stackHoverToOpen;      // Open folder Smart Stacks on hover dwell in addition to click
