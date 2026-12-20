@@ -1,0 +1,826 @@
+#import "DKDropShelfController.h"
+#import "DKGlassFloorView.h"
+#import <QuickLookThumbnailing/QuickLookThumbnailing.h>
+#import <QuartzCore/QuartzCore.h>
+
+static NSImage *DKDropShelfRenderedThumbnail(NSURL *url, NSImage * _Nullable rawThumb) {
+    NSImage *src = rawThumb ?: [NSWorkspace.sharedWorkspace iconForFile:url.path];
+    return src;
+}
+
+static void DKDropShelfFetchQuickLookThumbnail(NSURL *url, CGFloat ptSize, void (^completion)(NSImage * _Nullable image)) {
+    if (!url || !completion) return;
+    CGFloat scale = NSScreen.mainScreen.backingScaleFactor ?: 2.0;
+    QLThumbnailGenerationRequest *req = [[QLThumbnailGenerationRequest alloc]
+        initWithFileAtURL:url
+                     size:CGSizeMake(ptSize, ptSize)
+                    scale:scale
+      representationTypes:QLThumbnailGenerationRequestRepresentationTypeAll];
+    req.iconMode = YES;
+    [QLThumbnailGenerator.sharedGenerator generateBestRepresentationForRequest:req
+                                                             completionHandler:^(QLThumbnailRepresentation * _Nullable rep, NSError * _Nullable error) {
+        (void)error;
+        NSImage *img = rep ? rep.NSImage : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(img);
+        });
+    }];
+}
+
+#pragma mark - Draggable Shelf Item Chip
+
+@interface DKShelfItemView : NSView <NSDraggingSource>
+@property (nonatomic, strong) NSURL *fileURL;
+@property (nonatomic, assign) BOOL dark;
+@property (nonatomic, strong) NSView *hoverBg;
+@property (nonatomic, strong) NSImageView *thumbView;
+@property (nonatomic, strong) NSTextField *nameField;
+@property (nonatomic, strong) NSButton *removeButton;
+@property (nonatomic, assign) NSPoint mouseDownPt;
+@property (nonatomic, assign) BOOL dragStarted;
+@property (nonatomic, copy, nullable) void (^onRemove)(NSURL *url);
+@property (nonatomic, copy, nullable) void (^onDragBegan)(void);
+@property (nonatomic, copy, nullable) void (^onDragEnded)(NSURL *url, BOOL succeeded);
+@end
+
+@implementation DKShelfItemView
+
+static const CGFloat kDKShelfChipW = 86.0;
+static const CGFloat kDKShelfChipH = 84.0;
+
+- (instancetype)initWithURL:(NSURL *)url dark:(BOOL)dark {
+    self = [super initWithFrame:NSMakeRect(0, 0, kDKShelfChipW, kDKShelfChipH)];
+    if (self) {
+        _fileURL = url;
+        _dark = dark;
+        self.wantsLayer = YES;
+
+        _hoverBg = [[NSView alloc] initWithFrame:NSInsetRect(self.bounds, 2.0, 2.0)];
+        _hoverBg.wantsLayer = YES;
+        _hoverBg.layer.cornerRadius = 11.0;
+        _hoverBg.layer.cornerCurve = kCACornerCurveContinuous;
+        _hoverBg.layer.backgroundColor = NSColor.clearColor.CGColor;
+        [self addSubview:_hoverBg];
+
+        _thumbView = [[NSImageView alloc] initWithFrame:NSMakeRect((kDKShelfChipW - 52.0) * 0.5, 24.0, 52.0, 52.0)];
+        _thumbView.image = DKDropShelfRenderedThumbnail(url, nil);
+        _thumbView.imageScaling = NSImageScaleProportionallyUpOrDown;
+        _thumbView.wantsLayer = YES;
+        _thumbView.layer.shadowColor = NSColor.blackColor.CGColor;
+        _thumbView.layer.shadowOpacity = 0.24f;
+        _thumbView.layer.shadowRadius = 4.0;
+        _thumbView.layer.shadowOffset = CGSizeMake(0.0, -2.0);
+        [self addSubview:_thumbView];
+
+        _nameField = [NSTextField labelWithString:url.lastPathComponent ?: @"File"];
+        _nameField.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
+        _nameField.textColor = dark ? [NSColor colorWithWhite:0.94 alpha:0.92] : [NSColor colorWithWhite:0.10 alpha:0.92];
+        _nameField.alignment = NSTextAlignmentCenter;
+        _nameField.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        _nameField.maximumNumberOfLines = 1;
+        _nameField.frame = NSMakeRect(4.0, 6.0, kDKShelfChipW - 8.0, 14.0);
+        [self addSubview:_nameField];
+
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:8.5 weight:NSFontWeightBold];
+        NSImage *xImg = [[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Remove"]
+                         imageWithSymbolConfiguration:cfg];
+        _removeButton = [NSButton buttonWithImage:xImg target:self action:@selector(removeClicked:)];
+        _removeButton.bordered = NO;
+        _removeButton.wantsLayer = YES;
+        _removeButton.layer.cornerRadius = 8.0;
+        _removeButton.layer.backgroundColor = dark
+            ? [NSColor colorWithWhite:0.12 alpha:0.86].CGColor
+            : [NSColor colorWithWhite:0.95 alpha:0.92].CGColor;
+        _removeButton.layer.borderWidth = 0.5;
+        _removeButton.layer.borderColor = dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.22].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.14].CGColor;
+        _removeButton.contentTintColor = dark ? NSColor.whiteColor : NSColor.blackColor;
+        _removeButton.frame = NSMakeRect(kDKShelfChipW - 20.0, kDKShelfChipH - 20.0, 16.0, 16.0);
+        _removeButton.alphaValue = 0.0;
+        [self addSubview:_removeButton];
+
+        NSTrackingArea *ta = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                          options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                                            owner:self
+                                                         userInfo:nil];
+        [self addTrackingArea:ta];
+
+        __weak typeof(self) weakSelf = self;
+        DKDropShelfFetchQuickLookThumbnail(url, 96.0, ^(NSImage * _Nullable image) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s && image) {
+                s.thumbView.image = image;
+            }
+        });
+    }
+    return self;
+}
+
+- (void)removeClicked:(id)sender {
+    (void)sender;
+    if (self.onRemove) self.onRemove(self.fileURL);
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    self.hoverBg.layer.backgroundColor = self.dark
+        ? [NSColor colorWithWhite:1.0 alpha:0.12].CGColor
+        : [NSColor colorWithWhite:0.0 alpha:0.07].CGColor;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.12;
+        self.removeButton.animator.alphaValue = 1.0;
+    }];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    self.hoverBg.layer.backgroundColor = NSColor.clearColor.CGColor;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.12;
+        self.removeButton.animator.alphaValue = 0.0;
+    }];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    self.mouseDownPt = event.locationInWindow;
+    self.dragStarted = NO;
+    if (event.clickCount == 2) {
+        [NSWorkspace.sharedWorkspace openURL:self.fileURL];
+    }
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (self.dragStarted) return;
+    CGFloat dist = hypot(event.locationInWindow.x - self.mouseDownPt.x,
+                         event.locationInWindow.y - self.mouseDownPt.y);
+    if (dist < 4.0) return;
+
+    self.dragStarted = YES;
+    if (self.onDragBegan) self.onDragBegan();
+
+    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:self.fileURL];
+    NSImage *dragImg = self.thumbView.image ?: [NSWorkspace.sharedWorkspace iconForFile:self.fileURL.path];
+    [item setDraggingFrame:self.thumbView.frame contents:dragImg];
+    [self beginDraggingSessionWithItems:@[item] event:event source:self];
+}
+
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    (void)session;
+    return (context == NSDraggingContextOutsideApplication)
+        ? (NSDragOperationCopy | NSDragOperationMove | NSDragOperationLink)
+        : NSDragOperationCopy;
+}
+
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
+    (void)session; (void)screenPoint;
+    self.dragStarted = NO;
+    if (self.onDragEnded) {
+        self.onDragEnded(self.fileURL, operation != NSDragOperationNone);
+    }
+}
+
+@end
+
+#pragma mark - Batch "Drag All" Handle Pill
+
+@interface DKShelfDragAllView : NSView <NSDraggingSource>
+@property (nonatomic, copy) NSArray<NSURL *> *urls;
+@property (nonatomic, assign) BOOL dark;
+@property (nonatomic, assign) NSPoint mouseDownPt;
+@property (nonatomic, assign) BOOL dragStarted;
+@property (nonatomic, copy, nullable) void (^onDragBegan)(void);
+@property (nonatomic, copy, nullable) void (^onDragEnded)(BOOL succeeded);
+@end
+
+@implementation DKShelfDragAllView
+
+- (instancetype)initWithFrame:(NSRect)frameRect urls:(NSArray<NSURL *> *)urls dark:(BOOL)dark {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        _urls = [urls copy];
+        _dark = dark;
+        self.wantsLayer = YES;
+        self.layer.cornerRadius = frameRect.size.height * 0.5;
+        self.layer.backgroundColor = dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.13].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.08].CGColor;
+
+        NSTextField *lbl = [NSTextField labelWithString:@"Drag All"];
+        lbl.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold];
+        lbl.textColor = dark ? [NSColor colorWithWhite:0.96 alpha:0.92] : [NSColor colorWithWhite:0.10 alpha:0.92];
+        lbl.alignment = NSTextAlignmentCenter;
+        lbl.frame = NSMakeRect(0, (frameRect.size.height - 14.0) * 0.5, frameRect.size.width, 14.0);
+        [self addSubview:lbl];
+
+        NSTrackingArea *ta = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                          options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                                            owner:self
+                                                         userInfo:nil];
+        [self addTrackingArea:ta];
+    }
+    return self;
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    [NSCursor.openHandCursor set];
+    self.layer.backgroundColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.28].CGColor;
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    [NSCursor.arrowCursor set];
+    self.layer.backgroundColor = self.dark
+        ? [NSColor colorWithWhite:1.0 alpha:0.13].CGColor
+        : [NSColor colorWithWhite:0.0 alpha:0.08].CGColor;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    self.mouseDownPt = event.locationInWindow;
+    self.dragStarted = NO;
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (self.dragStarted || self.urls.count == 0) return;
+    CGFloat dist = hypot(event.locationInWindow.x - self.mouseDownPt.x,
+                         event.locationInWindow.y - self.mouseDownPt.y);
+    if (dist < 3.0) return;
+
+    self.dragStarted = YES;
+    if (self.onDragBegan) self.onDragBegan();
+
+    NSMutableArray<NSDraggingItem *> *items = [NSMutableArray arrayWithCapacity:self.urls.count];
+    for (NSUInteger i = 0; i < self.urls.count; ++i) {
+        NSURL *u = self.urls[i];
+        NSDraggingItem *di = [[NSDraggingItem alloc] initWithPasteboardWriter:u];
+        NSImage *ic = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+        CGFloat off = MIN((CGFloat)i, 4.0) * 4.0;
+        [di setDraggingFrame:NSMakeRect(off, off, 42.0, 42.0) contents:ic];
+        [items addObject:di];
+    }
+    [self beginDraggingSessionWithItems:items event:event source:self];
+}
+
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    (void)session;
+    return (context == NSDraggingContextOutsideApplication)
+        ? (NSDragOperationCopy | NSDragOperationMove | NSDragOperationLink)
+        : NSDragOperationCopy;
+}
+
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
+    (void)session; (void)screenPoint;
+    self.dragStarted = NO;
+    if (self.onDragEnded) {
+        self.onDragEnded(operation != NSDragOperationNone);
+    }
+}
+
+@end
+
+#pragma mark - Drop Target Root View
+
+@interface DKShelfDropRootView : NSView <NSDraggingDestination>
+@property (nonatomic, assign) BOOL dark;
+@property (nonatomic, assign) BOOL dragHovering;
+@property (nonatomic, strong, nullable) CAShapeLayer *dropOutlineLayer;
+@property (nonatomic, copy, nullable) void (^onDropURLs)(NSArray<NSURL *> *urls);
+@property (nonatomic, copy, nullable) void (^onDragHoverChanged)(BOOL hovering);
+@end
+
+@implementation DKShelfDropRootView
+
+- (instancetype)initWithFrame:(NSRect)frameRect dark:(BOOL)dark {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        _dark = dark;
+        self.wantsLayer = YES;
+        [self registerForDraggedTypes:@[
+            NSPasteboardTypeFileURL,
+            NSPasteboardTypePNG,
+            NSPasteboardTypeTIFF,
+        ]];
+    }
+    return self;
+}
+
+- (void)setDragHovering:(BOOL)dragHovering {
+    if (_dragHovering == dragHovering) return;
+    _dragHovering = dragHovering;
+    if (self.dropOutlineLayer) {
+        self.dropOutlineLayer.strokeColor = dragHovering
+            ? [NSColor.controlAccentColor colorWithAlphaComponent:0.92].CGColor
+            : (self.dark ? [NSColor colorWithWhite:1.0 alpha:0.26].CGColor
+                         : [NSColor colorWithWhite:0.0 alpha:0.22].CGColor);
+        self.dropOutlineLayer.fillColor = dragHovering
+            ? [NSColor.controlAccentColor colorWithAlphaComponent:0.12].CGColor
+            : NSColor.clearColor.CGColor;
+    }
+    if (self.onDragHoverChanged) self.onDragHoverChanged(dragHovering);
+}
+
+- (NSArray<NSURL *> *)extractURLsFromPasteboard:(NSPasteboard *)pb {
+    NSArray<NSURL *> *fileURLs = [pb readObjectsForClasses:@[[NSURL class]]
+                                                   options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    if (fileURLs.count > 0) {
+        return fileURLs;
+    }
+    // Support raw dragged images (e.g., from Safari / Preview) by persisting a clean temp PNG
+    NSData *pngData = [pb dataForType:NSPasteboardTypePNG];
+    if (!pngData) {
+        NSData *tiffData = [pb dataForType:NSPasteboardTypeTIFF];
+        if (tiffData) {
+            NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiffData];
+            pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        }
+    }
+    if (pngData.length > 0) {
+        NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"CoveDropShelf"];
+        [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *fname = [NSString stringWithFormat:@"Image-%@.png", [NSUUID.UUID.UUIDString substringToIndex:8]];
+        NSURL *tmpURL = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:fname]];
+        if ([pngData writeToURL:tmpURL atomically:YES]) {
+            return @[tmpURL];
+        }
+    }
+    return @[];
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    self.dragHovering = YES;
+    return NSDragOperationCopy;
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    return NSDragOperationCopy;
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    self.dragHovering = NO;
+}
+
+- (void)draggingEnded:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    self.dragHovering = NO;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    self.dragHovering = NO;
+    NSArray<NSURL *> *urls = [self extractURLsFromPasteboard:sender.draggingPasteboard];
+    if (urls.count == 0) return NO;
+    if (self.onDropURLs) self.onDropURLs(urls);
+    return YES;
+}
+
+@end
+
+#pragma mark - DKDropShelfController
+
+@interface DKDropShelfController ()
+@property (nonatomic, assign, readwrite, getter=isVisible) BOOL visible;
+@property (nonatomic, strong) NSMutableArray<NSURL *> *items;
+@property (nonatomic, strong, nullable) NSPanel *panel;
+@property (nonatomic, strong, nullable) NSTimer *dragPollTimer;
+@property (nonatomic, assign) NSInteger lastDragPasteboardChangeCount;
+@property (nonatomic, assign) BOOL activeExternalFileDrag;
+@property (nonatomic, assign) BOOL internalDragInProgress;
+@property (nonatomic, assign) BOOL pointerHoveringDropZone;
+@end
+
+@implementation DKDropShelfController
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _enabled = YES;
+        _items = [NSMutableArray array];
+        _lastDragPasteboardChangeCount = -1;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self stopMonitoring];
+    [self dismissAnimated:NO];
+}
+
+- (NSUInteger)itemCount {
+    return self.items.count;
+}
+
+- (NSArray<NSURL *> *)heldURLs {
+    return [self.items copy];
+}
+
+- (NSRect)panelFrame {
+    return self.panel ? self.panel.frame : NSZeroRect;
+}
+
+- (BOOL)isDarkAppearance {
+    NSAppearance *app = NSApp.effectiveAppearance;
+    return [[app bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
+            isEqualToString:NSAppearanceNameDarkAqua];
+}
+
+#pragma mark - Monitoring External File Drags Near Dock
+
+- (void)startMonitoring {
+    if (self.dragPollTimer) return;
+    __weak typeof(self) weakSelf = self;
+    self.dragPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        [weakSelf pollDragState];
+    }];
+}
+
+- (void)stopMonitoring {
+    [self.dragPollTimer invalidate];
+    self.dragPollTimer = nil;
+}
+
+- (BOOL)dragPasteboardContainsDroppableContent {
+    NSPasteboard *dpb = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
+    if (!dpb) return NO;
+    NSArray<NSPasteboardType> *types = dpb.types;
+    if (types.count == 0) return NO;
+    return [types containsObject:NSPasteboardTypeFileURL] ||
+           [types containsObject:@"public.file-url"] ||
+           [types containsObject:NSPasteboardTypePNG] ||
+           [types containsObject:NSPasteboardTypeTIFF];
+}
+
+- (BOOL)isPointerNearDockEdge:(NSPoint)screenPt {
+    NSScreen *screen = self.dockScreenProvider ? self.dockScreenProvider() : (NSScreen.mainScreen ?: NSScreen.screens.firstObject);
+    if (!screen) return NO;
+    NSRect sf = screen.frame;
+    DKOrientation o = self.dockOrientationProvider ? self.dockOrientationProvider() : DKOrientationBottom;
+    CGFloat zone = 170.0;
+    if (o == DKOrientationBottom) {
+        return (screenPt.y <= sf.origin.y + zone) && (screenPt.x >= sf.origin.x && screenPt.x <= NSMaxX(sf));
+    } else if (o == DKOrientationLeft) {
+        return (screenPt.x <= sf.origin.x + zone) && (screenPt.y >= sf.origin.y && screenPt.y <= NSMaxY(sf));
+    } else {
+        return (screenPt.x >= NSMaxX(sf) - zone) && (screenPt.y >= sf.origin.y && screenPt.y <= NSMaxY(sf));
+    }
+}
+
+- (void)pollDragState {
+    if (!self.enabled) {
+        if (self.visible && self.items.count == 0) {
+            [self dismissAnimated:YES];
+        }
+        return;
+    }
+
+    if (self.internalDragInProgress) {
+        return;
+    }
+
+    BOOL mouseDown = (NSEvent.pressedMouseButtons & 1) != 0;
+    if (!mouseDown) {
+        self.activeExternalFileDrag = NO;
+        // If user ended drag without dropping and shelf is empty, vanish cleanly
+        if (self.visible && self.items.count == 0 && !self.pointerHoveringDropZone) {
+            [self dismissAnimated:YES];
+        }
+        return;
+    }
+
+    NSPasteboard *dpb = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
+    NSInteger cc = dpb ? dpb.changeCount : -1;
+    if (cc != self.lastDragPasteboardChangeCount) {
+        self.lastDragPasteboardChangeCount = cc;
+        self.activeExternalFileDrag = [self dragPasteboardContainsDroppableContent];
+    }
+
+    if (self.activeExternalFileDrag) {
+        NSPoint loc = NSEvent.mouseLocation;
+        BOOL near = [self isPointerNearDockEdge:loc] ||
+                    (self.panel && NSPointInRect(loc, NSInsetRect(self.panel.frame, -40.0, -40.0)));
+        if (near && !self.visible) {
+            [self presentEmptyDropZone];
+        } else if (!near && self.visible && self.items.count == 0 && !self.pointerHoveringDropZone) {
+            [self dismissAnimated:YES];
+        }
+    }
+}
+
+- (void)notifyExternalFileDragNearDock {
+    if (!self.enabled || self.internalDragInProgress) return;
+    self.activeExternalFileDrag = YES;
+    if (!self.visible) {
+        [self presentEmptyDropZone];
+    }
+}
+
+#pragma mark - Item Management
+
+- (void)addFileURLs:(NSArray<NSURL *> *)urls {
+    if (urls.count == 0) return;
+    NSMutableSet<NSString *> *existing = [NSMutableSet setWithCapacity:self.items.count];
+    for (NSURL *u in self.items) {
+        if (u.path) [existing addObject:u.path];
+    }
+    BOOL changed = NO;
+    for (NSURL *u in urls) {
+        if (!u.isFileURL || u.path.length == 0) continue;
+        if ([existing containsObject:u.path]) continue;
+        [existing addObject:u.path];
+        [self.items addObject:u];
+        changed = YES;
+    }
+    if (changed || !self.visible) {
+        [self rebuildAndPresentAnimated:!self.visible];
+    }
+}
+
+- (void)removeFileURL:(NSURL *)url {
+    if (!url) return;
+    NSUInteger idx = [self.items indexOfObjectPassingTest:^BOOL(NSURL *obj, NSUInteger i, BOOL *stop) {
+        (void)i; (void)stop;
+        return [obj.path isEqualToString:url.path];
+    }];
+    if (idx == NSNotFound) return;
+    [self.items removeObjectAtIndex:idx];
+    if (self.items.count == 0) {
+        [self dismissAnimated:YES];
+    } else {
+        [self rebuildAndPresentAnimated:NO];
+    }
+}
+
+- (void)clearAllItems {
+    [self.items removeAllObjects];
+    [self dismissAnimated:YES];
+}
+
+- (void)clearButtonClicked:(id)sender {
+    (void)sender;
+    [self clearAllItems];
+}
+
+#pragma mark - Panel Presentation
+
+- (void)presentEmptyDropZone {
+    [self rebuildAndPresentAnimated:!self.visible];
+}
+
+- (void)rebuildAndPresentAnimated:(BOOL)animateIn {
+    NSScreen *screen = self.dockScreenProvider ? self.dockScreenProvider() : (NSScreen.mainScreen ?: NSScreen.screens.firstObject);
+    if (!screen) return;
+    NSRect vf = screen.visibleFrame;
+    DKOrientation orient = self.dockOrientationProvider ? self.dockOrientationProvider() : DKOrientationBottom;
+    NSRect dockFloor = self.dockFloorScreenRectProvider ? self.dockFloorScreenRectProvider() : NSZeroRect;
+
+    BOOL hasItems = (self.items.count > 0);
+    CGFloat pad = 10.0;
+    CGFloat gap = 6.0;
+    CGFloat panelW = 274.0;
+    CGFloat panelH = 88.0;
+
+    if (hasItems) {
+        NSUInteger visibleCols = MIN((NSUInteger)6, self.items.count);
+        CGFloat chipsW = visibleCols * kDKShelfChipW + (visibleCols > 1 ? (visibleCols - 1) * gap : 0.0);
+        panelW = MAX(220.0, ceil(chipsW + 2.0 * pad));
+        panelH = ceil(26.0 + kDKShelfChipH + 2.0 * pad + (self.items.count > 6 ? 6.0 : 0.0));
+    }
+
+    CGFloat x = 0.0, y = 0.0;
+    CGFloat marginAboveDock = 16.0;
+    if (orient == DKOrientationBottom) {
+        CGFloat anchorMidX = NSIsEmptyRect(dockFloor) ? NSMidX(vf) : NSMidX(dockFloor);
+        CGFloat anchorTopY = NSIsEmptyRect(dockFloor) ? (vf.origin.y + 72.0) : NSMaxY(dockFloor);
+        x = round(anchorMidX - panelW * 0.5);
+        y = round(anchorTopY + marginAboveDock);
+    } else if (orient == DKOrientationLeft) {
+        CGFloat anchorRightX = NSIsEmptyRect(dockFloor) ? (vf.origin.x + 72.0) : NSMaxX(dockFloor);
+        CGFloat anchorMidY = NSIsEmptyRect(dockFloor) ? NSMidY(vf) : NSMidY(dockFloor);
+        x = round(anchorRightX + marginAboveDock);
+        y = round(anchorMidY - panelH * 0.5);
+    } else {
+        CGFloat anchorLeftX = NSIsEmptyRect(dockFloor) ? (NSMaxX(vf) - 72.0) : NSMinX(dockFloor);
+        CGFloat anchorMidY = NSIsEmptyRect(dockFloor) ? NSMidY(vf) : NSMidY(dockFloor);
+        x = round(anchorLeftX - marginAboveDock - panelW);
+        y = round(anchorMidY - panelH * 0.5);
+    }
+
+    if (x < vf.origin.x + 12.0) x = vf.origin.x + 12.0;
+    if (x + panelW > NSMaxX(vf) - 12.0) x = NSMaxX(vf) - 12.0 - panelW;
+    if (y < vf.origin.y + 12.0) y = vf.origin.y + 12.0;
+    if (y + panelH > NSMaxY(vf) - 12.0) y = NSMaxY(vf) - 12.0 - panelH;
+
+    NSRect targetFrame = NSMakeRect(x, y, panelW, panelH);
+
+    if (!self.panel) {
+        NSPanel *p = [[NSPanel alloc] initWithContentRect:targetFrame
+                                                styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+        p.opaque = NO;
+        p.backgroundColor = NSColor.clearColor;
+        p.hasShadow = YES;
+        p.level = kCGDockWindowLevel + 4;
+        p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                               NSWindowCollectionBehaviorStationary |
+                               NSWindowCollectionBehaviorFullScreenAuxiliary;
+        self.panel = p;
+    } else {
+        [self.panel setFrame:targetFrame display:NO];
+    }
+
+    BOOL dark = [self isDarkAppearance];
+    DKShelfDropRootView *root = [[DKShelfDropRootView alloc] initWithFrame:NSMakeRect(0, 0, panelW, panelH) dark:dark];
+    __weak typeof(self) weakSelf = self;
+    root.onDropURLs = ^(NSArray<NSURL *> *urls) {
+        [weakSelf addFileURLs:urls];
+    };
+    root.onDragHoverChanged = ^(BOOL hovering) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) s.pointerHoveringDropZone = hovering;
+    };
+
+    DKGlassFloorView *glass = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
+    glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    glass.glassStyle = DKGlassStyleTooltipPill;
+    glass.cornerRadius = 20.0;
+    glass.darkAppearance = dark;
+    [root addSubview:glass];
+
+    if (!hasItems) {
+        // Subtle dashed drop target zone
+        NSRect insetRect = NSInsetRect(root.bounds, 10.0, 10.0);
+        CAShapeLayer *outline = [CAShapeLayer layer];
+        CGPathRef path = CGPathCreateWithRoundedRect(insetRect, 12.0, 12.0, NULL);
+        outline.path = path;
+        CGPathRelease(path);
+        outline.fillColor = NSColor.clearColor.CGColor;
+        outline.strokeColor = dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.26].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.22].CGColor;
+        outline.lineWidth = 1.25;
+        outline.lineDashPattern = @[@5, @4];
+        [root.layer addSublayer:outline];
+        root.dropOutlineLayer = outline;
+
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:18.0 weight:NSFontWeightMedium];
+        NSImage *tray = [[NSImage imageWithSystemSymbolName:@"tray.and.arrow.down.fill" accessibilityDescription:@"Drop Shelf"]
+                         imageWithSymbolConfiguration:cfg];
+        NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSMakeRect((panelW - 24.0) * 0.5, panelH - 42.0, 24.0, 24.0)];
+        iconView.image = tray;
+        iconView.contentTintColor = dark ? [NSColor colorWithWhite:0.95 alpha:0.90] : [NSColor colorWithWhite:0.12 alpha:0.86];
+        [root addSubview:iconView];
+
+        NSTextField *prompt = [NSTextField labelWithString:@"Drop files to hold"];
+        prompt.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+        prompt.textColor = dark ? [NSColor colorWithWhite:0.94 alpha:0.88] : [NSColor colorWithWhite:0.12 alpha:0.86];
+        prompt.alignment = NSTextAlignmentCenter;
+        prompt.frame = NSMakeRect(16.0, 18.0, panelW - 32.0, 18.0);
+        [root addSubview:prompt];
+    } else {
+        // Populated Shelf header bar: count + optional Drag All + Clear
+        CGFloat headerY = panelH - 28.0;
+        NSString *countStr = (self.items.count == 1)
+            ? @"Shelf · 1 item"
+            : [NSString stringWithFormat:@"Shelf · %lu items", (unsigned long)self.items.count];
+        NSTextField *hdr = [NSTextField labelWithString:countStr];
+        hdr.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+        hdr.textColor = dark ? [NSColor colorWithWhite:0.92 alpha:0.82] : [NSColor colorWithWhite:0.14 alpha:0.82];
+        hdr.frame = NSMakeRect(pad + 4.0, headerY + 2.0, 120.0, 16.0);
+        [root addSubview:hdr];
+
+        NSButton *clearBtn = [NSButton buttonWithTitle:@"Clear" target:self action:@selector(clearButtonClicked:)];
+        clearBtn.bordered = NO;
+        clearBtn.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+        clearBtn.contentTintColor = dark ? [NSColor colorWithWhite:0.90 alpha:0.78] : [NSColor colorWithWhite:0.18 alpha:0.78];
+        clearBtn.frame = NSMakeRect(panelW - pad - 44.0, headerY + 1.0, 44.0, 18.0);
+        [root addSubview:clearBtn];
+
+        if (self.items.count >= 2) {
+            DKShelfDragAllView *dragAll = [[DKShelfDragAllView alloc]
+                initWithFrame:NSMakeRect(panelW - pad - 44.0 - 68.0, headerY + 1.0, 62.0, 18.0)
+                         urls:self.items
+                         dark:dark];
+            dragAll.onDragBegan = ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s) s.internalDragInProgress = YES;
+            };
+            dragAll.onDragEnded = ^(BOOL succeeded) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                s.internalDragInProgress = NO;
+                if (succeeded) {
+                    [s clearAllItems];
+                }
+            };
+            [root addSubview:dragAll];
+        }
+
+        // Scrollable horizontal strip of held items
+        CGFloat totalChipsW = self.items.count * kDKShelfChipW + (self.items.count > 1 ? (self.items.count - 1) * gap : 0.0);
+        CGFloat visibleW = panelW - 2.0 * pad;
+        NSView *chipHost = nil;
+
+        if (totalChipsW > visibleW + 1.0) {
+            NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(pad, pad, visibleW, kDKShelfChipH + 6.0)];
+            sv.drawsBackground = NO;
+            sv.hasHorizontalScroller = YES;
+            sv.hasVerticalScroller = NO;
+            sv.autohidesScrollers = YES;
+            NSView *doc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, totalChipsW, kDKShelfChipH)];
+            sv.documentView = doc;
+            [root addSubview:sv];
+            chipHost = doc;
+        } else {
+            NSView *holder = [[NSView alloc] initWithFrame:NSMakeRect(pad, pad, visibleW, kDKShelfChipH)];
+            [root addSubview:holder];
+            chipHost = holder;
+        }
+
+        CGFloat startX = (totalChipsW < visibleW) ? floor((visibleW - totalChipsW) * 0.5) : 0.0;
+        for (NSUInteger i = 0; i < self.items.count; ++i) {
+            NSURL *u = self.items[i];
+            DKShelfItemView *chip = [[DKShelfItemView alloc] initWithURL:u dark:dark];
+            chip.frame = NSMakeRect(startX + i * (kDKShelfChipW + gap), 0.0, kDKShelfChipW, kDKShelfChipH);
+            chip.onRemove = ^(NSURL *remURL) {
+                [weakSelf removeFileURL:remURL];
+            };
+            chip.onDragBegan = ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s) s.internalDragInProgress = YES;
+            };
+            chip.onDragEnded = ^(NSURL *draggedURL, BOOL succeeded) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                s.internalDragInProgress = NO;
+                if (succeeded) {
+                    [s removeFileURL:draggedURL];
+                }
+            };
+            [chipHost addSubview:chip];
+        }
+    }
+
+    self.panel.contentView = root;
+
+    BOOL wasVisible = self.visible;
+    self.visible = YES;
+
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    if (animateIn && !reduceMotion) {
+        NSRect startF = targetFrame;
+        if (orient == DKOrientationBottom) startF.origin.y -= 10.0;
+        else if (orient == DKOrientationLeft) startF.origin.x -= 10.0;
+        else startF.origin.x += 10.0;
+
+        self.panel.alphaValue = 0.0;
+        [self.panel setFrame:startF display:NO];
+        [self.panel orderFrontRegardless];
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.18;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            self.panel.animator.alphaValue = 1.0;
+            [self.panel.animator setFrame:targetFrame display:YES];
+        }];
+    } else {
+        self.panel.alphaValue = 1.0;
+        [self.panel setFrame:targetFrame display:YES];
+        [self.panel orderFrontRegardless];
+    }
+
+    if (!wasVisible && self.onVisibilityChanged) {
+        self.onVisibilityChanged(YES);
+    }
+}
+
+- (void)dismissAnimated:(BOOL)animated {
+    BOOL wasVisible = self.visible;
+    self.visible = NO;
+    self.pointerHoveringDropZone = NO;
+    self.internalDragInProgress = NO;
+
+    NSPanel *p = self.panel;
+    self.panel = nil;
+    if (p) {
+        BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+        if (animated && !reduceMotion && wasVisible) {
+            [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+                ctx.duration = 0.16;
+                ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+                p.animator.alphaValue = 0.0;
+            } completionHandler:^{
+                [p orderOut:nil];
+            }];
+        } else {
+            [p orderOut:nil];
+        }
+    }
+    if (wasVisible && self.onVisibilityChanged) {
+        self.onVisibilityChanged(NO);
+    }
+}
+
+@end
