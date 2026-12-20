@@ -1699,5 +1699,30 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+- (void)actions:(DKActions *)actions didRequestMinimizeWindowForTile:(DKTile *)tile {
+    (void)actions;
+    if (!tile) return;
+    pid_t pid = tile.processPID;
+    if (pid <= 0 && tile.bundleIdentifier.length > 0) {
+        NSRunningApplication *a = [NSRunningApplication runningApplicationsWithBundleIdentifier:tile.bundleIdentifier].firstObject;
+        pid = a.processIdentifier;
+    }
+    if (pid <= 0) return;
+    NSEventModifierFlags flags = NSEvent.modifierFlags;
+    [self.windowMinimizeManager minimizeFrontWindowForPID:pid
+                                                shiftHeld:(flags & NSEventModifierFlagShift) != 0
+                                              controlHeld:(flags & NSEventModifierFlagControl) != 0
+                                               optionHeld:(flags & NSEventModifierFlagOption) != 0
+                                              commandHeld:(flags & NSEventModifierFlagCommand) != 0];
+}
+
+- (BOOL)actions:(DKActions *)actions didRequestRestoreMinimizedWindowForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags {
+    (void)actions;
+    if (!tile || tile.kind != DKTileKindMinimizedWindow || tile.windowID == 0) return NO;
+    return [self.windowMinimizeManager restoreMinimizedWindowWithID:(CGWindowID)tile.windowID
+                                                          shiftHeld:(flags & NSEventModifierFlagShift) != 0
+                                                        controlHeld:(flags & NSEventModifierFlagControl) != 0];
+}
+
 
 @end
