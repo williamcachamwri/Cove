@@ -599,11 +599,15 @@ static void testPreferencesAndModel(NSString *tempDir) {
     [@"partial" writeToFile:partialPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
     assert([model checkFolderTileForUpdates:watchFolderTile] == NO);
     assert(watchFolderTile.bounceMode == DKBounceModeNone);
-    // Completed file triggers 1-hop completion bounce & icon refresh
+    // Completed file triggers 1-hop completion bounce (when Reduce Motion is off) & icon refresh
     NSString *donePath = [watchDir stringByAppendingPathComponent:@"report.pdf"];
     [@"done" writeToFile:donePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
     assert([model checkFolderTileForUpdates:watchFolderTile] == YES);
-    assert(watchFolderTile.bounceMode == DKBounceModeInformational);
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        assert(watchFolderTile.bounceMode == DKBounceModeInformational);
+    }
+    // Second scan with no additional files must not re-trigger
+    assert([model checkFolderTileForUpdates:watchFolderTile] == NO);
     [model stop];
     [sharedMon refreshNow];
 
