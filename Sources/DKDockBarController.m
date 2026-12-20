@@ -369,5 +369,60 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
             isEqualToString:NSAppearanceNameDarkAqua];
 }
 
+- (void)start {
+    self.model.darkAppearance = [self isDarkAppearance];
+    [self.model start];
+    [self.systemObserver start];
+    [self.nowPlayingMonitor startMonitoring];
+    if (self.model.observeSystem) {
+        [self.windowMinimizeManager start];
+    }
+    [self syncTileSublayers];
+    [self relayoutImmediate];
+    [self.dockWindow orderFrontRegardless];
+
+    // Observe screen changes, appearance, and accessibility
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:@"AppleInterfaceThemeChangedNotification" object:nil];
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+
+    // Global mouse monitor for autohide edge trigger & smooth off-bar mouse tracking
+    __weak typeof(self) weakSelf = self;
+    self.globalMouseMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
+                                                                     handler:^(NSEvent *event) {
+        (void)event;
+        [weakSelf handleGlobalMouseMoved:NSEvent.mouseLocation];
+    }];
+}
+
+- (void)stop {
+    [self sleepAnimationLoopIfIdle];
+    [self.autoShowDelayTimer invalidate];
+    self.autoShowDelayTimer = nil;
+    [self.autoHideGraceTimer invalidate];
+    self.autoHideGraceTimer = nil;
+    [self.twoFingerSafetyTimer invalidate];
+    self.twoFingerSafetyTimer = nil;
+    [self.miniPlayerHideTimer invalidate];
+    self.miniPlayerHideTimer = nil;
+    self.contextMenuOpen = NO;
+    self.twoFingerTouchActive = NO;
+    self.stackOpenFreeze = NO;
+    if (self.globalMouseMonitor) {
+        [NSEvent removeMonitor:self.globalMouseMonitor];
+        self.globalMouseMonitor = nil;
+    }
+    [self.stackController dismiss];
+    [self.labelWindow hideTooltip];
+    [self.nowPlayingMonitor stopMonitoring];
+    [self.windowMinimizeManager stop];
+    [self.systemObserver stop];
+    [self.model stop];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    [self.dockWindow orderOut:nil];
+}
+
 
 @end
