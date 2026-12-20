@@ -491,12 +491,12 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     if (!cmd || opt || ctrl) return NO;
 
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-    if (!front || front.activationPolicy != NSApplicationActivationPolicyRegular) return NO;
+    if (!front || DKIsProtectedSystemProcess(front)) return NO;
     pid_t pid = front.processIdentifier;
     if (pid <= 0 || pid == NSProcessInfo.processInfo.processIdentifier) return NO;
 
     AXUIElementRef appEl = AXUIElementCreateApplication(pid);
-    AXUIElementSetMessagingTimeout(appEl, 0.05f);
+    AXUIElementSetMessagingTimeout(appEl, 0.15f);
     AXUIElementRef winEl = NULL;
     CFTypeRef val = NULL;
 
