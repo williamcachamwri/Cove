@@ -414,13 +414,87 @@ static BOOL DKHasVisibleStandardWindowForPID(pid_t pid) {
         CGRect b = CGRectZero;
         if (w[(id)kCGWindowBounds] &&
             CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b) &&
-            b.size.width >= 100.0 && b.size.height >= 60.0) {
+            b.size.width >= 120.0 && b.size.height >= 80.0) {
             found = YES;
             break;
         }
     }
     CFRelease(list);
     return found;
+}
+
+static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleWindow) {
+    if (outHasAnyVisibleWindow) *outHasAnyVisibleWindow = NO;
+    if (pid <= 0 || !AXIsProcessTrusted()) return NO;
+
+    AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+    if (!appEl) return NO;
+    AXUIElementSetMessagingTimeout(appEl, 0.08f);
+    AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute, kCFBooleanTrue);
+
+    // Fast path: check AXFocusedWindow / AXMainWindow first (avoids slow AXWindows enumeration on Finder)
+    CFTypeRef fastWin = NULL;
+    if (AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &fastWin) != kAXErrorSuccess || !fastWin) {
+        AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute, &fastWin);
+    }
+    if (fastWin && CFGetTypeID(fastWin) == AXUIElementGetTypeID()) {
+        AXUIElementRef axWin = (AXUIElementRef)fastWin;
+        CFTypeRef minVal = NULL;
+        BOOL isMin = NO;
+        if (AXUIElementCopyAttributeValue(axWin, kAXMinimizedAttribute, &minVal) == kAXErrorSuccess && minVal) {
+            if (CFGetTypeID(minVal) == CFBooleanGetTypeID()) {
+                isMin = CFBooleanGetValue((CFBooleanRef)minVal);
+            }
+            CFRelease(minVal);
+        }
+        if (isMin) {
+            AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute, kCFBooleanFalse);
+        }
+        AXUIElementPerformAction(axWin, kAXRaiseAction);
+        if (outHasAnyVisibleWindow) *outHasAnyVisibleWindow = YES;
+        CFRelease(fastWin);
+        CFRelease(appEl);
+        return YES;
+    }
+    if (fastWin) CFRelease(fastWin);
+
+    // Fallback: inspect AXWindows to raise the first open window or unminimize if all are minimized
+    CFTypeRef winsRef = NULL;
+    BOOL raised = NO;
+    if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
+        if (CFGetTypeID(winsRef) == CFArrayGetTypeID()) {
+            NSArray *wins = (__bridge NSArray *)winsRef;
+            AXUIElementRef firstMinimized = NULL;
+            for (id obj in wins) {
+                AXUIElementRef axWin = (__bridge AXUIElementRef)obj;
+                CFTypeRef minVal = NULL;
+                BOOL isMin = NO;
+                if (AXUIElementCopyAttributeValue(axWin, kAXMinimizedAttribute, &minVal) == kAXErrorSuccess && minVal) {
+                    if (CFGetTypeID(minVal) == CFBooleanGetTypeID()) {
+                        isMin = CFBooleanGetValue((CFBooleanRef)minVal);
+                    }
+                    CFRelease(minVal);
+                }
+                if (!isMin) {
+                    AXUIElementPerformAction(axWin, kAXRaiseAction);
+                    if (outHasAnyVisibleWindow) *outHasAnyVisibleWindow = YES;
+                    raised = YES;
+                    break;
+                } else if (!firstMinimized) {
+                    firstMinimized = axWin;
+                }
+            }
+            if (!raised && firstMinimized) {
+                AXUIElementSetAttributeValue(firstMinimized, kAXMinimizedAttribute, kCFBooleanFalse);
+                AXUIElementPerformAction(firstMinimized, kAXRaiseAction);
+                if (outHasAnyVisibleWindow) *outHasAnyVisibleWindow = YES;
+                raised = YES;
+            }
+        }
+        CFRelease(winsRef);
+    }
+    CFRelease(appEl);
+    return raised;
 }
 
 - (void)openOrActivateApplicationTile:(DKTile *)tile {
@@ -434,10 +508,33 @@ static BOOL DKHasVisibleStandardWindowForPID(pid_t pid) {
         if (wasHidden) {
             [running unhide];
         }
-        [running activateWithOptions:NSApplicationActivateAllWindows];
-        // Only send reopen AppleEvent via NSWorkspace when the app has no visible window on screen
-        // so Finder never spawns or re-animates a duplicate window when activating an existing one.
-        if (!wasHidden && !DKHasVisibleStandardWindowForPID(running.processIdentifier)) {
+        // Cove's Dock is a non-activating accessory panel, so macOS 14+ cooperative activation
+        // ignores plain activateWithOptions: unless NSApplicationActivateIgnoringOtherApps is set
+        // and the target app's frontmost window is explicitly raised via Accessibility.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [running activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)];
+#pragma clang diagnostic pop
+
+        BOOL axRaised = NO;
+        BOOL hasVisible = DKHasVisibleStandardWindowForPID(running.processIdentifier);
+        BOOL axHasVisible = NO;
+        axRaised = DKAXRaiseOrUnminimizeWindowForPID(running.processIdentifier, &axHasVisible);
+        if (axHasVisible) hasVisible = YES;
+
+        // Send reopen via NSWorkspace only when the app truly has no visible/raised window
+        // (or non-Finder apps without Accessibility raise), so background apps ALWAYS come
+        // forward cleanly while Finder never spawns or re-animates a duplicate window.
+        BOOL isFinder = tile.isFinder || [running.bundleIdentifier isEqualToString:@"com.apple.finder"];
+        if (!wasHidden && !hasVisible && !axRaised) {
+            NSURL *appURL = running.bundleURL ?: (tile.path.length > 0 ? [NSURL fileURLWithPath:tile.path] : nil);
+            if (appURL) {
+                NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+                cfg.activates = YES;
+                [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL configuration:cfg completionHandler:nil];
+            }
+        } else if (!isFinder && !axRaised) {
+            // Without Accessibility trust, NSWorkspace openApplicationAtURL ensures Space switch & window raise.
             NSURL *appURL = running.bundleURL ?: (tile.path.length > 0 ? [NSURL fileURLWithPath:tile.path] : nil);
             if (appURL) {
                 NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
