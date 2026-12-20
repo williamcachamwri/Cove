@@ -1612,5 +1612,71 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self wakeupAnimationLoop];
 }
 
+#pragma mark - DKSystemObserverDelegate (Live Badges & Background Modal Attention Bounce)
+
+- (void)applyLiveBadgesAndLayout:(BOOL)shouldLayout {
+    BOOL changed = NO;
+    for (DKTile *t in self.model.allTiles) {
+        if (t.kind != DKTileKindApplication && t.kind != DKTileKindRecentApp) continue;
+        NSString *badge = nil;
+        if (t.bundleIdentifier.length > 0) {
+            badge = self.liveBadgesByBundleID[t.bundleIdentifier];
+        }
+        if (badge.length == 0 && t.label.length > 0) {
+            badge = self.liveBadgesByTitle[t.label];
+        }
+        BOOL same = (badge == nil && t.statusLabel == nil) ||
+                    (badge != nil && [badge isEqualToString:t.statusLabel]);
+        if (!same) {
+            t.statusLabel = badge;
+            changed = YES;
+        }
+    }
+    if (changed && shouldLayout) {
+        [self relayoutImmediate];
+    }
+}
+
+- (void)applyLiveAttention {
+    double nowMs = CACurrentMediaTime() * 1000.0;
+    BOOL shouldWake = NO;
+    for (DKTile *t in self.model.allTiles) {
+        if (t.kind != DKTileKindApplication) continue;
+        BOOL needsAttention = t.running && !t.activeFrontmost &&
+            ((t.processPID > 0 && [self.liveAttentionPIDs containsObject:@(t.processPID)]) ||
+             (t.bundleIdentifier.length > 0 && [self.liveAttentionBundleIDs containsObject:t.bundleIdentifier]));
+        if (needsAttention) {
+            if (t.bounceMode != DKBounceModeCritical) {
+                [t startAttentionBounceCritical:YES atMs:nowMs];
+                shouldWake = YES;
+            }
+        } else if (t.bounceMode == DKBounceModeCritical || t.bounceMode == DKBounceModeInformational) {
+            [t requestStopBounceAtMs:nowMs];
+            shouldWake = YES;
+        }
+    }
+    if (shouldWake) {
+        [self wakeupAnimationLoop];
+    }
+}
+
+- (void)systemObserver:(DKSystemObserver *)observer
+    didUpdateBadgesByBundleID:(NSDictionary<NSString *, NSString *> *)badgesByBundleID
+                      byTitle:(NSDictionary<NSString *, NSString *> *)badgesByTitle {
+    (void)observer;
+    self.liveBadgesByBundleID = badgesByBundleID ?: @{};
+    self.liveBadgesByTitle = badgesByTitle ?: @{};
+    [self applyLiveBadgesAndLayout:YES];
+}
+
+- (void)systemObserver:(DKSystemObserver *)observer
+    didUpdateAttentionBundleIDs:(NSSet<NSString *> *)attentionBundleIDs
+                 attentionPIDs:(NSSet<NSNumber *> *)attentionPIDs {
+    (void)observer;
+    self.liveAttentionBundleIDs = attentionBundleIDs ?: [NSSet set];
+    self.liveAttentionPIDs = attentionPIDs ?: [NSSet set];
+    [self applyLiveAttention];
+}
+
 
 @end
