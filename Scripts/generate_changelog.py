@@ -38,7 +38,7 @@ def run_git(args):
     )
     if res.returncode != 0:
         return ""
-    return res.stdout.strip()
+    return res.stdout.rstrip("\r\n")
 
 
 def is_bot(name: str, email: str = "") -> bool:
@@ -125,7 +125,7 @@ def collect_commits(prev_tag: str, head_ref: str, repo: str, token: str):
     email_cache = {}
 
     for rec in raw.split(rec_sep):
-        rec = rec.strip()
+        rec = rec.strip("\r\n")
         if not rec:
             continue
         parts = rec.split(sep)
@@ -217,6 +217,24 @@ def render_markdown(sections, contributors, repo: str, prev_tag: str, version: s
         tag = version if version.startswith("v") else f"v{version}"
         lines.append(f"**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{tag}")
         lines.append("")
+
+    if include_compare and version:
+        tag = version if version.startswith("v") else f"v{version}"
+        dmg_name = f"Cove-{tag}-arm64.dmg"
+        lines.extend([
+            "### Installation",
+            "If macOS blocks the installer because this build is not notarized, remove the quarantine attribute before opening:",
+            "```bash",
+            f"xattr -d com.apple.quarantine ~/Downloads/{dmg_name}",
+            f"open ~/Downloads/{dmg_name}",
+            "```",
+            "If Cove is already in `/Applications` and still blocked:",
+            "```bash",
+            "xattr -dr com.apple.quarantine /Applications/Cove.app",
+            "open /Applications/Cove.app",
+            "```",
+            "",
+        ])
 
     return "\n".join(lines).strip() + "\n"
 
