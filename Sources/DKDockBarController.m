@@ -1724,5 +1724,31 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                                                         controlHeld:(flags & NSEventModifierFlagControl) != 0];
 }
 
+- (BOOL)actions:(DKActions *)actions didRequestRestoreHiddenAppForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags {
+    (void)actions;
+    if (!tile) return NO;
+    pid_t pid = tile.processPID;
+    if (pid <= 0 && tile.bundleIdentifier.length > 0) {
+        NSRunningApplication *a = [NSRunningApplication runningApplicationsWithBundleIdentifier:tile.bundleIdentifier].firstObject;
+        pid = a.processIdentifier;
+    }
+    if (pid <= 0) return NO;
+    NSArray<DKMinimizedWindowEntry *> *entries = [self.windowMinimizeManager entriesForPID:pid];
+    if (entries.count == 0) return NO;
+    BOOL shouldRestore = self.model.preferences.minimizeToApplication;
+    if (!shouldRestore) {
+        for (DKMinimizedWindowEntry *e in entries) {
+            if (e.hiddenByAppHide) {
+                shouldRestore = YES;
+                break;
+            }
+        }
+    }
+    if (!shouldRestore) return NO;
+    return [self.windowMinimizeManager restoreAllMinimizedWindowsForPID:pid
+                                                              shiftHeld:(flags & NSEventModifierFlagShift) != 0
+                                                            controlHeld:(flags & NSEventModifierFlagControl) != 0];
+}
+
 
 @end
