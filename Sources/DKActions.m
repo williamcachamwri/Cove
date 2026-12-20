@@ -230,6 +230,33 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
         return menu;
     }
 
+    if (tile.kind == DKTileKindAppGroup) {
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Open Group", nil) tag:DKMenuCommandOpenAppGroup keyEquivalent:@"" alternate:NO]];
+        [menu addItem:NSMenuItem.separatorItem];
+
+        NSMenuItem *styleHdr = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Open Style", nil) action:nil keyEquivalent:@""];
+        styleHdr.enabled = NO;
+        [menu addItem:styleHdr];
+
+        NSMenuItem *stDef = [self itemWithTitle:NSLocalizedString(@"Default Style", nil) tag:DKMenuCommandGroupStyleDefault keyEquivalent:@"" alternate:NO];
+        stDef.state = (tile.groupStyle == DKAppGroupOpenStyleDefault) ? NSControlStateValueOn : NSControlStateValueOff;
+        NSMenuItem *stGrid = [self itemWithTitle:NSLocalizedString(@"Glass Grid", nil) tag:DKMenuCommandGroupStyleGlassGrid keyEquivalent:@"" alternate:NO];
+        stGrid.state = (tile.groupStyle == DKAppGroupOpenStyleGlassGrid) ? NSControlStateValueOn : NSControlStateValueOff;
+        NSMenuItem *stArc = [self itemWithTitle:NSLocalizedString(@"Radial Arc", nil) tag:DKMenuCommandGroupStyleRadialArc keyEquivalent:@"" alternate:NO];
+        stArc.state = (tile.groupStyle == DKAppGroupOpenStyleRadialArc) ? NSControlStateValueOn : NSControlStateValueOff;
+        [menu addItem:stDef];
+        [menu addItem:stGrid];
+        [menu addItem:stArc];
+
+        [menu addItem:NSMenuItem.separatorItem];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Rename Group…", nil) tag:DKMenuCommandRenameAppGroup keyEquivalent:@"" alternate:NO]];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Manage Groups in Settings…", nil) tag:DKMenuCommandEditAppGroups keyEquivalent:@"" alternate:NO]];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Ungroup Apps to Dock", nil) tag:DKMenuCommandUngroupApps keyEquivalent:@"" alternate:NO]];
+        [menu addItem:NSMenuItem.separatorItem];
+        [menu addItem:[self itemWithTitle:NSLocalizedString(@"Remove from Dock", nil) tag:DKMenuCommandRemoveFromDock keyEquivalent:@"" alternate:NO]];
+        return menu;
+    }
+
     if (tile.kind == DKTileKindFolder) {
         // Exact DockMenus.plist "directory" template:
         // 3000 SORT_BY (3001..3006), 7000 DISPLAY_AS (7001..7002), 6000 SHOW_AS (6002..6001), 10000 OPTIONS, 1000 OPEN
@@ -396,6 +423,13 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
         return;
     }
 
+    if (tile.kind == DKTileKindAppGroup) {
+        if ([self.delegate respondsToSelector:@selector(actions:didRequestShowAppGroup:)]) {
+            [self.delegate actions:self didRequestShowAppGroup:tile];
+        }
+        return;
+    }
+
     if (tile.kind == DKTileKindMinimizedWindow) {
         if ([self.delegate respondsToSelector:@selector(actions:didRequestRestoreMinimizedWindowForTile:modifierFlags:)]) {
             [self.delegate actions:self didRequestRestoreMinimizedWindowForTile:tile modifierFlags:flags];
@@ -410,6 +444,20 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
         }
         [self openOrActivateApplicationTile:tile];
     }
+}
+
+- (void)launchOrActivateAppRecord:(DKTileRecord *)record {
+    if (!record) return;
+    DKTile *tmp = [DKTile tileFromRecord:record];
+    tmp.kind = DKTileKindApplication;
+    if (tmp.bundleIdentifier.length > 0) {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationsWithBundleIdentifier:tmp.bundleIdentifier].firstObject;
+        if (app && !app.isTerminated) {
+            tmp.running = YES;
+            tmp.processPID = app.processIdentifier;
+        }
+    }
+    [self openOrActivateApplicationTile:tmp];
 }
 
 - (nullable NSRunningApplication *)runningAppForTile:(DKTile *)tile {
@@ -967,6 +1015,57 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
 
         case DKMenuCommandAddSpacer:
             [self.model addSpacerSmall:NO inOthersSection:NO];
+            return YES;
+
+        case DKMenuCommandOpenAppGroup:
+            if (tile && tile.kind == DKTileKindAppGroup &&
+                [self.delegate respondsToSelector:@selector(actions:didRequestShowAppGroup:)]) {
+                [self.delegate actions:self didRequestShowAppGroup:tile];
+                return YES;
+            }
+            return NO;
+
+        case DKMenuCommandGroupStyleDefault:
+            return tile ? [self.model setOpenStyle:DKAppGroupOpenStyleDefault forGroupTile:tile] : NO;
+
+        case DKMenuCommandGroupStyleGlassGrid:
+            return tile ? [self.model setOpenStyle:DKAppGroupOpenStyleGlassGrid forGroupTile:tile] : NO;
+
+        case DKMenuCommandGroupStyleRadialArc:
+            return tile ? [self.model setOpenStyle:DKAppGroupOpenStyleRadialArc forGroupTile:tile] : NO;
+
+        case DKMenuCommandUngroupApps:
+            return tile ? [self.model ungroupTileToDock:tile] : NO;
+
+        case DKMenuCommandRenameAppGroup: {
+            if (!tile || tile.kind != DKTileKindAppGroup) return NO;
+            NSAlert *alert = [[NSAlert alloc] init];
+            alert.messageText = NSLocalizedString(@"Rename App Group", nil);
+            alert.informativeText = NSLocalizedString(@"Choose a name for this Dock group.", nil);
+            [alert addButtonWithTitle:NSLocalizedString(@"Save", nil)];
+            [alert addButtonWithTitle:NSLocalizedString(@"Cancel", nil)];
+            NSTextField *fld = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 240, 24)];
+            fld.stringValue = tile.label ?: @"";
+            alert.accessoryView = fld;
+            [NSApp activate];
+            if ([alert runModal] == NSAlertFirstButtonReturn) {
+                [self.model renameGroupTile:tile toName:fld.stringValue];
+            }
+            return YES;
+        }
+
+        case DKMenuCommandEditAppGroups:
+            if ([self.delegate respondsToSelector:@selector(actionsDidRequestOpenAppGroupsSettings:)]) {
+                [self.delegate actionsDidRequestOpenAppGroupsSettings:self];
+            } else if ([self.delegate respondsToSelector:@selector(actionsDidRequestOpenSettings:)]) {
+                [self.delegate actionsDidRequestOpenSettings:self];
+            }
+            return YES;
+
+        case DKMenuCommandToggleFestiveFinder:
+            p.festiveFinderIcon = !p.festiveFinderIcon;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
             return YES;
 
         case DKMenuCommandPinDownloadsStack: {

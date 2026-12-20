@@ -165,6 +165,10 @@
 
 #pragma mark - DKTileLayer
 
+@interface DKTileLayer ()
+@property (nonatomic, strong) CALayer *mergeHaloLayer;
+@end
+
 @implementation DKTileLayer
 
 - (instancetype)init {
@@ -189,6 +193,19 @@
             @"sublayerTransform": NSNull.null,
         };
         [self addSublayer:_contentLayer];
+
+        _mergeHaloLayer = [CALayer layer];
+        _mergeHaloLayer.hidden = YES;
+        _mergeHaloLayer.opacity = 0.0f;
+        _mergeHaloLayer.cornerCurve = kCACornerCurveContinuous;
+        _mergeHaloLayer.backgroundColor = [NSColor colorWithSRGBRed:0.75 green:0.88 blue:1.0 alpha:0.22].CGColor;
+        _mergeHaloLayer.borderWidth = 2.0;
+        _mergeHaloLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.78].CGColor;
+        _mergeHaloLayer.shadowColor = [NSColor colorWithSRGBRed:0.32 green:0.64 blue:1.0 alpha:1.0].CGColor;
+        _mergeHaloLayer.shadowOpacity = 0.55f;
+        _mergeHaloLayer.shadowRadius = 10.0;
+        _mergeHaloLayer.shadowOffset = CGSizeZero;
+        [_contentLayer addSublayer:_mergeHaloLayer];
 
         _imageLayer = [CALayer layer];
         _imageLayer.contentsGravity = kCAGravityResizeAspect;
@@ -294,6 +311,41 @@
     }
 }
 
+- (void)setMergeTargetHighlighted:(BOOL)mergeTargetHighlighted {
+    if (_mergeTargetHighlighted == mergeTargetHighlighted) return;
+    _mergeTargetHighlighted = mergeTargetHighlighted;
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    if (mergeTargetHighlighted) {
+        self.mergeHaloLayer.hidden = NO;
+    }
+    if (!reduceMotion) {
+        CASpringAnimation *sc = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
+        sc.fromValue = @(mergeTargetHighlighted ? 1.0 : 1.12);
+        sc.toValue = @(mergeTargetHighlighted ? 1.12 : 1.0);
+        sc.stiffness = 380.0;
+        sc.damping = 24.0;
+        sc.mass = 1.0;
+        sc.duration = sc.settlingDuration;
+        self.imageLayer.transform = mergeTargetHighlighted
+            ? CATransform3DMakeScale(1.12, 1.12, 1.0)
+            : CATransform3DIdentity;
+        [self.imageLayer addAnimation:sc forKey:@"dkMergeScale"];
+
+        CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        op.fromValue = @(self.mergeHaloLayer.opacity);
+        op.toValue = @(mergeTargetHighlighted ? 1.0 : 0.0);
+        op.duration = 0.16;
+        self.mergeHaloLayer.opacity = mergeTargetHighlighted ? 1.0f : 0.0f;
+        [self.mergeHaloLayer addAnimation:op forKey:@"dkMergeHaloOp"];
+    } else {
+        self.imageLayer.transform = mergeTargetHighlighted ? CATransform3DMakeScale(1.08, 1.08, 1.0) : CATransform3DIdentity;
+        self.mergeHaloLayer.opacity = mergeTargetHighlighted ? 1.0f : 0.0f;
+    }
+    if (!mergeTargetHighlighted) {
+        self.mergeHaloLayer.hidden = YES;
+    }
+}
+
 - (void)layoutForTileRect:(CGRect)rect
                 tileInset:(CGFloat)inset
              baseTileSize:(float)baseTileSize
@@ -344,6 +396,10 @@
     CGRect iconRect = CGRectInset(localBounds, iconInset, iconInset);
     self.imageLayer.contentsScale = scale;
     self.imageLayer.frame = iconRect;
+    CGRect haloRect = CGRectInset(iconRect, -4.0, -4.0);
+    self.mergeHaloLayer.frame = haloRect;
+    self.mergeHaloLayer.cornerRadius = round(MIN(haloRect.size.width, haloRect.size.height) * 0.25);
+    self.mergeHaloLayer.contentsScale = scale;
 
     // Running process indicator dot centered neatly inside the floor's bottom/side margin
     // (distanceBottom is 7pt for <=47pt tiles, 10pt for >47pt tiles; keep dot well clear of the glass border)
@@ -400,6 +456,9 @@
         _showAs = DKStackShowAsAutomatic;
         _displayAs = DKStackDisplayAsStack;
         _sortBy = DKStackSortByDateAdded;
+        _groupItems = @[];
+        _groupStyle = DKAppGroupOpenStyleDefault;
+        _festiveFinderEnabled = YES;
         _layer = [[DKTileLayer alloc] init];
 
         float initialScale = 1.0f;
@@ -432,6 +491,8 @@
     t.sortBy = record.sortBy;
     t.smallSpacer = record.smallSpacer;
     t.pinned = record.pinned;
+    t.groupItems = record.groupItems ?: @[];
+    t.groupStyle = record.groupStyle;
     if (record.kind == DKTileKindSpacer && record.smallSpacer) {
         DKFloatAnimSetImmediate(&t->_scaleAnim, 0.5f);
     }
@@ -451,6 +512,8 @@
     r.sortBy = self.sortBy;
     r.smallSpacer = self.smallSpacer;
     r.pinned = self.pinned;
+    r.groupItems = self.groupItems ?: @[];
+    r.groupStyle = self.groupStyle;
     return r;
 }
 
@@ -858,12 +921,463 @@
     return canvas;
 }
 
+#pragma mark - Festive Christmas Finder Icon (Santa Hat + Knitted Christmas Scarf)
+
++ (NSImage *)renderFestiveFinderIconFromBase:(NSImage *)baseIcon {
+    const CGFloat dim = 256.0;
+    return [NSImage imageWithSize:NSMakeSize(dim, dim) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+        (void)dst;
+        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+        CGFloat s = dim;
+
+        // 1. Draw the authentic macOS Finder icon centered (slightly tucked so hat & scarf frame naturally)
+        NSRect iconRect = NSMakeRect(s * 0.015, s * 0.01, s * 0.97, s * 0.97);
+        [baseIcon drawInRect:iconRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+
+        // Exact Finder squircle body clip (measured from Finder.app 512px render: inset ~10%, radius ~18%)
+        NSRect bodyRect = NSMakeRect(iconRect.origin.x + iconRect.size.width * 0.098,
+                                     iconRect.origin.y + iconRect.size.height * 0.098,
+                                     iconRect.size.width * 0.804,
+                                     iconRect.size.height * 0.804);
+        NSBezierPath *bodyClip = [NSBezierPath bezierPathWithRoundedRect:bodyRect
+                                                                 xRadius:bodyRect.size.width * 0.228
+                                                                 yRadius:bodyRect.size.height * 0.228];
+
+        // =========================================================================
+        // 2. COZY KNITTED CHRISTMAS SCARF wrapped across Finder's chin/collar
+        //    (Positioned safely below Finder's smile at y ~ 0.285 so the smile beams!)
+        // =========================================================================
+        [NSGraphicsContext saveGraphicsState];
+        [bodyClip addClip];
+
+        // Curved horizontal wrap band following Finder's lower cheek/chin contour
+        NSBezierPath *scarfBand = [NSBezierPath bezierPath];
+        [scarfBand moveToPoint:NSMakePoint(s * 0.06, s * 0.250)];
+        [scarfBand curveToPoint:NSMakePoint(s * 0.94, s * 0.250)
+                  controlPoint1:NSMakePoint(s * 0.34, s * 0.195)
+                  controlPoint2:NSMakePoint(s * 0.66, s * 0.195)];
+        [scarfBand lineToPoint:NSMakePoint(s * 0.94, s * 0.070)];
+        [scarfBand curveToPoint:NSMakePoint(s * 0.06, s * 0.070)
+                  controlPoint1:NSMakePoint(s * 0.66, s * 0.035)
+                  controlPoint2:NSMakePoint(s * 0.34, s * 0.035)];
+        [scarfBand closePath];
+
+        // Soft ambient shadow cast onto Finder's blue/white lower face right above the scarf
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *scarfShadow = [[NSShadow alloc] init];
+        scarfShadow.shadowColor = [NSColor colorWithSRGBRed:0.04 green:0.10 blue:0.22 alpha:0.34];
+        scarfShadow.shadowOffset = NSMakeSize(0.0, s * 0.012);
+        scarfShadow.shadowBlurRadius = s * 0.028;
+        [scarfShadow set];
+        [[NSColor colorWithSRGBRed:0.78 green:0.11 blue:0.16 alpha:1.0] setFill];
+        [scarfBand fill];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Rich ruby wool base gradient + knit stripes clipped inside the scarf band
+        [NSGraphicsContext saveGraphicsState];
+        [scarfBand addClip];
+
+        NSGradient *scarfBaseGrad = [[NSGradient alloc] initWithColorsAndLocations:
+            [NSColor colorWithSRGBRed:0.64 green:0.07 blue:0.12 alpha:1.0], 0.0,
+            [NSColor colorWithSRGBRed:0.86 green:0.14 blue:0.19 alpha:1.0], 0.36,
+            [NSColor colorWithSRGBRed:0.92 green:0.20 blue:0.24 alpha:1.0], 0.54,
+            [NSColor colorWithSRGBRed:0.78 green:0.11 blue:0.16 alpha:1.0], 0.80,
+            [NSColor colorWithSRGBRed:0.56 green:0.06 blue:0.10 alpha:1.0], 1.0,
+            nil];
+        [scarfBaseGrad drawInRect:NSMakeRect(s * 0.08, s * 0.06, s * 0.84, s * 0.22) angle:0.0];
+
+        // Holiday cream & forest pine woven stripes following the curved wrap
+        void (^drawCurvedStripe)(CGFloat yTop, CGFloat thickness, NSColor *col) = ^(CGFloat yTop, CGFloat thickness, NSColor *col) {
+            NSBezierPath *st = [NSBezierPath bezierPath];
+            [st moveToPoint:NSMakePoint(s * 0.06, s * yTop)];
+            [st curveToPoint:NSMakePoint(s * 0.94, s * yTop)
+               controlPoint1:NSMakePoint(s * 0.34, s * (yTop - 0.052))
+               controlPoint2:NSMakePoint(s * 0.66, s * (yTop - 0.052))];
+            st.lineWidth = s * thickness;
+            st.lineCapStyle = NSLineCapStyleButt;
+            [col setStroke];
+            [st stroke];
+        };
+
+        drawCurvedStripe(0.214, 0.020, [NSColor colorWithSRGBRed:0.99 green:0.96 blue:0.90 alpha:0.94]);
+        drawCurvedStripe(0.184, 0.026, [NSColor colorWithSRGBRed:0.11 green:0.46 blue:0.25 alpha:0.94]);
+        drawCurvedStripe(0.154, 0.018, [NSColor colorWithSRGBRed:0.99 green:0.96 blue:0.90 alpha:0.92]);
+
+        // Delicate knit ribbing texture lines for authentic woven wool warmth
+        for (CGFloat rx = 0.11; rx <= 0.89; rx += 0.026) {
+            NSBezierPath *rib = [NSBezierPath bezierPath];
+            [rib moveToPoint:NSMakePoint(s * rx, s * 0.08)];
+            [rib lineToPoint:NSMakePoint(s * (rx + 0.012), s * 0.26)];
+            rib.lineWidth = s * 0.0045;
+            [[NSColor colorWithWhite:0.0 alpha:0.09] setStroke];
+            [rib stroke];
+        }
+
+        // Top soft specular sheen along the upper rolled collar of the scarf
+        drawCurvedStripe(0.244, 0.014, [NSColor colorWithWhite:1.0 alpha:0.24]);
+        // Bottom cylindrical shading along the lower chin edge
+        drawCurvedStripe(0.108, 0.030, [NSColor colorWithWhite:0.0 alpha:0.18]);
+        [NSGraphicsContext restoreGraphicsState];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Draped front scarf knot & overlapping tails on the lower-right side (extending slightly over squircle!)
+        // Back draped tail
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *tailShadow = [[NSShadow alloc] init];
+        tailShadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.30];
+        tailShadow.shadowOffset = NSMakeSize(0.0, -s * 0.012);
+        tailShadow.shadowBlurRadius = s * 0.024;
+        [tailShadow set];
+
+        NSBezierPath *backTail = [NSBezierPath bezierPath];
+        [backTail moveToPoint:NSMakePoint(s * 0.65, s * 0.195)];
+        [backTail curveToPoint:NSMakePoint(s * 0.77, s * 0.045)
+                 controlPoint1:NSMakePoint(s * 0.71, s * 0.145)
+                 controlPoint2:NSMakePoint(s * 0.75, s * 0.095)];
+        [backTail lineToPoint:NSMakePoint(s * 0.64, s * 0.032)];
+        [backTail curveToPoint:NSMakePoint(s * 0.58, s * 0.175)
+                 controlPoint1:NSMakePoint(s * 0.62, s * 0.085)
+                 controlPoint2:NSMakePoint(s * 0.59, s * 0.130)];
+        [backTail closePath];
+        [[NSColor colorWithSRGBRed:0.70 green:0.08 blue:0.13 alpha:1.0] setFill];
+        [backTail fill];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Cream fringe tassels at bottom of back tail
+        for (int f = 0; f < 5; ++f) {
+            CGFloat t = (CGFloat)f / 4.0;
+            CGFloat fx = s * (0.648 + t * 0.112);
+            CGFloat fy = s * (0.036 + t * 0.011);
+            NSBezierPath *fr = [NSBezierPath bezierPath];
+            [fr moveToPoint:NSMakePoint(fx, fy)];
+            [fr lineToPoint:NSMakePoint(fx + s * 0.008, fy - s * 0.025)];
+            fr.lineWidth = s * 0.011;
+            fr.lineCapStyle = NSLineCapStyleRound;
+            [[NSColor colorWithSRGBRed:0.98 green:0.94 blue:0.86 alpha:0.96] setStroke];
+            [fr stroke];
+        }
+
+        // Front draped tail (brighter crimson + cream/green cuff band)
+        [NSGraphicsContext saveGraphicsState];
+        [tailShadow set];
+        NSBezierPath *frontTail = [NSBezierPath bezierPath];
+        [frontTail moveToPoint:NSMakePoint(s * 0.60, s * 0.205)];
+        [frontTail curveToPoint:NSMakePoint(s * 0.685, s * 0.042)
+                  controlPoint1:NSMakePoint(s * 0.66, s * 0.155)
+                  controlPoint2:NSMakePoint(s * 0.685, s * 0.095)];
+        [frontTail lineToPoint:NSMakePoint(s * 0.545, s * 0.046)];
+        [frontTail curveToPoint:NSMakePoint(s * 0.515, s * 0.195)
+                  controlPoint1:NSMakePoint(s * 0.538, s * 0.100)
+                  controlPoint2:NSMakePoint(s * 0.515, s * 0.150)];
+        [frontTail closePath];
+
+        NSGradient *tailGrad = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithSRGBRed:0.91 green:0.18 blue:0.23 alpha:1.0]
+                                                             endingColor:[NSColor colorWithSRGBRed:0.70 green:0.08 blue:0.13 alpha:1.0]];
+        [tailGrad drawInBezierPath:frontTail angle:-75.0];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Stripe details on front tail
+        [NSGraphicsContext saveGraphicsState];
+        [frontTail addClip];
+        NSBezierPath *ftGreen = [NSBezierPath bezierPath];
+        [ftGreen moveToPoint:NSMakePoint(s * 0.53, s * 0.092)];
+        [ftGreen lineToPoint:NSMakePoint(s * 0.70, s * 0.086)];
+        ftGreen.lineWidth = s * 0.022;
+        [[NSColor colorWithSRGBRed:0.12 green:0.48 blue:0.26 alpha:0.95] setStroke];
+        [ftGreen stroke];
+
+        NSBezierPath *ftCream = [NSBezierPath bezierPath];
+        [ftCream moveToPoint:NSMakePoint(s * 0.53, s * 0.068)];
+        [ftCream lineToPoint:NSMakePoint(s * 0.70, s * 0.062)];
+        ftCream.lineWidth = s * 0.012;
+        [[NSColor colorWithSRGBRed:0.99 green:0.96 blue:0.90 alpha:0.95] setStroke];
+        [ftCream stroke];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Cream fringe tassels on front tail
+        for (int f = 0; f < 5; ++f) {
+            CGFloat t = (CGFloat)f / 4.0;
+            CGFloat fx = s * (0.554 + t * 0.122);
+            CGFloat fy = s * (0.046 - t * 0.004);
+            NSBezierPath *fr = [NSBezierPath bezierPath];
+            [fr moveToPoint:NSMakePoint(fx, fy)];
+            [fr lineToPoint:NSMakePoint(fx + s * 0.004, fy - s * 0.028)];
+            fr.lineWidth = s * 0.012;
+            fr.lineCapStyle = NSLineCapStyleRound;
+            [[NSColor colorWithSRGBRed:0.99 green:0.96 blue:0.90 alpha:0.98] setStroke];
+            [fr stroke];
+        }
+
+        // Dimensional folded scarf knot resting over the tail join
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *knotShadow = [[NSShadow alloc] init];
+        knotShadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.32];
+        knotShadow.shadowOffset = NSMakeSize(0.0, -s * 0.010);
+        knotShadow.shadowBlurRadius = s * 0.020;
+        [knotShadow set];
+        NSBezierPath *knot = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(s * 0.515, s * 0.145, s * 0.155, s * 0.095)
+                                                             xRadius:s * 0.044
+                                                             yRadius:s * 0.044];
+        NSGradient *knotGrad = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithSRGBRed:0.95 green:0.23 blue:0.27 alpha:1.0]
+                                                             endingColor:[NSColor colorWithSRGBRed:0.72 green:0.09 blue:0.14 alpha:1.0]];
+        [knotGrad drawInBezierPath:knot angle:-65.0];
+        [NSGraphicsContext restoreGraphicsState];
+
+        knot.lineWidth = s * 0.006;
+        [[NSColor colorWithWhite:1.0 alpha:0.20] setStroke];
+        [knot stroke];
+
+        // =========================================================================
+        // 3. PLUSH TILTED SANTA HAT perched jauntily across Finder's top crown
+        //    (Velvet red sweeping body, fluffy shearling fur cuff, dimensional pom-pom)
+        // =========================================================================
+
+        // Soft cast shadow on Finder's upper forehead directly under the white fur cuff
+        [NSGraphicsContext saveGraphicsState];
+        [bodyClip addClip];
+        NSBezierPath *browShadow = [NSBezierPath bezierPath];
+        [browShadow moveToPoint:NSMakePoint(s * 0.11, s * 0.805)];
+        [browShadow curveToPoint:NSMakePoint(s * 0.87, s * 0.780)
+                   controlPoint1:NSMakePoint(s * 0.36, s * 0.845)
+                   controlPoint2:NSMakePoint(s * 0.65, s * 0.835)];
+        browShadow.lineWidth = s * 0.055;
+        browShadow.lineCapStyle = NSLineCapStyleRound;
+        [[NSColor colorWithSRGBRed:0.02 green:0.14 blue:0.30 alpha:0.26] setStroke];
+        [browShadow stroke];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Drooping Santa Hat velvet red cone sweeping up from left brow and curving gracefully down the right edge
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *hatShadow = [[NSShadow alloc] init];
+        hatShadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.30];
+        hatShadow.shadowOffset = NSMakeSize(0.0, -s * 0.015);
+        hatShadow.shadowBlurRadius = s * 0.030;
+        [hatShadow set];
+
+        NSBezierPath *hatBody = [NSBezierPath bezierPath];
+        [hatBody moveToPoint:NSMakePoint(s * 0.16, s * 0.845)];
+        // Smooth tall dome arc rising to peak near top-center-left and sweeping gracefully to drooping right tip
+        [hatBody curveToPoint:NSMakePoint(s * 0.56, s * 0.992)
+                controlPoint1:NSMakePoint(s * 0.20, s * 0.965)
+                controlPoint2:NSMakePoint(s * 0.38, s * 1.005)];
+        [hatBody curveToPoint:NSMakePoint(s * 0.915, s * 0.755)
+                controlPoint1:NSMakePoint(s * 0.76, s * 0.978)
+                controlPoint2:NSMakePoint(s * 0.92, s * 0.885)];
+        // Inner curved fold back into the right side of the fur cuff
+        [hatBody curveToPoint:NSMakePoint(s * 0.785, s * 0.820)
+                controlPoint1:NSMakePoint(s * 0.865, s * 0.745)
+                controlPoint2:NSMakePoint(s * 0.820, s * 0.785)];
+        [hatBody lineToPoint:NSMakePoint(s * 0.16, s * 0.845)];
+        [hatBody closePath];
+
+        NSGradient *hatVelvetGrad = [[NSGradient alloc] initWithColorsAndLocations:
+            [NSColor colorWithSRGBRed:0.96 green:0.24 blue:0.28 alpha:1.0], 0.0,
+            [NSColor colorWithSRGBRed:0.86 green:0.13 blue:0.18 alpha:1.0], 0.45,
+            [NSColor colorWithSRGBRed:0.68 green:0.07 blue:0.12 alpha:1.0], 0.85,
+            [NSColor colorWithSRGBRed:0.52 green:0.04 blue:0.09 alpha:1.0], 1.0,
+            nil];
+        [hatVelvetGrad drawInBezierPath:hatBody angle:-58.0];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Subtle sunlit velvet highlight crest along the top-left crown of the hat
+        [NSGraphicsContext saveGraphicsState];
+        [hatBody addClip];
+        NSBezierPath *hatHighlight = [NSBezierPath bezierPath];
+        [hatHighlight moveToPoint:NSMakePoint(s * 0.24, s * 0.895)];
+        [hatHighlight curveToPoint:NSMakePoint(s * 0.65, s * 0.955)
+                     controlPoint1:NSMakePoint(s * 0.34, s * 0.968)
+                     controlPoint2:NSMakePoint(s * 0.50, s * 0.978)];
+        hatHighlight.lineWidth = s * 0.032;
+        hatHighlight.lineCapStyle = NSLineCapStyleRound;
+        [[NSColor colorWithSRGBRed:1.0 green:0.62 blue:0.60 alpha:0.28] setStroke];
+        [hatHighlight stroke];
+
+        // Soft velvet crease fold shadow where the tip droops over the right shoulder
+        NSBezierPath *hatFold = [NSBezierPath bezierPath];
+        [hatFold moveToPoint:NSMakePoint(s * 0.66, s * 0.875)];
+        [hatFold curveToPoint:NSMakePoint(s * 0.84, s * 0.785)
+                controlPoint1:NSMakePoint(s * 0.75, s * 0.875)
+                controlPoint2:NSMakePoint(s * 0.81, s * 0.835)];
+        hatFold.lineWidth = s * 0.028;
+        hatFold.lineCapStyle = NSLineCapStyleRound;
+        [[NSColor colorWithSRGBRed:0.38 green:0.02 blue:0.06 alpha:0.35] setStroke];
+        [hatFold stroke];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Fluffy dimensional white shearling fur cuff hugging Finder's brow
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *furShadow = [[NSShadow alloc] init];
+        furShadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.24];
+        furShadow.shadowOffset = NSMakeSize(0.0, -s * 0.012);
+        furShadow.shadowBlurRadius = s * 0.024;
+        [furShadow set];
+
+        // Build organic cloud-soft scalloped fur cuff from overlapping circles along the curved brow arch
+        NSBezierPath *furCuff = [NSBezierPath bezierPath];
+        const int puffCount = 11;
+        for (int i = 0; i < puffCount; ++i) {
+            CGFloat t = (CGFloat)i / (CGFloat)(puffCount - 1);
+            CGFloat px = s * (0.145 + t * 0.690);
+            CGFloat arch = sin(t * M_PI) * 0.032;
+            CGFloat py = s * (0.832 + arch - t * 0.022);
+            CGFloat pr = s * (0.044 + sin(t * M_PI) * 0.012 + ((i % 2 == 0) ? 0.004 : -0.002));
+            [furCuff appendBezierPathWithOvalInRect:NSMakeRect(px - pr, py - pr, pr * 2.0, pr * 2.0)];
+        }
+        NSGradient *furGrad = [[NSGradient alloc] initWithColorsAndLocations:
+            [NSColor colorWithSRGBRed:1.00 green:1.00 blue:1.00 alpha:1.0], 0.0,
+            [NSColor colorWithSRGBRed:0.96 green:0.97 blue:0.99 alpha:1.0], 0.58,
+            [NSColor colorWithSRGBRed:0.86 green:0.89 blue:0.94 alpha:1.0], 1.0,
+            nil];
+        [furGrad drawInBezierPath:furCuff angle:-85.0];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Soft snowy top highlight along fur rim
+        [NSGraphicsContext saveGraphicsState];
+        [furCuff addClip];
+        NSBezierPath *furRim = [NSBezierPath bezierPath];
+        [furRim moveToPoint:NSMakePoint(s * 0.14, s * 0.875)];
+        [furRim curveToPoint:NSMakePoint(s * 0.84, s * 0.855)
+               controlPoint1:NSMakePoint(s * 0.38, s * 0.915)
+               controlPoint2:NSMakePoint(s * 0.62, s * 0.905)];
+        furRim.lineWidth = s * 0.020;
+        [[NSColor colorWithWhite:1.0 alpha:0.65] setStroke];
+        [furRim stroke];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Plump 3D snowy pom-pom at the drooping right tip
+        CGFloat pomR = s * 0.068;
+        CGFloat pomCX = s * 0.905;
+        CGFloat pomCY = s * 0.728;
+        NSRect pomRect = NSMakeRect(pomCX - pomR, pomCY - pomR, pomR * 2.0, pomR * 2.0);
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *pomShadow = [[NSShadow alloc] init];
+        pomShadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.28];
+        pomShadow.shadowOffset = NSMakeSize(-s * 0.006, -s * 0.012);
+        pomShadow.shadowBlurRadius = s * 0.022;
+        [pomShadow set];
+        NSBezierPath *pomPath = [NSBezierPath bezierPathWithOvalInRect:pomRect];
+        NSGradient *pomGrad = [[NSGradient alloc] initWithColorsAndLocations:
+            [NSColor colorWithSRGBRed:1.00 green:1.00 blue:1.00 alpha:1.0], 0.0,
+            [NSColor colorWithSRGBRed:0.95 green:0.97 blue:0.99 alpha:1.0], 0.55,
+            [NSColor colorWithSRGBRed:0.82 green:0.86 blue:0.92 alpha:1.0], 1.0,
+            nil];
+        [pomGrad drawInBezierPath:pomPath relativeCenterPosition:NSMakePoint(-0.28, 0.30)];
+        [NSGraphicsContext restoreGraphicsState];
+
+        return YES;
+    }];
+}
+
+#pragma mark - 1:1 Image 1 Liquid Glass 2x2 App Group Dock Icon
+
++ (NSImage *)renderAppGroupIconForItems:(NSArray<DKTileRecord *> *)items darkAppearance:(BOOL)dark {
+    const CGFloat dim = 256.0;
+    return [NSImage imageWithSize:NSMakeSize(dim, dim) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+        (void)dst;
+        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+
+        // Authentic macOS squircle inset matching regular Dock app icons (inset 20px, cornerR = 48px)
+        NSRect pocketRect = NSMakeRect(20.0, 20.0, dim - 40.0, dim - 40.0);
+        CGFloat cornerR = 48.0;
+        NSBezierPath *pocket = [NSBezierPath bezierPathWithRoundedRect:pocketRect xRadius:cornerR yRadius:cornerR];
+
+        // Soft ambient drop shadow behind Liquid Glass folder pocket
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *sh = [[NSShadow alloc] init];
+        sh.shadowColor = [NSColor colorWithWhite:0.0 alpha:dark ? 0.42 : 0.24];
+        sh.shadowOffset = NSMakeSize(0.0, -5.0);
+        sh.shadowBlurRadius = 14.0;
+        [sh set];
+
+        // Crystal-clear Liquid Glass pocket fill matching Image 1's luminous translucent squircle
+        NSGradient *glassFill = nil;
+        if (dark) {
+            glassFill = [[NSGradient alloc] initWithColorsAndLocations:
+                [NSColor colorWithSRGBRed:0.62 green:0.74 blue:0.92 alpha:0.30], 0.0,
+                [NSColor colorWithSRGBRed:0.24 green:0.32 blue:0.48 alpha:0.38], 0.52,
+                [NSColor colorWithSRGBRed:0.42 green:0.56 blue:0.78 alpha:0.32], 1.0,
+                nil];
+        } else {
+            glassFill = [[NSGradient alloc] initWithColorsAndLocations:
+                [NSColor colorWithSRGBRed:0.96 green:0.98 blue:1.00 alpha:0.52], 0.0,
+                [NSColor colorWithSRGBRed:0.74 green:0.84 blue:0.98 alpha:0.34], 0.55,
+                [NSColor colorWithSRGBRed:0.88 green:0.94 blue:1.00 alpha:0.46], 1.0,
+                nil];
+        }
+        [glassFill drawInBezierPath:pocket angle:-68.0];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Inner top-lit glass luminance sheen
+        [NSGraphicsContext saveGraphicsState];
+        [pocket addClip];
+        NSBezierPath *topSheen = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(0.0, dim * 0.58, dim, dim * 0.55)];
+        [[NSColor colorWithWhite:1.0 alpha:dark ? 0.14 : 0.28] setFill];
+        [topSheen fill];
+
+        // Crisp 2x2 miniature grid of up to the first 4 apps inside the group (1:1 Image 1)
+        NSUInteger count = MIN((NSUInteger)4, items.count);
+        CGFloat pad = 20.0;
+        CGFloat gap = 14.0;
+        CGFloat innerW = pocketRect.size.width - 2.0 * pad;
+        CGFloat cellSz = floor((innerW - gap) * 0.5);
+
+        for (NSUInteger i = 0; i < count; ++i) {
+            DKTileRecord *rec = items[i];
+            NSImage *appIcon = nil;
+            if ([rec.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
+                appIcon = [DKTrashMonitor calendarIconForDate:NSDate.date size:128.0];
+            } else if (rec.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:rec.path]) {
+                appIcon = [NSWorkspace.sharedWorkspace iconForFile:rec.path];
+            } else if (rec.bundleIdentifier.length > 0) {
+                NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:rec.bundleIdentifier];
+                if (u) appIcon = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+            }
+            if (!appIcon) appIcon = [NSImage imageNamed:NSImageNameApplicationIcon];
+
+            NSUInteger col = i % 2;
+            NSUInteger row = i / 2; // 0 = top row, 1 = bottom row
+            CGFloat cx = pocketRect.origin.x + pad + col * (cellSz + gap);
+            CGFloat cy = NSMaxY(pocketRect) - pad - (row + 1) * cellSz - row * gap;
+            NSRect cellRect = NSMakeRect(cx, cy, cellSz, cellSz);
+
+            [NSGraphicsContext saveGraphicsState];
+            NSShadow *ish = [[NSShadow alloc] init];
+            ish.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.26];
+            ish.shadowOffset = NSMakeSize(0.0, -3.0);
+            ish.shadowBlurRadius = 6.0;
+            [ish set];
+            [appIcon drawInRect:cellRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Signature Liquid Glass specular rim (bright diagonal white highlights + crisp hairline contrast)
+        NSBezierPath *outerRim = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pocketRect, 1.5, 1.5)
+                                                                 xRadius:cornerR - 1.5
+                                                                 yRadius:cornerR - 1.5];
+        outerRim.lineWidth = 3.2;
+        [[NSColor colorWithWhite:1.0 alpha:dark ? 0.56 : 0.80] setStroke];
+        [outerRim stroke];
+
+        NSBezierPath *innerRim = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pocketRect, 3.6, 3.6)
+                                                                 xRadius:cornerR - 3.6
+                                                                 yRadius:cornerR - 3.6];
+        innerRim.lineWidth = 1.2;
+        [[NSColor colorWithWhite:0.0 alpha:dark ? 0.22 : 0.10] setStroke];
+        [innerRim stroke];
+
+        return YES;
+    }];
+}
+
 - (void)refreshIconForDarkAppearance:(BOOL)dark trashFull:(BOOL)trashFull {
     NSImage *img = nil;
     if (self.kind == DKTileKindSeparator || self.kind == DKTileKindRecentSeparator || self.kind == DKTileKindSpacer) {
         return;
     } else if (self.kind == DKTileKindTrash) {
         img = [DKTrashMonitor trashIconForFull:trashFull darkAppearance:dark];
+    } else if (self.kind == DKTileKindAppGroup) {
+        img = [DKTile renderAppGroupIconForItems:self.groupItems darkAppearance:dark];
     } else if (self.kind == DKTileKindApplication || self.kind == DKTileKindRecentApp) {
         if ([self.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
             img = [DKTrashMonitor calendarIconForDate:NSDate.date size:256.0];
@@ -873,6 +1387,16 @@
             NSURL *appURL = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:self.bundleIdentifier];
             if (appURL) {
                 img = [NSWorkspace.sharedWorkspace iconForFile:appURL.path];
+            }
+        }
+        if (img && (self.isFinder || [self.bundleIdentifier isEqualToString:@"com.apple.finder"]) && self.festiveFinderEnabled) {
+            NSURL *compiledURL = [NSBundle.mainBundle URLForResource:@"FestiveFinder" withExtension:@"png"];
+            NSImage *compiled = compiledURL ? [[NSImage alloc] initWithContentsOfURL:compiledURL] : nil;
+            if (compiled && compiled.size.width > 1.0) {
+                compiled.size = NSMakeSize(256.0, 256.0);
+                img = compiled;
+            } else {
+                img = [DKTile renderFestiveFinderIconFromBase:img];
             }
         }
     } else if (self.kind == DKTileKindFolder) {

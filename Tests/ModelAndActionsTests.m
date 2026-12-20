@@ -107,6 +107,65 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(quitIt != nil && !quitIt.isAlternate);
     assert(forceIt != nil && forceIt.isAlternate);
 
+    // Test App Groups: drag-merge app+app -> group, app+group -> append, 11 apps -> 2 pages (9+2),
+    // style switch, rename, reorder, remove/pin-back, persistence round-trip, and ungroup
+    assert(reloaded.festiveFinderIcon == YES);
+    assert(reloaded.appGroupStyle == DKAppGroupOpenStyleGlassGrid);
+
+    DKTile *notesTile = [model tileForBundleIdentifier:@"com.apple.Notes"];
+    DKTile *calTile = [model tileForBundleIdentifier:@"com.apple.iCal"];
+    assert(notesTile != nil && calTile != nil);
+    DKTile *merged = [model mergeTile:notesTile intoTargetTile:calTile];
+    assert(merged != nil && merged.kind == DKTileKindAppGroup);
+    assert(merged.groupItems.count == 2);
+    assert(model.appGroupTiles.count == 1);
+
+    // Rename & override style to Radial Arc
+    assert([model renameGroupTile:merged toName:@"Productivity"]);
+    assert([merged.label isEqualToString:@"Productivity"]);
+    assert([model setOpenStyle:DKAppGroupOpenStyleRadialArc forGroupTile:merged]);
+    assert(merged.groupStyle == DKAppGroupOpenStyleRadialArc);
+
+    // Add 9 more apps -> 11 total (2 iOS pages: 9 + 2) & verify reorder + persistence round-trip
+    for (int i = 0; i < 9; ++i) {
+        DKTileRecord *extra = [[DKTileRecord alloc] init];
+        extra.kind = DKTileKindApplication;
+        extra.path = [NSString stringWithFormat:@"/Applications/ExtraApp%d.app", i];
+        extra.bundleIdentifier = [NSString stringWithFormat:@"com.example.extra.%d", i];
+        extra.label = [NSString stringWithFormat:@"Extra %d", i];
+        assert([model addAppRecord:extra toGroupTile:merged]);
+    }
+    assert(merged.groupItems.count == 11);
+    assert([model moveAppInGroupTile:merged fromIndex:10 toIndex:0]);
+    assert([merged.groupItems.firstObject.label isEqualToString:@"Extra 8"]);
+
+    // Verify full persistence round-trip for App Groups + preferences
+    DKPreferences *reloadedGroups = [[DKPreferences alloc] initWithDomain:suite];
+    [reloadedGroups load];
+    BOOL foundPersistedGroup = NO;
+    for (DKTileRecord *r in reloadedGroups.persistentApps) {
+        if (r.kind == DKTileKindAppGroup) {
+            foundPersistedGroup = YES;
+            assert([r.label isEqualToString:@"Productivity"]);
+            assert(r.groupStyle == DKAppGroupOpenStyleRadialArc);
+            assert(r.groupItems.count == 11);
+        }
+    }
+    assert(foundPersistedGroup);
+
+    // Verify group context menu commands
+    NSMenu *gMenu = [actions contextMenuForTile:merged];
+    assert([gMenu itemWithTag:DKMenuCommandOpenAppGroup] != nil);
+    assert([gMenu itemWithTag:DKMenuCommandUngroupApps] != nil);
+    assert([actions executeCommand:DKMenuCommandGroupStyleGlassGrid forTile:merged]);
+    assert(merged.groupStyle == DKAppGroupOpenStyleGlassGrid);
+
+    // Remove 1 app back to Dock, then ungroup the rest back to Dock
+    assert([model removeAppAtIndex:0 fromGroupTile:merged pinBackToDock:YES]);
+    assert(merged.groupItems.count == 10);
+    assert([model ungroupTileToDock:merged]);
+    assert(model.appGroupTiles.count == 0);
+
     // Test folder sorting on temp files
     [@"a" writeToFile:[tempDir stringByAppendingPathComponent:@"b.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     [@"b" writeToFile:[tempDir stringByAppendingPathComponent:@"a.png"] atomically:YES encoding:NSUTF8StringEncoding error:nil];

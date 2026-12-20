@@ -51,6 +51,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable DKTile *)addFileURL:(NSURL *)url atOverallIndex:(NSUInteger)targetIndex;
 - (DKTile *)addSpacerSmall:(BOOL)small inOthersSection:(BOOL)inOthers;
 
+// App Group management (drag-to-group on Dock + Settings CRUD)
+- (NSArray<DKTile *> *)appGroupTiles;
+- (nullable DKTile *)createAppGroupNamed:(NSString *)name
+                                withApps:(NSArray<DKTileRecord *> *)apps
+                           atPinnedIndex:(NSUInteger)pinnedIdx
+                                   style:(DKAppGroupOpenStyle)style;
+- (nullable DKTile *)mergeTile:(DKTile *)sourceTile intoTargetTile:(DKTile *)targetTile;
+- (BOOL)addAppRecord:(DKTileRecord *)appRecord toGroupTile:(DKTile *)groupTile;
+- (BOOL)removeAppAtIndex:(NSUInteger)index fromGroupTile:(DKTile *)groupTile pinBackToDock:(BOOL)pinBack;
+- (BOOL)moveAppInGroupTile:(DKTile *)groupTile fromIndex:(NSUInteger)fromIdx toIndex:(NSUInteger)toIdx;
+- (BOOL)renameGroupTile:(DKTile *)groupTile toName:(NSString *)name;
+- (BOOL)setOpenStyle:(DKAppGroupOpenStyle)style forGroupTile:(DKTile *)groupTile;
+- (BOOL)ungroupTileToDock:(DKTile *)groupTile;
+
 // Minimized window tiles (DOCKWindowTile) between others/mainSeparator and Trash
 - (DKTile *)addOrUpdateMinimizedWindowTileWithWindowID:(uint32_t)windowID
                                               ownerPID:(pid_t)ownerPID

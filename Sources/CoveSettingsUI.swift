@@ -1,6 +1,7 @@
 import AppKit
 import Contacts
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Snapzy 1:1 Radius & Shared Geometry Tokens
 
@@ -180,6 +181,7 @@ struct CovePreferencesIconTile<Glyph: View>: View {
 public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
     case appearance
     case behavior
+    case appGroups
     case miniPlayer
     case messages
     case permissions
@@ -189,7 +191,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
 
     /// Unlabelled whitespace-separated sidebar groups (exact Snapzy `PreferencesTab.groups`).
     static let groups: [[CovePreferencesTab]] = [
-        [.appearance, .behavior],
+        [.appearance, .behavior, .appGroups],
         [.miniPlayer, .messages],
         [.permissions],
         [.about],
@@ -201,6 +203,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .appearance:  return "Appearance"
         case .behavior:    return "Behavior"
+        case .appGroups:   return "App Groups"
         case .miniPlayer:  return "Mini Player"
         case .messages:    return "Messages"
         case .permissions: return "Permissions"
@@ -212,6 +215,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .appearance:  return "menubar.dock.rectangle"
         case .behavior:    return "sparkles"
+        case .appGroups:   return "square.grid.2x2.fill"
         case .miniPlayer:  return "music.note"
         case .messages:    return "message.fill"
         case .permissions: return "lock.shield.fill"
@@ -223,6 +227,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .appearance:  return .blue
         case .behavior:    return CovePreferencesIconTint(hue: 282, saturation: 0.55)
+        case .appGroups:   return CovePreferencesIconTint(hue: 196, saturation: 0.62)
         case .miniPlayer:  return CovePreferencesIconTint(hue: 350, saturation: 0.62)
         case .messages:    return CovePreferencesIconTint(hue: 150, saturation: 0.60)
         case .permissions: return CovePreferencesIconTint(hue: 18, saturation: 0.64)
@@ -274,6 +279,10 @@ private enum CoveSearchCatalog {
         .init(tab: .appearance, section: "Indicators & Apps", title: "Show Indicators for Open Apps", keywords: ["dot", "running", "active"]),
         .init(tab: .appearance, section: "Indicators & Apps", title: "Show Suggested and Recent Apps", keywords: ["recents", "history"]),
         .init(tab: .appearance, section: "Indicators & Apps", title: "Dim Hidden Application Icons", keywords: ["hidden", "opacity", "blur", "dim"]),
+        .init(tab: .appearance, section: "Indicators & Apps", title: "Festive Finder Icon", keywords: ["christmas", "santa", "hat", "scarf", "finder", "holiday", "noel"]),
+
+        .init(tab: .appGroups, section: "Opening Style", title: "Default Group Style", keywords: ["group", "folder", "glass", "grid", "radial", "arc", "fan", "ios", "pages"]),
+        .init(tab: .appGroups, section: "Dock Groups", title: "Dock Groups", keywords: ["group", "bundle", "folder", "apps", "add", "delete", "rename", "ungroup"]),
 
         .init(tab: .behavior, section: "Dock Tools", title: "Hover Window Previews", keywords: ["expose", "thumbnails", "windows", "preview", "close", "hover"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Drop Shelf on File Drag", keywords: ["yoink", "dropover", "shelf", "drag", "drop", "files", "hold"]),
@@ -340,6 +349,33 @@ private extension EnvironmentValues {
     }
 }
 
+struct CoveAppGroupMemberSnapshot: Identifiable, Hashable {
+    let id: String
+    let index: Int
+    let label: String
+    let path: String
+    let bundleIdentifier: String
+}
+
+struct CoveAppGroupSnapshot: Identifiable {
+    let id: String
+    let name: String
+    let styleRaw: Int
+    let icon: NSImage?
+    let members: [CoveAppGroupMemberSnapshot]
+
+    var pageCount: Int {
+        max(1, (members.count + Int(DK_APP_GROUP_PAGE_SIZE) - 1) / Int(DK_APP_GROUP_PAGE_SIZE))
+    }
+}
+
+struct CoveInstalledAppOption: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let path: String
+    let bundleIdentifier: String
+}
+
 @MainActor
 final class CoveSettingsStore: ObservableObject {
     weak var controller: DKDockBarController?
@@ -359,6 +395,10 @@ final class CoveSettingsStore: ObservableObject {
     @Published var showIndicators: Bool = true
     @Published var showRecents: Bool = true
     @Published var showHidden: Bool = false
+    @Published var festiveFinderIcon: Bool = true
+    @Published var appGroupStyle: Int = Int(DKAppGroupOpenStyleGlassGrid.rawValue)
+    @Published var appGroups: [CoveAppGroupSnapshot] = []
+    @Published var installedApps: [CoveInstalledAppOption] = []
 
     @Published var minimizeEffect: Int = 0
     @Published var minimizeToApp: Bool = false
@@ -444,6 +484,11 @@ final class CoveSettingsStore: ObservableObject {
             showIndicators = p.showProcessIndicators
             showRecents = p.showRecents
             showHidden = p.showHidden
+            festiveFinderIcon = p.festiveFinderIcon
+            let st = Int(p.appGroupStyle.rawValue)
+            appGroupStyle = (st == Int(DKAppGroupOpenStyleRadialArc.rawValue))
+                ? Int(DKAppGroupOpenStyleRadialArc.rawValue)
+                : Int(DKAppGroupOpenStyleGlassGrid.rawValue)
             minimizeEffect = Int(p.minimizeEffect.rawValue)
             minimizeToApp = p.minimizeToApplication
             autohide = p.autohide
@@ -458,6 +503,176 @@ final class CoveSettingsStore: ObservableObject {
             maxMessagesAvatars = max(1, min(3, p.maxMessagesAvatars))
         }
         refreshLiveStatus()
+        refreshAppGroups()
+        if installedApps.isEmpty {
+            loadInstalledAppsCatalog()
+        }
+    }
+
+    func refreshAppGroups() {
+        guard let model = controller?.model else {
+            appGroups = []
+            return
+        }
+        appGroups = model.appGroupTiles().map { tile in
+            let members: [CoveAppGroupMemberSnapshot] = tile.groupItems.enumerated().map { idx, rec in
+                let recLabel = rec.label ?? ""
+                let recPath = rec.path ?? ""
+                let recBid = rec.bundleIdentifier ?? ""
+                let name = recLabel.isEmpty
+                    ? ((recPath as NSString).lastPathComponent as NSString).deletingPathExtension
+                    : recLabel
+                return CoveAppGroupMemberSnapshot(
+                    id: "\(tile.identifier):\(idx):\(recPath):\(recBid)",
+                    index: idx,
+                    label: name.isEmpty ? "Application" : name,
+                    path: recPath,
+                    bundleIdentifier: recBid
+                )
+            }
+            return CoveAppGroupSnapshot(
+                id: tile.identifier,
+                name: tile.label.isEmpty ? "App Group" : tile.label,
+                styleRaw: Int(tile.groupStyle.rawValue),
+                icon: tile.icon,
+                members: members
+            )
+        }
+    }
+
+    func loadInstalledAppsCatalog() {
+        let dirs = ["/Applications", "/System/Applications", "/System/Applications/Utilities"]
+        let fm = FileManager.default
+        var seen = Set<String>()
+        var found: [CoveInstalledAppOption] = []
+        for dir in dirs {
+            guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for name in items where name.hasSuffix(".app") {
+                let fullPath = (dir as NSString).appendingPathComponent(name)
+                if seen.contains(fullPath) { continue }
+                seen.insert(fullPath)
+                let bundle = Bundle(path: fullPath)
+                let bid = bundle?.bundleIdentifier ?? ""
+                if bid == "com.william.cove" || bid == "com.apple.finder" { continue }
+                let display = (name as NSString).deletingPathExtension
+                found.append(CoveInstalledAppOption(id: fullPath, name: display, path: fullPath, bundleIdentifier: bid))
+            }
+        }
+        installedApps = found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    func createNewAppGroup(named rawName: String? = nil) {
+        guard let model = controller?.model else { return }
+        let idx = model.appGroupTiles().count + 1
+        let name = (rawName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? rawName!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (idx == 1 ? "Productivity" : "App Group \(idx)")
+        let defaultApps: [DKTileRecord] = [
+            "/System/Applications/Notes.app",
+            "/System/Applications/Reminders.app",
+        ].compactMap { path in
+            guard FileManager.default.fileExists(atPath: path) else { return nil }
+            let rec = DKTileRecord()
+            rec.kind = DKTileKindApplication
+            rec.path = path
+            rec.bundleIdentifier = Bundle(path: path)?.bundleIdentifier ?? ""
+            rec.label = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+            return rec
+        }
+        _ = model.createAppGroupNamed(name, withApps: defaultApps, atPinnedIndex: UInt(NSNotFound), style: DKAppGroupOpenStyleDefault)
+        refreshAppGroups()
+        controller?.relayoutImmediate()
+    }
+
+    func renameAppGroup(id: String, to newName: String) {
+        guard let model = controller?.model,
+              let tile = model.tile(withIdentifier: id) else { return }
+        if model.renameGroupTile(tile, toName: newName) {
+            refreshAppGroups()
+            controller?.relayoutImmediate()
+        }
+    }
+
+    func setGroupStyle(_ rawStyle: Int, forGroupID id: String) {
+        guard let model = controller?.model,
+              let tile = model.tile(withIdentifier: id) else { return }
+        if model.setOpenStyle(DKAppGroupOpenStyle(rawValue: UInt32(rawStyle)), forGroupTile: tile) {
+            refreshAppGroups()
+        }
+    }
+
+    func addApp(path: String, bundleIdentifier: String, name: String, toGroupID id: String) {
+        guard let model = controller?.model,
+              let tile = model.tile(withIdentifier: id) else { return }
+        let rec = DKTileRecord()
+        rec.kind = DKTileKindApplication
+        rec.path = path
+        rec.bundleIdentifier = bundleIdentifier
+        rec.label = name
+        if model.addAppRecord(rec, toGroupTile: tile) {
+            refreshAppGroups()
+            controller?.relayoutImmediate()
+        }
+    }
+
+    func pickAppFromDiskAndAdd(toGroupID id: String) {
+        let panel = NSOpenPanel()
+        panel.title = "Add Application to Group"
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.applicationBundle]
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                let path = url.path
+                let bid = Bundle(url: url)?.bundleIdentifier ?? ""
+                let name = url.deletingPathExtension().lastPathComponent
+                addApp(path: path, bundleIdentifier: bid, name: name, toGroupID: id)
+            }
+        }
+    }
+
+    func moveApp(inGroupID id: String, fromIndex: Int, toIndex: Int) {
+        guard let model = controller?.model,
+              let tile = model.tile(withIdentifier: id) else { return }
+        if model.moveApp(inGroupTile: tile, from: UInt(fromIndex), to: UInt(toIndex)) {
+            refreshAppGroups()
+            controller?.relayoutImmediate()
+        }
+    }
+
+    func removeApp(atIndex idx: Int, fromGroupID id: String, pinBackToDock: Bool) {
+        guard let model = controller?.model,
+              let tile = model.tile(withIdentifier: id) else { return }
+        if model.removeApp(at: UInt(idx), fromGroupTile: tile, pinBackToDock: pinBackToDock) {
+            refreshAppGroups()
+            controller?.relayoutImmediate()
+        }
+    }
+
+    func ungroupApps(groupID id: String) {
+        guard let model = controller?.model,
+              let tile = model.tile(withIdentifier: id) else { return }
+        if model.ungroupTile(toDock: tile) {
+            refreshAppGroups()
+            controller?.relayoutImmediate()
+        }
+    }
+
+    func deleteAppGroup(groupID id: String) {
+        guard let model = controller?.model,
+              let tile = model.tile(withIdentifier: id) else { return }
+        if model.remove(tile) {
+            refreshAppGroups()
+            controller?.relayoutImmediate()
+        }
+    }
+
+    func previewAppGroup(groupID id: String) {
+        guard let ctrl = controller,
+              let tile = ctrl.model.tile(withIdentifier: id) else { return }
+        ctrl.actions(ctrl.actions, didRequestShowAppGroup: tile)
     }
 
     func refreshLiveStatus() {
@@ -490,6 +705,8 @@ final class CoveSettingsStore: ObservableObject {
         p.showProcessIndicators = showIndicators
         p.showRecents = showRecents
         p.showHidden = showHidden
+        p.festiveFinderIcon = festiveFinderIcon
+        p.appGroupStyle = DKAppGroupOpenStyle(rawValue: UInt32(appGroupStyle))
         p.minimizeEffect = DKMinimizeEffect(rawValue: UInt32(minimizeEffect))
         p.minimizeToApplication = minimizeToApp
         p.autohide = autohide
@@ -777,6 +994,349 @@ private struct CoveMiniDesktopPositionThumbnail: View {
                     .padding(.bottom, 3)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct CoveMiniGroupStyleThumbnail: View {
+    let isRadialArc: Bool
+
+    var body: some View {
+        ZStack {
+            // Matching Snapzy indigo-cyan macOS wallpaper miniature
+            LinearGradient(
+                colors: isRadialArc
+                    ? [Color(red: 0.14, green: 0.24, blue: 0.78), Color(red: 0.22, green: 0.19, blue: 0.68)]
+                    : [Color(red: 0.18, green: 0.56, blue: 0.94), Color(red: 0.14, green: 0.32, blue: 0.80)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            CoveMiniWave(crest: 0.42, trough: 0.74)
+                .fill(Color.white.opacity(isRadialArc ? 0.08 : 0.18))
+
+            if isRadialArc {
+                // Curved radial fan with translucent beams + pill callout
+                ZStack {
+                    Path { p in
+                        let origin = CGPoint(x: 34, y: 40)
+                        p.move(to: origin)
+                        p.addLine(to: CGPoint(x: 19, y: 12))
+                        p.addLine(to: CGPoint(x: 54, y: 24))
+                        p.closeSubpath()
+                    }
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.06), Color.white.opacity(0.24)],
+                            startPoint: .bottom,
+                            endPoint: .top
+                        )
+                    )
+
+                    let arcSpecs: [(CGFloat, CGFloat, Double, Color)] = [
+                        (21, 13, -24, Color(red: 0.98, green: 0.84, blue: 0.26)),
+                        (31, 12, -8,  Color(red: 0.98, green: 0.56, blue: 0.14)),
+                        (41, 15, 10,  Color(red: 0.26, green: 0.84, blue: 0.36)),
+                        (49, 22, 28,  Color(red: 0.18, green: 0.68, blue: 0.98)),
+                        (53, 31, 44,  Color.white),
+                    ]
+                    ForEach(0..<arcSpecs.count, id: \.self) { idx in
+                        let s = arcSpecs[idx]
+                        RoundedRectangle(cornerRadius: 2.2, style: .continuous)
+                            .fill(s.3)
+                            .frame(width: 8, height: 8)
+                            .rotationEffect(.degrees(s.2))
+                            .position(x: s.0, y: s.1)
+                            .shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
+                    }
+
+                    // Dark frosted callout pill above miniature Dock
+                    Capsule(style: .continuous)
+                        .fill(Color(red: 0.10, green: 0.16, blue: 0.36).opacity(0.92))
+                        .frame(width: 24, height: 6.5)
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                        .position(x: 36, y: 36)
+                }
+            } else {
+                // Translucent Liquid Glass 4x2 sub-card container above miniature Dock
+                let cardColors: [Color] = [
+                    .white, Color(red: 0.22, green: 0.54, blue: 0.98), Color(white: 0.14), Color(white: 0.18),
+                    Color(red: 0.98, green: 0.86, blue: 0.32), .white, Color(red: 0.96, green: 0.58, blue: 0.18), Color(red: 0.24, green: 0.58, blue: 0.98),
+                ]
+                VStack(spacing: 2.5) {
+                    ForEach(0..<2, id: \.self) { row in
+                        HStack(spacing: 2.5) {
+                            ForEach(0..<4, id: \.self) { col in
+                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                    .fill(Color.white.opacity(0.20))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.4)
+                                    )
+                                    .overlay(alignment: .topLeading) {
+                                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                            .fill(cardColors[row * 4 + col])
+                                            .frame(width: 5.5, height: 5.5)
+                                            .padding(2)
+                                    }
+                                    .frame(width: 11.5, height: 11.5)
+                            }
+                        }
+                    }
+                }
+                .padding(3)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.white.opacity(0.18))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.50), lineWidth: 0.7)
+                        )
+                )
+                .position(x: 36, y: 21)
+            }
+
+            // Miniature Liquid Glass Dock bar at bottom
+            VStack {
+                Spacer(minLength: 0)
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .fill(Color.white.opacity(0.32))
+                    .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(Color.white.opacity(0.55), lineWidth: 0.5))
+                    .frame(width: 44, height: 6.5)
+                    .padding(.bottom, 2.5)
+            }
+        }
+    }
+}
+
+private struct CoveAppGroupEditorCard: View {
+    let group: CoveAppGroupSnapshot
+    @ObservedObject var store: CoveSettingsStore
+    @State private var draftName: String
+    @State private var isExpanded: Bool = true
+
+    init(group: CoveAppGroupSnapshot, store: CoveSettingsStore) {
+        self.group = group
+        self.store = store
+        _draftName = State(initialValue: group.name)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                if let img = group.icon {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 36, height: 36)
+                } else {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 36, height: 36)
+                        .overlay(Image(systemName: "square.grid.2x2").foregroundStyle(.secondary))
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("Group Name", text: $draftName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .onSubmit { commitRename() }
+                        .onChange(of: group.name) { _, newVal in
+                            if draftName != newVal { draftName = newVal }
+                        }
+
+                    Text("\(group.members.count) \(group.members.count == 1 ? "app" : "apps") · \(group.pageCount) \(group.pageCount == 1 ? "page" : "pages")")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 8)
+
+                Picker("", selection: Binding(
+                    get: { group.styleRaw },
+                    set: { store.setGroupStyle($0, forGroupID: group.id) }
+                )) {
+                    Text("Default").tag(Int(DKAppGroupOpenStyleDefault.rawValue))
+                    Text("Glass Grid").tag(Int(DKAppGroupOpenStyleGlassGrid.rawValue))
+                    Text("Radial Arc").tag(Int(DKAppGroupOpenStyleRadialArc.rawValue))
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 108)
+                .controlSize(.small)
+
+                Button {
+                    store.previewAppGroup(groupID: group.id)
+                } label: {
+                    Image(systemName: "eye")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Preview on Dock")
+
+                Menu {
+                    Menu("Add Installed App") {
+                        ForEach(availableApps) { app in
+                            Button(app.name) {
+                                store.addApp(path: app.path, bundleIdentifier: app.bundleIdentifier, name: app.name, toGroupID: group.id)
+                            }
+                        }
+                    }
+                    Button("Choose Application…") {
+                        store.pickAppFromDiskAndAdd(toGroupID: group.id)
+                    }
+                    Divider()
+                    Button("Ungroup Apps to Dock") {
+                        store.ungroupApps(groupID: group.id)
+                    }
+                    Button("Delete Group", role: .destructive) {
+                        store.deleteAppGroup(groupID: group.id)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Group Actions")
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { isExpanded.toggle() }
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.plain)
+            }
+            .onDisappear { commitRename() }
+
+            if isExpanded {
+                VStack(spacing: 4) {
+                    ForEach(group.members) { member in
+                        HStack(spacing: 8) {
+                            let appImg = member.path.isEmpty ? nil : NSWorkspace.shared.icon(forFile: member.path)
+                            if let appImg {
+                                Image(nsImage: appImg)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .frame(width: 20, height: 20)
+                            } else {
+                                Image(systemName: "app.fill")
+                                    .frame(width: 20, height: 20)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Text(member.label)
+                                .font(.system(size: 12.5))
+                                .lineLimit(1)
+
+                            if group.pageCount > 1 {
+                                let pg = (member.index / Int(DK_APP_GROUP_PAGE_SIZE)) + 1
+                                Text("Page \(pg)")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                            }
+
+                            Spacer(minLength: 6)
+
+                            Button {
+                                store.moveApp(inGroupID: group.id, fromIndex: member.index, toIndex: max(0, member.index - 1))
+                            } label: {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 10))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .disabled(member.index == 0)
+                            .help("Move Up")
+
+                            Button {
+                                store.moveApp(inGroupID: group.id, fromIndex: member.index, toIndex: min(group.members.count - 1, member.index + 1))
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .disabled(member.index + 1 >= group.members.count)
+                            .help("Move Down")
+
+                            Button {
+                                store.removeApp(atIndex: member.index, fromGroupID: group.id, pinBackToDock: true)
+                            } label: {
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.system(size: 11))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("Move Out to Dock")
+
+                            Button {
+                                store.removeApp(atIndex: member.index, fromGroupID: group.id, pinBackToDock: false)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("Remove from Group")
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.03))
+                        )
+                    }
+
+                    HStack(spacing: 8) {
+                        Menu {
+                            ForEach(availableApps) { app in
+                                Button(app.name) {
+                                    store.addApp(path: app.path, bundleIdentifier: app.bundleIdentifier, name: app.name, toGroupID: group.id)
+                                }
+                            }
+                            Divider()
+                            Button("Choose Application…") {
+                                store.pickAppFromDiskAndAdd(toGroupID: group.id)
+                            }
+                        } label: {
+                            Label("Add App", systemImage: "plus.circle")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+
+                        Spacer()
+
+                        Button("Ungroup") {
+                            store.ungroupApps(groupID: group.id)
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(.leading, 4)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var availableApps: [CoveInstalledAppOption] {
+        let existing = Set(group.members.map { $0.path.lowercased() })
+        return store.installedApps.filter { !existing.contains($0.path.lowercased()) }
+    }
+
+    private func commitRename() {
+        let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != group.name {
+            store.renameAppGroup(id: group.id, to: trimmed)
         }
     }
 }
@@ -1393,6 +1953,8 @@ struct CovePreferencesView: View {
                 appearancePage
             case .behavior:
                 behaviorPage
+            case .appGroups:
+                appGroupsPage
             case .miniPlayer:
                 miniPlayerPage
             case .messages:
@@ -1506,9 +2068,101 @@ struct CovePreferencesView: View {
                         .labelsHidden()
                         .onChange(of: store.showHidden) { _, _ in store.applyAndSave() }
                 }
+
+                CoveSettingRow(
+                    title: "Festive Finder Icon",
+                    description: "Dress Finder on Cove with a Liquid Glass Santa hat and winter scarf without modifying Finder.app."
+                ) {
+                    Toggle("", isOn: $store.festiveFinderIcon)
+                        .labelsHidden()
+                        .onChange(of: store.festiveFinderIcon) { _, _ in store.applyAndSave() }
+                }
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - App Groups Tab (iOS 9/Page Groups + Glass Grid / Radial Arc Styles)
+
+    private var appGroupsPage: some View {
+        Form {
+            Section("Opening Style") {
+                CoveSettingRow(
+                    title: "Default Group Style",
+                    description: "Choose how Dock app groups expand when clicked. You can also override the opening style per group.",
+                    alignment: .top
+                ) {
+                    HStack(spacing: 12) {
+                        CoveVisualOptionTile(
+                            title: "Glass Grid",
+                            isSelected: store.appGroupStyle == Int(DKAppGroupOpenStyleGlassGrid.rawValue)
+                        ) {
+                            store.appGroupStyle = Int(DKAppGroupOpenStyleGlassGrid.rawValue)
+                            store.applyAndSave()
+                        } thumbnail: {
+                            CoveMiniGroupStyleThumbnail(isRadialArc: false)
+                        }
+
+                        CoveVisualOptionTile(
+                            title: "Radial Arc",
+                            isSelected: store.appGroupStyle == Int(DKAppGroupOpenStyleRadialArc.rawValue)
+                        ) {
+                            store.appGroupStyle = Int(DKAppGroupOpenStyleRadialArc.rawValue)
+                            store.applyAndSave()
+                        } thumbnail: {
+                            CoveMiniGroupStyleThumbnail(isRadialArc: true)
+                        }
+                    }
+                }
+
+                Text("Drag any Dock app onto the center of another app to bundle them automatically. Each group page holds up to 9 apps with swipe and dot paging.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                HStack {
+                    Text(store.appGroups.isEmpty ? "No groups configured" : "\(store.appGroups.count) \(store.appGroups.count == 1 ? "group" : "groups") on Dock")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        store.createNewAppGroup()
+                    } label: {
+                        Label("New Group", systemImage: "plus")
+                    }
+                    .controlSize(.small)
+                }
+                .id("Dock Groups")
+
+                if store.appGroups.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 24, weight: .light))
+                            .foregroundStyle(.secondary)
+                        Text("No App Groups Yet")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Create a group here or drag one Dock app onto another to bundle apps together.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 320)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                } else {
+                    ForEach(store.appGroups) { group in
+                        CoveAppGroupEditorCard(group: group, store: store)
+                    }
+                }
+            } header: {
+                Text("Dock Groups")
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            store.refreshAppGroups()
+        }
     }
 
     // MARK: - Behavior Tab

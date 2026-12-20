@@ -38,6 +38,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL activeFrontmost;
 @property (nonatomic, assign) BOOL dimmedForHiddenApp;
 @property (nonatomic, assign) BOOL pressed;
+@property (nonatomic, assign) BOOL mergeTargetHighlighted;
 @property (nonatomic, assign) BOOL isSeparator;
 @property (nonatomic, assign) BOOL isSpacer;
 @property (nonatomic, assign) DKOrientation orientation;
@@ -74,6 +75,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) DKStackDisplayAs displayAs;
 @property (nonatomic, assign) DKStackSortBy sortBy;
 @property (nonatomic, assign) BOOL smallSpacer;
+
+// App Group metadata (for DKTileKindAppGroup)
+@property (nonatomic, copy) NSArray<DKTileRecord *> *groupItems;
+@property (nonatomic, assign) DKAppGroupOpenStyle groupStyle;
+@property (nonatomic, assign) BOOL festiveFinderEnabled;
 
 // Minimized window metadata (for DKTileKindMinimizedWindow)
 @property (nonatomic, assign) uint32_t windowID;
@@ -142,6 +148,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)suppressesLaunchBounce;
 - (void)refreshIconForDarkAppearance:(BOOL)dark trashFull:(BOOL)trashFull;
 + (CGRect)minimizedThumbnailNormalizedRectForSourceSize:(CGSize)srcSize;
++ (NSImage *)renderFestiveFinderIconFromBase:(NSImage *)baseIcon;
++ (NSImage *)renderAppGroupIconForItems:(NSArray<DKTileRecord *> *)items darkAppearance:(BOOL)dark;
 
 @end
 

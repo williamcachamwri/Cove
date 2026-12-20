@@ -50,6 +50,7 @@ static const NSUInteger kMaxRecentApps = 3;
         _finderTile.isFinder = YES;
         _finderTile.pinned = YES;
         _finderTile.running = YES;
+        _finderTile.festiveFinderEnabled = preferences.festiveFinderIcon;
 
         // Main separator (0.45 * tileSize)
         _mainSeparatorTile = [[DKTile alloc] initWithKind:DKTileKindSeparator];
@@ -199,6 +200,7 @@ static const NSUInteger kMaxRecentApps = 3;
 - (void)refreshAllIcons {
     BOOL dark = self.darkAppearance;
     BOOL full = self.trashMonitor.isTrashFull;
+    self.finderTile.festiveFinderEnabled = self.preferences.festiveFinderIcon;
     for (DKTile *t in self.composedTiles) {
         [t refreshIconForDarkAppearance:dark trashFull:full];
     }
@@ -208,6 +210,12 @@ static const NSUInteger kMaxRecentApps = 3;
     if (_darkAppearance == darkAppearance) return;
     _darkAppearance = darkAppearance;
     [self.trashTile refreshIconForDarkAppearance:darkAppearance trashFull:self.trashMonitor.isTrashFull];
+    [self.finderTile refreshIconForDarkAppearance:darkAppearance trashFull:self.trashMonitor.isTrashFull];
+    for (DKTile *t in self.pinnedAppTiles) {
+        if (t.kind == DKTileKindAppGroup) {
+            [t refreshIconForDarkAppearance:darkAppearance trashFull:self.trashMonitor.isTrashFull];
+        }
+    }
 }
 
 #pragma mark - Live NSWorkspace Process Tracking
@@ -276,9 +284,20 @@ static const NSUInteger kMaxRecentApps = 3;
             continue;
         }
 
-        // Check pinned apps
+        // Check pinned apps & App Groups (a running member app lights up its group's indicator dot!)
         DKTile *matched = nil;
+        DKTile *matchedGroup = nil;
         for (DKTile *t in self.pinnedAppTiles) {
+            if (t.kind == DKTileKindAppGroup) {
+                for (DKTileRecord *member in t.groupItems) {
+                    if ((bid.length > 0 && [member.bundleIdentifier isEqualToString:bid]) ||
+                        (app.bundleURL.path.length > 0 && [member.path isEqualToString:app.bundleURL.path])) {
+                        matchedGroup = t;
+                        break;
+                    }
+                }
+                continue;
+            }
             if ((bid.length > 0 && [t.bundleIdentifier isEqualToString:bid]) ||
                 (app.bundleURL.path.length > 0 && [t.path isEqualToString:app.bundleURL.path])) {
                 matched = t;
@@ -290,6 +309,16 @@ static const NSUInteger kMaxRecentApps = 3;
             matched.processPID = app.processIdentifier;
             matched.hiddenApp = app.isHidden && ![self.minimizedHiddenPIDs containsObject:@(app.processIdentifier)];
             matched.layer.dimmedForHiddenApp = [self shouldDimTileForHiddenApp:app];
+            continue;
+        }
+        if (matchedGroup) {
+            matchedGroup.running = YES;
+            if (matchedGroup.processPID <= 0) {
+                matchedGroup.processPID = app.processIdentifier;
+            }
+            if (bid.length > 0) {
+                [self removeRecentWithBundleID:bid];
+            }
             continue;
         }
 
@@ -326,6 +355,23 @@ static const NSUInteger kMaxRecentApps = 3;
 
     NSArray<DKTile *> *candidates = self.composedTiles.count > 0 ? self.composedTiles : @[self.finderTile];
     for (DKTile *t in candidates) {
+        if (t.kind == DKTileKindAppGroup) {
+            BOOL memberFront = NO;
+            if (t.running && frontBID.length > 0) {
+                for (DKTileRecord *member in t.groupItems) {
+                    if ([member.bundleIdentifier isEqualToString:frontBID]) {
+                        memberFront = YES;
+                        break;
+                    }
+                }
+            }
+            if (t.activeFrontmost != memberFront) {
+                t.activeFrontmost = memberFront;
+                t.layer.activeFrontmost = memberFront;
+                changed = YES;
+            }
+            continue;
+        }
         if (t.kind != DKTileKindApplication) {
             t.activeFrontmost = NO;
             continue;
@@ -341,6 +387,20 @@ static const NSUInteger kMaxRecentApps = 3;
     }
     // Also update pinned + running unpinned arrays before recompose
     for (DKTile *t in self.pinnedAppTiles) {
+        if (t.kind == DKTileKindAppGroup) {
+            BOOL memberFront = NO;
+            if (t.running && frontBID.length > 0) {
+                for (DKTileRecord *member in t.groupItems) {
+                    if ([member.bundleIdentifier isEqualToString:frontBID]) {
+                        memberFront = YES;
+                        break;
+                    }
+                }
+            }
+            t.activeFrontmost = memberFront;
+            t.layer.activeFrontmost = memberFront;
+            continue;
+        }
         BOOL isFront = t.running &&
             ((frontPID > 0 && t.processPID == frontPID) ||
              (frontBID.length > 0 && [t.bundleIdentifier isEqualToString:frontBID]));
@@ -422,6 +482,16 @@ static const NSUInteger kMaxRecentApps = 3;
         // If unpinned regular app quit, move it to Recent Apps (max 3)
         BOOL isPinned = [app.bundleIdentifier isEqualToString:@"com.apple.finder"];
         for (DKTile *t in self.pinnedAppTiles) {
+            if (t.kind == DKTileKindAppGroup) {
+                for (DKTileRecord *member in t.groupItems) {
+                    if ([member.bundleIdentifier isEqualToString:app.bundleIdentifier]) {
+                        isPinned = YES;
+                        break;
+                    }
+                }
+                if (isPinned) break;
+                continue;
+            }
             if ([t.bundleIdentifier isEqualToString:app.bundleIdentifier]) {
                 isPinned = YES;
                 break;
@@ -656,6 +726,226 @@ static const NSUInteger kMaxRecentApps = 3;
     [self persistLayout];
     [self recomposeTilesAndNotifyAnimate:YES];
     return sp;
+}
+
+#pragma mark - App Groups (iOS-style Drag-to-Group + Settings CRUD)
+
+- (NSArray<DKTile *> *)appGroupTiles {
+    NSMutableArray<DKTile *> *groups = [NSMutableArray array];
+    for (DKTile *t in self.pinnedAppTiles) {
+        if (t.kind == DKTileKindAppGroup) {
+            [groups addObject:t];
+        }
+    }
+    return groups;
+}
+
+static BOOL DKGroupRecordMatches(DKTileRecord *a, DKTileRecord *b) {
+    if (a.bundleIdentifier.length > 0 && b.bundleIdentifier.length > 0 &&
+        [a.bundleIdentifier isEqualToString:b.bundleIdentifier]) {
+        return YES;
+    }
+    if (a.path.length > 0 && b.path.length > 0 &&
+        [a.path isEqualToString:b.path]) {
+        return YES;
+    }
+    return NO;
+}
+
+- (nullable DKTile *)createAppGroupNamed:(NSString *)name
+                                withApps:(NSArray<DKTileRecord *> *)apps
+                           atPinnedIndex:(NSUInteger)pinnedIdx
+                                   style:(DKAppGroupOpenStyle)style {
+    NSMutableArray<DKTileRecord *> *dedup = [NSMutableArray array];
+    for (DKTileRecord *r in apps) {
+        if (!r || (r.path.length == 0 && r.bundleIdentifier.length == 0)) continue;
+        BOOL dup = NO;
+        for (DKTileRecord *ex in dedup) {
+            if (DKGroupRecordMatches(ex, r)) { dup = YES; break; }
+        }
+        if (!dup) {
+            DKTileRecord *cp = [r copy];
+            cp.kind = DKTileKindApplication;
+            cp.pinned = YES;
+            if (cp.label.length == 0 && cp.path.length > 0) {
+                cp.label = [NSFileManager.defaultManager displayNameAtPath:cp.path];
+            }
+            [dedup addObject:cp];
+        }
+    }
+
+    DKTile *group = [[DKTile alloc] initWithKind:DKTileKindAppGroup];
+    group.label = (name.length > 0) ? [name copy] : NSLocalizedString(@"App Group", nil);
+    group.groupItems = dedup;
+    group.groupStyle = style;
+    group.pinned = YES;
+    [group refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+
+    NSUInteger insertAt = MIN(pinnedIdx, self.pinnedAppTiles.count);
+    [self.pinnedAppTiles insertObject:group atIndex:insertAt];
+    [self persistLayout];
+    if (self.observeSystem) {
+        [self syncRunningApplications];
+    } else {
+        [self recomposeTilesAndNotifyAnimate:YES];
+    }
+    return group;
+}
+
+- (nullable DKTile *)mergeTile:(DKTile *)sourceTile intoTargetTile:(DKTile *)targetTile {
+    if (!sourceTile || !targetTile || sourceTile == targetTile) return nil;
+    if (sourceTile.isFinder || targetTile.isFinder) return nil;
+    if (sourceTile.kind != DKTileKindApplication && sourceTile.kind != DKTileKindRecentApp) return nil;
+    if (targetTile.kind != DKTileKindApplication && targetTile.kind != DKTileKindAppGroup) return nil;
+
+    DKTileRecord *srcRec = [sourceTile toRecord];
+    srcRec.kind = DKTileKindApplication;
+    srcRec.pinned = YES;
+
+    if (targetTile.kind == DKTileKindAppGroup) {
+        // Drop an app directly into an existing App Group
+        [self.pinnedAppTiles removeObjectIdenticalTo:sourceTile];
+        [self.runningUnpinnedTiles removeObjectIdenticalTo:sourceTile];
+        [self.recentAppTiles removeObjectIdenticalTo:sourceTile];
+        [self addAppRecord:srcRec toGroupTile:targetTile];
+        return targetTile;
+    }
+
+    // App dropped onto another App -> auto-create a brand new App Group at targetTile's exact Dock slot!
+    NSUInteger targetIdx = [self.pinnedAppTiles indexOfObjectIdenticalTo:targetTile];
+    if (targetIdx == NSNotFound) return nil;
+
+    DKTileRecord *tgtRec = [targetTile toRecord];
+    tgtRec.kind = DKTileKindApplication;
+    tgtRec.pinned = YES;
+
+    // Remove source & target before inserting group at adjusted slot
+    NSUInteger srcIdx = [self.pinnedAppTiles indexOfObjectIdenticalTo:sourceTile];
+    [self.pinnedAppTiles removeObjectIdenticalTo:targetTile];
+    if (srcIdx != NSNotFound) {
+        [self.pinnedAppTiles removeObjectIdenticalTo:sourceTile];
+        if (srcIdx < targetIdx && targetIdx > 0) {
+            targetIdx -= 1;
+        }
+    } else {
+        [self.runningUnpinnedTiles removeObjectIdenticalTo:sourceTile];
+        [self.recentAppTiles removeObjectIdenticalTo:sourceTile];
+    }
+
+    return [self createAppGroupNamed:NSLocalizedString(@"App Group", nil)
+                            withApps:@[tgtRec, srcRec]
+                       atPinnedIndex:targetIdx
+                               style:DKAppGroupOpenStyleDefault];
+}
+
+- (BOOL)addAppRecord:(DKTileRecord *)appRecord toGroupTile:(DKTile *)groupTile {
+    if (!appRecord || !groupTile || groupTile.kind != DKTileKindAppGroup) return NO;
+    NSMutableArray<DKTileRecord *> *items = [groupTile.groupItems mutableCopy] ?: [NSMutableArray array];
+    for (DKTileRecord *ex in items) {
+        if (DKGroupRecordMatches(ex, appRecord)) return NO;
+    }
+    DKTileRecord *cp = [appRecord copy];
+    cp.kind = DKTileKindApplication;
+    cp.pinned = YES;
+    if (cp.label.length == 0 && cp.path.length > 0) {
+        cp.label = [NSFileManager.defaultManager displayNameAtPath:cp.path];
+    }
+    [items addObject:cp];
+    groupTile.groupItems = items;
+    [groupTile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+    [self persistLayout];
+    if (self.observeSystem) {
+        [self syncRunningApplications];
+    } else {
+        [self recomposeTilesAndNotifyAnimate:YES];
+    }
+    return YES;
+}
+
+- (BOOL)removeAppAtIndex:(NSUInteger)index fromGroupTile:(DKTile *)groupTile pinBackToDock:(BOOL)pinBack {
+    if (!groupTile || groupTile.kind != DKTileKindAppGroup) return NO;
+    if (index >= groupTile.groupItems.count) return NO;
+    NSMutableArray<DKTileRecord *> *items = [groupTile.groupItems mutableCopy];
+    DKTileRecord *removed = items[index];
+    [items removeObjectAtIndex:index];
+    groupTile.groupItems = items;
+
+    NSUInteger groupIdx = [self.pinnedAppTiles indexOfObjectIdenticalTo:groupTile];
+    if (pinBack && removed) {
+        DKTile *restored = [DKTile tileFromRecord:removed];
+        restored.kind = DKTileKindApplication;
+        restored.pinned = YES;
+        [restored refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+        NSUInteger insertAt = (groupIdx != NSNotFound) ? MIN(groupIdx + 1, self.pinnedAppTiles.count) : self.pinnedAppTiles.count;
+        [self.pinnedAppTiles insertObject:restored atIndex:insertAt];
+    }
+
+    [groupTile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+    [self persistLayout];
+    if (self.observeSystem) {
+        [self syncRunningApplications];
+    } else {
+        [self recomposeTilesAndNotifyAnimate:YES];
+    }
+    return YES;
+}
+
+- (BOOL)moveAppInGroupTile:(DKTile *)groupTile fromIndex:(NSUInteger)fromIdx toIndex:(NSUInteger)toIdx {
+    if (!groupTile || groupTile.kind != DKTileKindAppGroup) return NO;
+    if (fromIdx >= groupTile.groupItems.count || toIdx >= groupTile.groupItems.count || fromIdx == toIdx) return NO;
+    NSMutableArray<DKTileRecord *> *items = [groupTile.groupItems mutableCopy];
+    DKTileRecord *item = items[fromIdx];
+    [items removeObjectAtIndex:fromIdx];
+    [items insertObject:item atIndex:toIdx];
+    groupTile.groupItems = items;
+    [groupTile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+    [self persistLayout];
+    if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
+    return YES;
+}
+
+- (BOOL)renameGroupTile:(DKTile *)groupTile toName:(NSString *)name {
+    if (!groupTile || groupTile.kind != DKTileKindAppGroup) return NO;
+    NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) return NO;
+    groupTile.label = trimmed;
+    [self persistLayout];
+    if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
+    return YES;
+}
+
+- (BOOL)setOpenStyle:(DKAppGroupOpenStyle)style forGroupTile:(DKTile *)groupTile {
+    if (!groupTile || groupTile.kind != DKTileKindAppGroup) return NO;
+    groupTile.groupStyle = style;
+    [self persistLayout];
+    return YES;
+}
+
+- (BOOL)ungroupTileToDock:(DKTile *)groupTile {
+    if (!groupTile || groupTile.kind != DKTileKindAppGroup) return NO;
+    NSUInteger idx = [self.pinnedAppTiles indexOfObjectIdenticalTo:groupTile];
+    if (idx == NSNotFound) return NO;
+    NSArray<DKTileRecord *> *members = [groupTile.groupItems copy];
+    [self.pinnedAppTiles removeObjectAtIndex:idx];
+    NSUInteger cursor = idx;
+    for (DKTileRecord *rec in members) {
+        DKTile *t = [DKTile tileFromRecord:rec];
+        t.kind = DKTileKindApplication;
+        t.pinned = YES;
+        [t refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+        [self.pinnedAppTiles insertObject:t atIndex:cursor++];
+    }
+    [self persistLayout];
+    if (self.observeSystem) {
+        [self syncRunningApplications];
+    } else {
+        [self recomposeTilesAndNotifyAnimate:YES];
+    }
+    return YES;
 }
 
 #pragma mark - Minimized Window Tiles (DOCKWindowTile)

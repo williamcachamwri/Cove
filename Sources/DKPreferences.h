@@ -18,6 +18,8 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) DKStackSortBy sortBy;
 @property (nonatomic, assign) BOOL smallSpacer;
 @property (nonatomic, assign) BOOL pinned;
+@property (nonatomic, copy) NSArray<DKTileRecord *> *groupItems;
+@property (nonatomic, assign) DKAppGroupOpenStyle groupStyle;
 
 - (NSDictionary<NSString *, id> *)toDictionary;
 + (nullable instancetype)fromDictionary:(NSDictionary<NSString *, id> *)dict;
@@ -42,6 +44,8 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) BOOL showWindowPreviews;    // Hover live Exposé window thumbnail strip above running apps
 @property (nonatomic, assign) BOOL showDropShelf;         // Transient Liquid Glass drag-and-drop shelf near Dock
 @property (nonatomic, assign) BOOL stackHoverToOpen;      // Open folder Smart Stacks on hover dwell in addition to click
+@property (nonatomic, assign) DKAppGroupOpenStyle appGroupStyle; // Default open style for App Groups (Glass Grid vs Radial Arc)
+@property (nonatomic, assign) BOOL festiveFinderIcon;     // Christmas Santa hat & knit scarf overlay on Finder Dock icon
 @property (nonatomic, assign) BOOL hasCompletedOnboarding; // Guided first-launch tour completed
 @property (nonatomic, assign) BOOL minimizeToApplication;
 @property (nonatomic, assign) BOOL showHidden;            // com.apple.dock "showhidden" (default NO: hidden apps stay full opacity)

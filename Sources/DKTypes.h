@@ -37,7 +37,15 @@ typedef enum DKTileKind {
     DKTileKindSpacer          = 8, // DOCKSpacerTile (scale 1.0 or 0.5)
     DKTileKindTrash           = 9, // DOCKTrashTile
     DKTileKindMiniPlayer      = 10, // Inline Liquid Glass Now Playing Mini Player card
+    DKTileKindAppGroup        = 11, // iOS-style App Group tile (2x2 Liquid Glass preview, 9 apps/page)
 } DKTileKind;
+
+// App Group popup presentation styles (Image 1: Liquid Glass Tile Grid, Image 2: Curved Radial Arc)
+typedef enum DKAppGroupOpenStyle {
+    DKAppGroupOpenStyleDefault   = 0, // Follow global preference (DKPreferences.appGroupStyle)
+    DKAppGroupOpenStyleGlassGrid = 1, // Liquid Glass container + frosted sub-cards (9 apps/page)
+    DKAppGroupOpenStyleRadialArc = 2, // Curved radial fan beams + angled icons + title pill beak
+} DKAppGroupOpenStyle;
 
 // Exact DockMenus.plist showas / displayas / arrangement values
 typedef enum DKStackShowAs {
@@ -123,6 +131,14 @@ typedef enum DKMenuCommand {
     DKMenuCommandToggleDropShelf    = 20015,
     DKMenuCommandToggleStackHover   = 20016,
     DKMenuCommandPinDownloadsStack  = 20017,
+    DKMenuCommandOpenAppGroup       = 20018,
+    DKMenuCommandGroupStyleDefault  = 20019,
+    DKMenuCommandGroupStyleGlassGrid = 20020,
+    DKMenuCommandGroupStyleRadialArc = 20021,
+    DKMenuCommandUngroupApps        = 20022,
+    DKMenuCommandRenameAppGroup     = 20023,
+    DKMenuCommandEditAppGroups      = 20024,
+    DKMenuCommandToggleFestiveFinder = 20025,
     DKMenuCommandQuitDockClone      = 20099,
 } DKMenuCommand;
 
@@ -183,6 +199,7 @@ typedef enum DKBounceMode {
 #define DK_TILE_SIZE_MIN             16.0f
 #define DK_TILE_SIZE_MAX             128.0f
 #define DK_LARGE_SIZE_MAX            128.0f
+#define DK_APP_GROUP_PAGE_SIZE       9
 
 #ifdef __cplusplus
 }

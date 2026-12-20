@@ -12,11 +12,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)actions:(DKActions *)actions didRequestBounceForTile:(DKTile *)tile;
 - (void)actions:(DKActions *)actions didRequestStopBounceForTile:(DKTile *)tile;
 - (void)actions:(DKActions *)actions didRequestShowFolderStack:(DKTile *)tile;
+- (void)actions:(DKActions *)actions didRequestShowAppGroup:(DKTile *)tile;
 - (void)actions:(DKActions *)actions didRequestMinimizeWindowForTile:(DKTile *)tile;
 - (BOOL)actions:(DKActions *)actions didRequestRestoreMinimizedWindowForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
 - (BOOL)actions:(DKActions *)actions didRequestRestoreHiddenAppForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
 - (void)actionsDidChangeDockPreferences:(DKActions *)actions;
 - (void)actionsDidRequestOpenSettings:(DKActions *)actions;
+- (void)actionsDidRequestOpenAppGroupsSettings:(DKActions *)actions;
 - (void)actionsDidRequestOpenOnboarding:(DKActions *)actions;
 - (void)actionsDidRequestQuitApp:(DKActions *)actions;
 @end
@@ -33,8 +35,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSMenu *)contextMenuForTile:(DKTile *)tile;
 - (NSMenu *)dockSettingsMenu;
 
-// Primary click action (Cmd+Click reveals in Finder, regular click activates/launches/opens folder stack/opens trash)
+// Primary click action (Cmd+Click reveals in Finder, regular click activates/launches/opens folder stack/opens app group/opens trash)
 - (void)performPrimaryActionForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
+- (void)launchOrActivateAppRecord:(DKTileRecord *)record;
 
 // File drop action onto a tile (app: open files with app; folder: move/open; trash: confirm & trash)
 - (BOOL)handleFileDrop:(NSArray<NSURL *> *)fileURLs ontoTile:(DKTile *)tile confirmTrash:(BOOL)confirmTrash;

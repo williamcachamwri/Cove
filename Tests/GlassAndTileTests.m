@@ -415,10 +415,10 @@ int main(int argc, const char *argv[]) {
             [ctrl.messagesMonitor injectTestThreads:@[]];
             printf("  Multi-rigid hover lock test passed: MP unmag=%.1fpt vs mag=%.1fpt\n", mpWidthUnmag, mpWidthMag);
 
-            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all tabs & steps
+            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 7 tabs & steps
             NSWindow *sWin = [CoveSettingsBridge.shared createForTestingWithDockController:ctrl];
             assert(sWin != nil);
-            for (NSInteger tab = 0; tab < 6; ++tab) {
+            for (NSInteger tab = 0; tab < 7; ++tab) {
                 [CoveSettingsBridge.shared selectTabIndex:tab];
             }
             NSWindow *oWin = [CoveOnboardingBridge.shared createForTestingWithDockController:ctrl];
@@ -430,7 +430,7 @@ int main(int argc, const char *argv[]) {
             for (NSInteger step = 0; step < 4; ++step) {
                 [CoveOnboardingBridge.shared jumpToStepForTesting:step];
             }
-            printf("  SwiftUI Settings (6 tabs) & Onboarding (Welcome + 4 draggable steps) bridge test passed\n");
+            printf("  SwiftUI Settings (7 tabs) & Onboarding (Welcome + 4 draggable steps) bridge test passed\n");
 
             // 11. Verify Hover Window Preview (Live Exposé strip) lifecycle & pointer bridge
             NSScreen *sc = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
@@ -606,6 +606,75 @@ int main(int argc, const char *argv[]) {
             assert(fabs(parkDual.y - 1439.0) < 0.5);
             printf("  Multi-window off-screen parking geometry test passed (single=(%.0f,%.0f), dual=(%.0f,%.0f))\n",
                    parkSingle.x, parkSingle.y, parkDual.x, parkDual.y);
+
+            // 17. Verify App Groups (Glass Grid 9/page paging + Radial Arc click-through) & Festive Finder icon
+            NSMutableArray<DKTileRecord *> *grpApps = [NSMutableArray array];
+            NSArray<NSString *> *sysApps = @[
+                @"/System/Applications/Notes.app",
+                @"/System/Applications/Calendar.app",
+                @"/System/Applications/Reminders.app",
+                @"/System/Applications/Mail.app",
+                @"/System/Applications/Photos.app",
+                @"/System/Applications/Maps.app",
+                @"/System/Applications/Music.app",
+                @"/System/Applications/TextEdit.app",
+                @"/System/Applications/Calculator.app",
+                @"/System/Applications/Preview.app",
+                @"/System/Applications/Safari.app",
+            ];
+            for (NSString *sp in sysApps) {
+                DKTileRecord *ar = [[DKTileRecord alloc] init];
+                ar.kind = DKTileKindApplication;
+                ar.path = sp;
+                ar.label = [[sp lastPathComponent] stringByDeletingPathExtension];
+                [grpApps addObject:ar];
+            }
+            DKTile *grpTile = [model createAppGroupNamed:@"Productivity" withApps:grpApps atPinnedIndex:0 style:DKAppGroupOpenStyleDefault];
+            assert(grpTile != nil && grpTile.icon != nil && grpTile.icon.size.width > 10.0);
+            [ctrl relayoutImmediate];
+            NSRect grpScr = NSOffsetRect(grpTile.currentFrame, ctrl.dockWindow.frame.origin.x, ctrl.dockWindow.frame.origin.y);
+
+            // Style 1: Glass Grid (11 apps -> 2 pages of 9 + 2)
+            [ctrl.appGroupController openGroupTile:grpTile
+                                  anchorScreenRect:grpScr
+                                       orientation:DKOrientationBottom
+                                            screen:sc
+                                      defaultStyle:DKAppGroupOpenStyleGlassGrid];
+            assert(ctrl.appGroupController.isExpanded == YES);
+            assert(ctrl.appGroupController.activeStyle == DKAppGroupOpenStyleGlassGrid);
+            assert(ctrl.appGroupController.totalPages == 2);
+            assert(ctrl.appGroupController.currentPage == 0);
+            [ctrl.appGroupController goToPage:1 animated:NO];
+            assert(ctrl.appGroupController.currentPage == 1);
+            [ctrl.appGroupController dismissAnimated:NO];
+            assert(ctrl.appGroupController.isExpanded == NO);
+
+            // Style 2: Radial Arc (curved fan + empty sky click-through)
+            [ctrl.appGroupController openGroupTile:grpTile
+                                  anchorScreenRect:grpScr
+                                       orientation:DKOrientationBottom
+                                            screen:sc
+                                      defaultStyle:DKAppGroupOpenStyleRadialArc];
+            assert(ctrl.appGroupController.isExpanded == YES);
+            assert(ctrl.appGroupController.activeStyle == DKAppGroupOpenStyleRadialArc);
+            NSRect arcPF = ctrl.appGroupController.panelFrame;
+            [ctrl.appGroupController updateRadialMousePassthroughAtScreenPoint:NSMakePoint(NSMinX(arcPF) + 4.0, NSMaxY(arcPF) - 4.0)];
+            assert(ctrl.appGroupController.panelIgnoresMouseEvents == YES);
+            [ctrl.appGroupController dismissAnimated:NO];
+            assert([model removeTile:grpTile]);
+
+            // Festive Finder icon renders crisp Santa hat & scarf + toggles cleanly
+            NSImage *baseFinder = [NSWorkspace.sharedWorkspace iconForFile:@"/System/Library/CoreServices/Finder.app"];
+            NSImage *festiveImg = [DKTile renderFestiveFinderIconFromBase:baseFinder];
+            assert(festiveImg != nil && festiveImg.size.width >= 200.0);
+            assert(model.finderTile.festiveFinderEnabled == YES);
+            prefs.festiveFinderIcon = NO;
+            [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+            assert(model.finderTile.festiveFinderEnabled == NO);
+            prefs.festiveFinderIcon = YES;
+            [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+            assert(model.finderTile.festiveFinderEnabled == YES);
+            printf("  App Groups (Glass Grid 9/page + Radial Arc click-through) & Festive Finder tests passed\n");
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];

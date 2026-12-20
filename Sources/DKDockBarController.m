@@ -196,6 +196,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, readwrite) DKDockModel *model;
 @property (nonatomic, strong, readwrite) DKActions *actions;
 @property (nonatomic, strong, readwrite) DKStackController *stackController;
+@property (nonatomic, strong, readwrite) DKAppGroupController *appGroupController;
 @property (nonatomic, strong, readwrite) DKWindowPreviewController *windowPreviewController;
 @property (nonatomic, strong, readwrite) DKDropShelfController *dropShelfController;
 @property (nonatomic, strong, readwrite) DKSystemObserver *systemObserver;
@@ -249,15 +250,19 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign) BOOL contextMenuOpen;
 @property (nonatomic, assign) BOOL twoFingerTouchActive;
 @property (nonatomic, assign) BOOL stackOpenFreeze;
+@property (nonatomic, assign) BOOL appGroupOpenFreeze;
 @property (nonatomic, weak, nullable) DKTile *menuTile;
 @property (nonatomic, strong, nullable) NSTimer *twoFingerSafetyTimer;
 @property (nonatomic, weak, nullable) DKTile *hoveredTile;
 @property (nonatomic, weak, nullable) DKTile *pressedTile;
 @property (nonatomic, assign) NSPoint mouseDownScreenPt;
 
-// Drag-reorder / drag-remove / separator resize state
+// Drag-reorder / drag-to-group / drag-remove / separator resize state
 @property (nonatomic, strong, nullable) DKTile *draggedTile;
 @property (nonatomic, strong, nullable) NSPanel *tileDragWindow;
+@property (nonatomic, weak, nullable) DKTile *pendingMergeCandidate;
+@property (nonatomic, weak, nullable) DKTile *mergeTargetTile;
+@property (nonatomic, strong, nullable) NSTimer *mergeDwellTimer;
 @property (nonatomic, assign) BOOL draggingSeparatorResize;
 @property (nonatomic, assign) float resizeStartTileSize;
 
@@ -319,6 +324,56 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
             if (!s) return;
             if (s.stackController.isExpanded && s.stackController.openedByHover) {
                 [s scheduleHoverStackDismiss];
+            }
+        };
+
+        _appGroupController = [[DKAppGroupController alloc] init];
+        _appGroupController.onDismiss = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (s.appGroupOpenFreeze) {
+                s.appGroupOpenFreeze = NO;
+                if (!s.isMagnificationFrozen) {
+                    [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+                }
+            } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
+                [s scheduleAutoHideIfNeeded];
+            }
+        };
+        _appGroupController.onLaunchAppRecord = ^(DKTileRecord *record) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s.actions launchOrActivateAppRecord:record];
+        };
+        _appGroupController.onRemoveAppAtIndex = ^(DKTile *groupTile, NSUInteger idx, BOOL pinBack) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s.model removeAppAtIndex:idx fromGroupTile:groupTile pinBackToDock:pinBack];
+            if (s.appGroupController.isExpanded) {
+                if (groupTile.groupItems.count == 0) {
+                    [s.appGroupController dismissAnimated:YES];
+                } else {
+                    NSScreen *screen = [s targetScreen];
+                    if (screen) {
+                        NSRect wf = s.dockWindow.frame;
+                        NSRect sr = NSOffsetRect(groupTile.currentFrame, wf.origin.x, wf.origin.y);
+                        [s.appGroupController openGroupTile:groupTile
+                                           anchorScreenRect:sr
+                                                orientation:s.model.preferences.orientation
+                                                     screen:screen
+                                               defaultStyle:s.model.preferences.appGroupStyle];
+                    }
+                }
+            }
+        };
+        _appGroupController.onRequestEditGroup = ^(DKTile *groupTile) {
+            (void)groupTile;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (s.onRequestOpenAppGroupsSettings) {
+                s.onRequestOpenAppGroupsSettings();
+            } else if (s.onRequestOpenSettings) {
+                s.onRequestOpenSettings();
             }
         };
 
@@ -546,11 +601,17 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.stackHoverDismissTimer = nil;
     [self.twoFingerSafetyTimer invalidate];
     self.twoFingerSafetyTimer = nil;
+    [self.mergeDwellTimer invalidate];
+    self.mergeDwellTimer = nil;
+    self.mergeTargetTile.layer.mergeTargetHighlighted = NO;
+    self.mergeTargetTile = nil;
+    self.pendingMergeCandidate = nil;
     [self.miniPlayerHideTimer invalidate];
     self.miniPlayerHideTimer = nil;
     self.contextMenuOpen = NO;
     self.twoFingerTouchActive = NO;
     self.stackOpenFreeze = NO;
+    self.appGroupOpenFreeze = NO;
     self.previewOpenFreeze = NO;
     if (self.globalMouseMonitor) {
         [NSEvent removeMonitor:self.globalMouseMonitor];
@@ -564,6 +625,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self.dropShelfController stopMonitoring];
     [self.dropShelfController dismissAnimated:NO];
     [self.stackController dismiss];
+    [self.appGroupController dismiss];
     [self.labelWindow hideTooltip];
     [self.nowPlayingMonitor stopMonitoring];
     [self.messagesMonitor stopMonitoring];
@@ -798,7 +860,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 #pragma mark - Exact Apple Fisheye, Freeze & Autohide Transitions
 
 - (BOOL)isMagnificationFrozen {
-    return self.contextMenuOpen || self.twoFingerTouchActive || self.stackOpenFreeze || self.previewOpenFreeze;
+    return self.contextMenuOpen || self.twoFingerTouchActive || self.stackOpenFreeze || self.appGroupOpenFreeze || self.previewOpenFreeze;
 }
 
 - (float)currentFishStrength {
@@ -836,6 +898,10 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (self.stackController.isExpanded) {
         self.stackOpenFreeze = NO;
         [self.stackController dismiss];
+    }
+    if (self.appGroupController.isExpanded) {
+        self.appGroupOpenFreeze = NO;
+        [self.appGroupController dismiss];
     }
     if (tile) {
         [tile.layer setPressedDimmed:YES animated:YES];
@@ -1010,6 +1076,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (!self.model.preferences.autohide) return;
     if (self.isMagnificationFrozen ||
         self.stackController.isExpanded ||
+        self.appGroupController.isExpanded ||
         self.windowPreviewController.isVisible ||
         self.dropShelfController.isVisible ||
         self.draggedTile != nil ||
@@ -1066,6 +1133,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (void)presentHoverWindowPreviewForTile:(DKTile *)tile {
     if (!tile || tile.kind != DKTileKindApplication || !tile.running || tile.processPID <= 0) return;
+    if (self.appGroupController.isExpanded) return;
     NSScreen *screen = [self targetScreen];
     if (!screen) return;
     if (self.stackController.isExpanded && self.stackController.openedByHover) {
@@ -1202,6 +1270,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     // Always sync click-through FIRST (even while magnification is frozen for Fan Stack / Hover Preview!)
     // so transparent regions above/beside the Dock NEVER block clicks in Qishui, Safari, or other apps.
     [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
+    if (self.appGroupController.isExpanded) {
+        [self.appGroupController updateRadialMousePassthroughAtScreenPoint:screenPt];
+    }
 
     if (self.isMagnificationFrozen) {
         if (self.previewOpenFreeze && ![self.windowPreviewController containsOrBridgesScreenPoint:screenPt]) {
@@ -1530,7 +1601,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
             DKFloatRectHeight(fr)
         );
         t.currentFrame = localTileRect;
-        t.layer.showsIndicator = prefs.showProcessIndicators && t.running && (t.kind == DKTileKindApplication);
+        t.layer.showsIndicator = prefs.showProcessIndicators && t.running && (t.kind == DKTileKindApplication || t.kind == DKTileKindAppGroup);
         t.layer.activeFrontmost = t.activeFrontmost;
         t.layer.opacity = (t == self.draggedTile) ? 0.18f : t.blendAnim.now;
 
@@ -1621,14 +1692,14 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                                      screen:screen];
             }
         }
-    } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && !self.windowPreviewController.isVisible && self.autoHideAnim.now < 0.2f) {
+    } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && !self.appGroupController.isExpanded && !self.windowPreviewController.isVisible && self.autoHideAnim.now < 0.2f) {
         NSRect screenTile = NSOffsetRect(self.hoveredTile.currentFrame, winRect.origin.x, winRect.origin.y);
         [self.labelWindow showLabel:self.hoveredTile.label
                      secondaryLabel:self.hoveredTile.secondaryLabel
                         forTileRect:screenTile
                         orientation:prefs.orientation
                              screen:screen];
-    } else if (self.windowPreviewController.isVisible || self.stackController.isExpanded) {
+    } else if (self.windowPreviewController.isVisible || self.stackController.isExpanded || self.appGroupController.isExpanded) {
         [self.labelWindow hideTooltip];
     }
 
@@ -1865,10 +1936,46 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+- (void)clearDragMergeCandidate {
+    [self.mergeDwellTimer invalidate];
+    self.mergeDwellTimer = nil;
+    if (self.mergeTargetTile) {
+        self.mergeTargetTile.layer.mergeTargetHighlighted = NO;
+        self.mergeTargetTile = nil;
+    }
+    self.pendingMergeCandidate = nil;
+    if (self.tileDragWindow) {
+        self.tileDragWindow.alphaValue = 1.0;
+    }
+}
+
+- (nullable DKTile *)mergeCandidateForDraggedTile:(DKTile *)dragged atLocalPoint:(NSPoint)localPt {
+    if (!dragged || dragged.kind != DKTileKindApplication || dragged == self.model.finderTile) {
+        return nil;
+    }
+    for (DKTile *cand in self.model.allTiles) {
+        if (cand == dragged || cand == self.model.finderTile) continue;
+        BOOL eligible = (cand.kind == DKTileKindAppGroup) ||
+                        (cand.kind == DKTileKindApplication && [self.model tileIsInAppsSection:cand]);
+        if (!eligible) continue;
+        NSRect frame = cand.currentFrame;
+        if (NSIsEmptyRect(frame)) continue;
+        // Inner 56% horizontal / 72% vertical center pocket triggers iOS-style folder merge;
+        // outer edges stay dedicated to smooth Dock reordering.
+        NSRect centerPocket = NSInsetRect(frame, frame.size.width * 0.22, frame.size.height * 0.14);
+        if (NSPointInRect(localPt, centerPocket)) {
+            return cand;
+        }
+    }
+    return nil;
+}
+
 - (void)beginDraggingTile:(DKTile *)tile atScreenPoint:(NSPoint)screenPt {
     self.draggedTile = tile;
+    [self clearDragMergeCandidate];
     [self.labelWindow hideTooltip];
     [self.stackController dismiss];
+    [self.appGroupController dismiss];
 
     CGFloat sz = MAX(48.0, MIN(96.0, tile.currentFrame.size.width));
     NSPanel *dw = [[NSPanel alloc] initWithContentRect:NSMakeRect(screenPt.x - sz * 0.5, screenPt.y - sz * 0.5, sz, sz)
@@ -1939,29 +2046,56 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         NSRect df = self.tileDragWindow.frame;
         [self.tileDragWindow setFrameOrigin:NSMakePoint(screenPt.x - df.size.width * 0.5, screenPt.y - df.size.height * 0.5)];
 
-        // Determine if cursor is still close to bar -> reorder live
+        // Determine if cursor is still close to bar -> merge-to-group (center pocket) or live reorder
         DKFloatRect ff = self.lastLayout.floorFrame;
         NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
         NSRect reorderZone = NSInsetRect(floorRect, -64.0, -64.0);
         if (NSPointInRect(screenPt, reorderZone)) {
             NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
-            NSArray<DKTile *> *tiles = self.model.allTiles;
-            NSUInteger bestIdx = NSNotFound;
-            CGFloat bestDist = CGFLOAT_MAX;
-            for (NSUInteger i = 0; i < tiles.count; ++i) {
-                DKTile *cand = tiles[i];
-                if (cand == self.draggedTile) continue;
-                CGFloat d = (self.model.preferences.orientation == DKOrientationBottom)
-                    ? fabs(localPt.x - NSMidX(cand.currentFrame))
-                    : fabs(localPt.y - NSMidY(cand.currentFrame));
-                if (d < bestDist) {
-                    bestDist = d;
-                    bestIdx = i;
+            DKTile *mergeCand = [self mergeCandidateForDraggedTile:self.draggedTile atLocalPoint:localPt];
+            if (mergeCand) {
+                if (mergeCand != self.pendingMergeCandidate) {
+                    [self clearDragMergeCandidate];
+                    self.pendingMergeCandidate = mergeCand;
+                    NSTimeInterval dwell = (mergeCand.kind == DKTileKindAppGroup) ? 0.10 : 0.22;
+                    __weak typeof(self) weakSelf = self;
+                    __weak DKTile *weakCand = mergeCand;
+                    self.mergeDwellTimer = [NSTimer scheduledTimerWithTimeInterval:dwell repeats:NO block:^(NSTimer * _Nonnull timer) {
+                        (void)timer;
+                        __strong typeof(weakSelf) s = weakSelf;
+                        DKTile *c = weakCand;
+                        if (!s || !c || !s.draggedTile || s.pendingMergeCandidate != c) return;
+                        s.mergeDwellTimer = nil;
+                        s.mergeTargetTile = c;
+                        c.layer.mergeTargetHighlighted = YES;
+                        if (s.tileDragWindow) {
+                            s.tileDragWindow.alphaValue = 0.86;
+                        }
+                        [s relayoutImmediate];
+                    }];
+                }
+            } else {
+                [self clearDragMergeCandidate];
+                NSArray<DKTile *> *tiles = self.model.allTiles;
+                NSUInteger bestIdx = NSNotFound;
+                CGFloat bestDist = CGFLOAT_MAX;
+                for (NSUInteger i = 0; i < tiles.count; ++i) {
+                    DKTile *cand = tiles[i];
+                    if (cand == self.draggedTile) continue;
+                    CGFloat d = (self.model.preferences.orientation == DKOrientationBottom)
+                        ? fabs(localPt.x - NSMidX(cand.currentFrame))
+                        : fabs(localPt.y - NSMidY(cand.currentFrame));
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestIdx = i;
+                    }
+                }
+                if (bestIdx != NSNotFound) {
+                    [self.model moveTile:self.draggedTile toOverallIndex:bestIdx];
                 }
             }
-            if (bestIdx != NSNotFound) {
-                [self.model moveTile:self.draggedTile toOverallIndex:bestIdx];
-            }
+        } else {
+            [self clearDragMergeCandidate];
         }
         [self relayoutImmediate];
     }
@@ -2046,9 +2180,25 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
     if (self.draggedTile) {
         DKTile *dragged = self.draggedTile;
+        DKTile *mergeTarget = self.mergeTargetTile;
         self.draggedTile = nil;
+        [self clearDragMergeCandidate];
         [self.tileDragWindow orderOut:nil];
         self.tileDragWindow = nil;
+
+        // iOS-style Drag-to-Group merge when dropped onto a glowing target tile/group
+        if (mergeTarget && mergeTarget != dragged) {
+            DKTile *mergedGroup = [self.model mergeTile:dragged intoTargetTile:mergeTarget];
+            if (mergedGroup) {
+                [mergedGroup beginPressScaleAtMs:CACurrentMediaTime() * 1000.0];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(95 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                    [mergedGroup endPressScaleAtMs:CACurrentMediaTime() * 1000.0];
+                });
+                [self wakeupAnimationLoop];
+                [self relayoutImmediate];
+                return;
+            }
+        }
 
         // If dragged far enough from the Dock floor, remove with Poof!
         DKFloatRect ff = self.lastLayout.floorFrame;
@@ -2364,6 +2514,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     (void)actions;
     [self cancelHoverOverlayTimers];
     [self.windowPreviewController dismissAnimated:NO];
+    [self.appGroupController dismissAnimated:NO];
+    self.appGroupOpenFreeze = NO;
     [self.labelWindow hideTooltip];
     NSScreen *screen = [self targetScreen];
     if (!screen) return;
@@ -2379,6 +2531,33 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         [self relayoutImmediate];
     } else {
         self.stackOpenFreeze = NO;
+        [self reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+    }
+}
+
+- (void)actions:(DKActions *)actions didRequestShowAppGroup:(DKTile *)tile {
+    (void)actions;
+    if (!tile || tile.kind != DKTileKindAppGroup) return;
+    [self cancelHoverOverlayTimers];
+    [self.windowPreviewController dismissAnimated:NO];
+    [self.stackController dismissAnimated:NO];
+    self.stackOpenFreeze = NO;
+    [self.labelWindow hideTooltip];
+    NSScreen *screen = [self targetScreen];
+    if (!screen) return;
+    NSRect winFrame = self.dockWindow.frame;
+    NSRect screenTile = NSOffsetRect(tile.currentFrame, winFrame.origin.x, winFrame.origin.y);
+    [self.appGroupController toggleGroupTile:tile
+                            anchorScreenRect:screenTile
+                                 orientation:self.model.preferences.orientation
+                                      screen:screen
+                                defaultStyle:self.model.preferences.appGroupStyle];
+    if (self.appGroupController.isExpanded) {
+        self.appGroupOpenFreeze = YES;
+        [self freezeFisheyeInPlaceAtScreenPoint:NSMakePoint(NSMidX(screenTile), NSMidY(screenTile))];
+        [self relayoutImmediate];
+    } else {
+        self.appGroupOpenFreeze = NO;
         [self reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
     }
 }
@@ -2590,12 +2769,17 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         if (!self.pointerInsideDock &&
             !self.isMagnificationFrozen &&
             !self.stackController.isExpanded &&
+            !self.appGroupController.isExpanded &&
             !self.windowPreviewController.isVisible &&
             !self.dropShelfController.isVisible) {
             [self startAutoHide];
         } else {
             [self scheduleAutoHideIfNeeded];
         }
+    }
+    if (self.model.finderTile.festiveFinderEnabled != p.festiveFinderIcon) {
+        self.model.finderTile.festiveFinderEnabled = p.festiveFinderIcon;
+        [self.model.finderTile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:NO];
     }
     if (!p.showWindowPreviews && self.windowPreviewController.isVisible) {
         [self.windowPreviewController dismissAnimated:YES];
@@ -2622,6 +2806,15 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 - (void)actionsDidRequestOpenSettings:(DKActions *)actions {
     (void)actions;
     if (self.onRequestOpenSettings) {
+        self.onRequestOpenSettings();
+    }
+}
+
+- (void)actionsDidRequestOpenAppGroupsSettings:(DKActions *)actions {
+    (void)actions;
+    if (self.onRequestOpenAppGroupsSettings) {
+        self.onRequestOpenAppGroupsSettings();
+    } else if (self.onRequestOpenSettings) {
         self.onRequestOpenSettings();
     }
 }

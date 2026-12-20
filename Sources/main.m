@@ -99,7 +99,9 @@
                           [args containsObject:@"--preview-window-strip"] ||
                           [args containsObject:@"--preview-drop-shelf"] ||
                           [args containsObject:@"--preview-downloads-fan"] ||
-                          [args containsObject:@"--preview-downloads-grid"];
+                          [args containsObject:@"--preview-downloads-grid"] ||
+                          [args containsObject:@"--preview-app-group-grid"] ||
+                          [args containsObject:@"--preview-app-group-arc"];
 
     NSString *bid = NSBundle.mainBundle.bundleIdentifier;
     if (bid.length > 0 && !allowSecondary) {
@@ -121,6 +123,10 @@
     __weak typeof(self) weakSelf = self;
     self.controller.onRequestOpenSettings = ^{
         [weakSelf showSettingsWindow];
+    };
+    self.controller.onRequestOpenAppGroupsSettings = ^{
+        [weakSelf showSettingsWindow];
+        [CoveSettingsBridge.shared selectTabIndex:2];
     };
     self.controller.onRequestOpenOnboarding = ^{
         [weakSelf showOnboardingWindow];
@@ -193,6 +199,67 @@
                                                           orientation:weakSelf.preferences.orientation
                                                                screen:sc
                                                         pinnedByClick:YES];
+            }
+        });
+    }
+
+    if ([args containsObject:@"--preview-app-group-grid"] || [args containsObject:@"--preview-app-group-arc"]) {
+        BOOL useArc = [args containsObject:@"--preview-app-group-arc"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(420 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            DKTile *grp = weakSelf.model.appGroupTiles.firstObject;
+            NSRect sr = NSZeroRect;
+            NSScreen *sc = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+            if (!grp) {
+                // Build a non-persisted preview group from real installed macOS apps
+                NSArray<NSString *> *paths = useArc
+                    ? @[@"/System/Applications/Notes.app",
+                        @"/System/Applications/TextEdit.app",
+                        @"/System/Applications/Reminders.app",
+                        @"/System/Applications/Calendar.app",
+                        @"/System/Applications/Mail.app"]
+                    : @[@"/System/Applications/Calendar.app",
+                        @"/System/Applications/Notes.app",
+                        @"/System/Applications/Reminders.app",
+                        @"/System/Applications/Mail.app",
+                        @"/System/Applications/TextEdit.app",
+                        @"/System/Applications/Photos.app",
+                        @"/System/Applications/Music.app",
+                        @"/System/Applications/Maps.app"];
+                NSMutableArray<DKTileRecord *> *recs = [NSMutableArray array];
+                for (NSString *p in paths) {
+                    if ([NSFileManager.defaultManager fileExistsAtPath:p]) {
+                        DKTileRecord *r = [[DKTileRecord alloc] init];
+                        r.kind = DKTileKindApplication;
+                        r.path = p;
+                        NSBundle *b = [NSBundle bundleWithPath:p];
+                        r.bundleIdentifier = b.bundleIdentifier ?: @"";
+                        r.label = [[p lastPathComponent] stringByDeletingPathExtension];
+                        [recs addObject:r];
+                    }
+                }
+                DKTileRecord *gRec = [[DKTileRecord alloc] init];
+                gRec.kind = DKTileKindAppGroup;
+                gRec.label = useArc ? @"Productivity" : @"Essentials";
+                gRec.groupItems = recs;
+                gRec.groupStyle = useArc ? DKAppGroupOpenStyleRadialArc : DKAppGroupOpenStyleGlassGrid;
+                grp = [DKTile tileFromRecord:gRec];
+                [grp refreshIconForDarkAppearance:weakSelf.model.darkAppearance trashFull:NO];
+                // Anchor directly over the 3rd pinned Dock tile so the screenshot shows the Dock seamlessly below
+                NSArray<DKTile *> *all = weakSelf.model.allTiles;
+                DKTile *anchorTile = (all.count > 4) ? all[all.count / 2] : all.firstObject;
+                NSRect wf = weakSelf.controller.dockWindow.frame;
+                sr = anchorTile ? NSOffsetRect(anchorTile.currentFrame, wf.origin.x, wf.origin.y)
+                                : NSMakeRect(NSMidX(sc.visibleFrame) - 28.0, sc.visibleFrame.origin.y + 12.0, 56.0, 56.0);
+            } else {
+                NSRect wf = weakSelf.controller.dockWindow.frame;
+                sr = NSOffsetRect(grp.currentFrame, wf.origin.x, wf.origin.y);
+            }
+            if (grp && sc) {
+                [weakSelf.controller.appGroupController openGroupTile:grp
+                                                     anchorScreenRect:sr
+                                                          orientation:weakSelf.preferences.orientation
+                                                               screen:sc
+                                                         defaultStyle:useArc ? DKAppGroupOpenStyleRadialArc : DKAppGroupOpenStyleGlassGrid];
             }
         });
     }

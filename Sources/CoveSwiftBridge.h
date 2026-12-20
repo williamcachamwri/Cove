@@ -6,4 +6,5 @@
 #import "DKMessagesMonitor.h"
 #import "DKWindowPreviewController.h"
 #import "DKDropShelfController.h"
+#import "DKAppGroupController.h"
 #import "DKDockBarController.h"

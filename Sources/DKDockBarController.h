@@ -4,6 +4,7 @@
 #import "DKActions.h"
 #import "DKGlassFloorView.h"
 #import "DKStackController.h"
+#import "DKAppGroupController.h"
 #import "DKWindowPreviewController.h"
 #import "DKDropShelfController.h"
 #import "DKSystemObserver.h"
@@ -21,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, readonly) DKDockModel *model;
 @property (nonatomic, strong, readonly) DKActions *actions;
 @property (nonatomic, strong, readonly) DKStackController *stackController;
+@property (nonatomic, strong, readonly) DKAppGroupController *appGroupController;
 @property (nonatomic, strong, readonly) DKWindowPreviewController *windowPreviewController;
 @property (nonatomic, strong, readonly) DKDropShelfController *dropShelfController;
 @property (nonatomic, strong, readonly) DKSystemObserver *systemObserver;
@@ -40,6 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) CGFloat messagesPillRevealProgress;
 @property (nonatomic, readonly) CGRect messagesPillCurrentFrame;
 @property (nonatomic, copy, nullable) void (^onRequestOpenSettings)(void);
+@property (nonatomic, copy, nullable) void (^onRequestOpenAppGroupsSettings)(void);
 @property (nonatomic, copy, nullable) void (^onRequestOpenOnboarding)(void);
 
 - (instancetype)initWithModel:(DKDockModel *)model;

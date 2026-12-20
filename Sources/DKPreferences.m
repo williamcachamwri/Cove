@@ -28,6 +28,8 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _displayAs = DKStackDisplayAsStack;
         _sortBy = DKStackSortByDateAdded;
         _pinned = YES;
+        _groupItems = @[];
+        _groupStyle = DKAppGroupOpenStyleDefault;
     }
     return self;
 }
@@ -45,6 +47,16 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     c.sortBy = self.sortBy;
     c.smallSpacer = self.smallSpacer;
     c.pinned = self.pinned;
+    if (self.groupItems.count > 0) {
+        NSMutableArray<DKTileRecord *> *copiedItems = [NSMutableArray arrayWithCapacity:self.groupItems.count];
+        for (DKTileRecord *sub in self.groupItems) {
+            [copiedItems addObject:[sub copyWithZone:zone]];
+        }
+        c.groupItems = copiedItems;
+    } else {
+        c.groupItems = @[];
+    }
+    c.groupStyle = self.groupStyle;
     return c;
 }
 
@@ -61,6 +73,14 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     d[@"sortBy"] = @(self.sortBy);
     if (self.smallSpacer) d[@"smallSpacer"] = @YES;
     d[@"pinned"] = @(self.pinned);
+    if (self.kind == DKTileKindAppGroup || self.groupItems.count > 0) {
+        NSMutableArray<NSDictionary *> *arr = [NSMutableArray arrayWithCapacity:self.groupItems.count];
+        for (DKTileRecord *sub in self.groupItems) {
+            [arr addObject:[sub toDictionary]];
+        }
+        d[@"groupItems"] = arr;
+        d[@"groupStyle"] = @(self.groupStyle);
+    }
     return d;
 }
 
@@ -80,6 +100,20 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     if ([dict[@"sortBy"] isKindOfClass:[NSNumber class]]) r.sortBy = (DKStackSortBy)[dict[@"sortBy"] integerValue];
     if ([dict[@"smallSpacer"] isKindOfClass:[NSNumber class]]) r.smallSpacer = [dict[@"smallSpacer"] boolValue];
     if ([dict[@"pinned"] isKindOfClass:[NSNumber class]]) r.pinned = [dict[@"pinned"] boolValue];
+    if ([dict[@"groupStyle"] isKindOfClass:[NSNumber class]]) {
+        NSInteger gs = [dict[@"groupStyle"] integerValue];
+        if (gs >= DKAppGroupOpenStyleDefault && gs <= DKAppGroupOpenStyleRadialArc) {
+            r.groupStyle = (DKAppGroupOpenStyle)gs;
+        }
+    }
+    if ([dict[@"groupItems"] isKindOfClass:[NSArray class]]) {
+        NSMutableArray<DKTileRecord *> *items = [NSMutableArray array];
+        for (id subDict in (NSArray *)dict[@"groupItems"]) {
+            DKTileRecord *sub = [DKTileRecord fromDictionary:subDict];
+            if (sub) [items addObject:sub];
+        }
+        r.groupItems = items;
+    }
     return r;
 }
 
@@ -123,6 +157,8 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _showWindowPreviews = YES;
         _showDropShelf = YES;
         _stackHoverToOpen = YES;
+        _appGroupStyle = DKAppGroupOpenStyleGlassGrid;
+        _festiveFinderIcon = YES;
         _hasCompletedOnboarding = NO;
         _minimizeToApplication = NO;
         _showHidden = NO;
@@ -196,6 +232,11 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     if ([d objectForKey:@"show-window-previews"]) self.showWindowPreviews = [d boolForKey:@"show-window-previews"];
     if ([d objectForKey:@"show-drop-shelf"]) self.showDropShelf = [d boolForKey:@"show-drop-shelf"];
     if ([d objectForKey:@"stack-hover-to-open"]) self.stackHoverToOpen = [d boolForKey:@"stack-hover-to-open"];
+    if ([d objectForKey:@"app-group-style"]) {
+        NSInteger st = [d integerForKey:@"app-group-style"];
+        self.appGroupStyle = (st == DKAppGroupOpenStyleRadialArc) ? DKAppGroupOpenStyleRadialArc : DKAppGroupOpenStyleGlassGrid;
+    }
+    if ([d objectForKey:@"festive-finder-icon"]) self.festiveFinderIcon = [d boolForKey:@"festive-finder-icon"];
     if ([d objectForKey:@"has-completed-onboarding"]) self.hasCompletedOnboarding = [d boolForKey:@"has-completed-onboarding"];
     if ([d objectForKey:@"minimize-to-application"]) self.minimizeToApplication = [d boolForKey:@"minimize-to-application"];
     if ([d objectForKey:@"showhidden"]) self.showHidden = [d boolForKey:@"showhidden"];
@@ -258,6 +299,8 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     [d setBool:self.showWindowPreviews forKey:@"show-window-previews"];
     [d setBool:self.showDropShelf forKey:@"show-drop-shelf"];
     [d setBool:self.stackHoverToOpen forKey:@"stack-hover-to-open"];
+    [d setInteger:self.appGroupStyle forKey:@"app-group-style"];
+    [d setBool:self.festiveFinderIcon forKey:@"festive-finder-icon"];
     [d setBool:self.hasCompletedOnboarding forKey:@"has-completed-onboarding"];
     [d setBool:self.minimizeToApplication forKey:@"minimize-to-application"];
     [d setBool:self.showHidden forKey:@"showhidden"];
