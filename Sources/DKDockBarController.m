@@ -190,3 +190,124 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 @end
 
+#pragma mark - DKDockBarController
+
+@interface DKDockBarController () <DKDockHostViewDelegate>
+@property (nonatomic, strong, readwrite) DKDockModel *model;
+@property (nonatomic, strong, readwrite) DKActions *actions;
+@property (nonatomic, strong, readwrite) DKStackController *stackController;
+@property (nonatomic, strong, readwrite) DKSystemObserver *systemObserver;
+@property (nonatomic, strong, readwrite) DKNowPlayingMonitor *nowPlayingMonitor;
+@property (nonatomic, strong, readwrite) DKMiniPlayerLayer *miniPlayerLayer;
+@property (nonatomic, strong, readwrite) DKWindowMinimizeManager *windowMinimizeManager;
+@property (nonatomic, strong, readwrite) NSPanel *dockWindow;
+@property (nonatomic, strong) DKDockHostView *hostView;
+@property (nonatomic, strong, readwrite) DKGlassFloorView *floorView;
+@property (nonatomic, strong) DKLabelWindow *labelWindow;
+
+// Inline Mini Player spring reveal/collapse & interaction state
+@property (nonatomic, assign) double miniPlayerSpringPos;
+@property (nonatomic, assign) double miniPlayerSpringVel;
+@property (nonatomic, assign) double miniPlayerTarget;
+@property (nonatomic, assign) double lastFrameTimeSec;
+@property (nonatomic, assign, readwrite) CGRect miniPlayerCurrentFrame;
+@property (nonatomic, assign) BOOL pointerInsideMiniPlayer;
+@property (nonatomic, assign) BOOL lastMiniPlayerWasPlaying;
+@property (nonatomic, assign) DKMiniPlayerHitRegion miniPlayerPressedRegion;
+@property (nonatomic, strong, nullable) NSTimer *miniPlayerHideTimer;
+
+// Live system observer snapshots (badges + modal/attention bounce PIDs)
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByBundleID;
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByTitle;
+@property (nonatomic, copy) NSSet<NSString *> *liveAttentionBundleIDs;
+@property (nonatomic, copy) NSSet<NSNumber *> *liveAttentionPIDs;
+
+// Exact Apple DockBar animated state
+@property (nonatomic, assign) DKFloatAnim fishAnim;      // 0..1 fisheye strength
+@property (nonatomic, assign) DKFloatAnim autoHideAnim;  // 0 visible .. 1 hidden
+@property (nonatomic, assign) DKLayoutResult lastLayout;
+@property (nonatomic, assign) BOOL pointerInsideDock;
+@property (nonatomic, assign) NSPoint lastScreenMouse;
+@property (nonatomic, assign) NSPoint frozenMouseScreenPt;
+@property (nonatomic, assign) BOOL contextMenuOpen;
+@property (nonatomic, assign) BOOL twoFingerTouchActive;
+@property (nonatomic, assign) BOOL stackOpenFreeze;
+@property (nonatomic, weak, nullable) DKTile *menuTile;
+@property (nonatomic, strong, nullable) NSTimer *twoFingerSafetyTimer;
+@property (nonatomic, weak, nullable) DKTile *hoveredTile;
+@property (nonatomic, weak, nullable) DKTile *pressedTile;
+@property (nonatomic, assign) NSPoint mouseDownScreenPt;
+
+// Drag-reorder / drag-remove / separator resize state
+@property (nonatomic, strong, nullable) DKTile *draggedTile;
+@property (nonatomic, strong, nullable) NSPanel *tileDragWindow;
+@property (nonatomic, assign) BOOL draggingSeparatorResize;
+@property (nonatomic, assign) float resizeStartTileSize;
+
+// Autohide delay & global mouse tracking
+@property (nonatomic, strong, nullable) NSTimer *autoShowDelayTimer;
+@property (nonatomic, strong, nullable) NSTimer *autoHideGraceTimer;
+@property (nonatomic, strong, nullable) id globalMouseMonitor;
+@property (nonatomic, assign) BOOL autoHideRevealed;
+
+// CADisplayLink frame-synchronized animation pump (mirrors DockAnimationThread)
+@property (nonatomic, strong, nullable) CADisplayLink *displayLink;
+@property (nonatomic, assign) BOOL framePending;
+- (void)onDisplayLinkTick:(CADisplayLink *)link;
+@end
+
+@implementation DKDockBarController
+
+- (instancetype)initWithModel:(DKDockModel *)model {
+    self = [super init];
+    if (self) {
+        _model = model;
+        _model.delegate = self;
+
+        _actions = [[DKActions alloc] initWithModel:model];
+        _actions.delegate = self;
+
+        _stackController = [[DKStackController alloc] init];
+        __weak typeof(self) weakSelf = self;
+        _stackController.onDismiss = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || !s.stackOpenFreeze) return;
+            s.stackOpenFreeze = NO;
+            if (!s.isMagnificationFrozen) {
+                [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+            }
+        };
+        _systemObserver = [[DKSystemObserver alloc] init];
+        _systemObserver.delegate = self;
+        _nowPlayingMonitor = [[DKNowPlayingMonitor alloc] init];
+        _nowPlayingMonitor.delegate = self;
+        _windowMinimizeManager = [[DKWindowMinimizeManager alloc] init];
+        _windowMinimizeManager.delegate = self;
+        _miniPlayerLayer = [[DKMiniPlayerLayer alloc] init];
+        _miniPlayerLayer.hidden = YES;
+        _miniPlayerLayer.zPosition = 2.0;
+        _labelWindow = [[DKLabelWindow alloc] init];
+        _liveBadgesByBundleID = @{};
+        _liveBadgesByTitle = @{};
+        _liveAttentionBundleIDs = [NSSet set];
+        _liveAttentionPIDs = [NSSet set];
+
+        DKFloatAnimInit(&_fishAnim, 0.0f, DKAnimCurveCosine);
+        DKFloatAnimInit(&_autoHideAnim, model.preferences.autohide ? 1.0f : 0.0f, DKAnimCurveCosine);
+        _autoHideRevealed = !model.preferences.autohide;
+
+        [self createDockWindow];
+        [self.hostView.tilesContainerLayer addSublayer:_miniPlayerLayer];
+        [self setupDisplayLink];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self stop];
+    [self.displayLink invalidate];
+    self.displayLink = nil;
+}
+
+
+@end
