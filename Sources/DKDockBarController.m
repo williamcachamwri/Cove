@@ -1035,10 +1035,56 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
     [CATransaction commit];
 
+    // Keep tooltip pinned to hovered tile (or sleek single-line capsule on vertical Mini Player only;
+    // horizontal Bottom Mini Player already displays artwork + Title · Artist + controls inline!)
+    if (self.pointerInsideMiniPlayer && self.miniPlayerSpringPos > 0.5 && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && self.autoHideAnim.now < 0.2f) {
+        if (prefs.orientation == DKOrientationBottom) {
+            [self.labelWindow hideTooltip];
+        } else {
+            DKNowPlayingSnapshot *snap = self.nowPlayingMonitor.currentSnapshot;
+            if (snap.displayTitle.length > 0) {
+                NSString *singleLine = (snap.artist.length > 0 && ![snap.artist isEqualToString:snap.displayTitle])
+                    ? [NSString stringWithFormat:@"%@ — %@", snap.displayTitle, snap.artist]
+                    : snap.displayTitle;
+                NSRect screenMp = NSOffsetRect(self.miniPlayerCurrentFrame, winRect.origin.x, winRect.origin.y);
+                [self.labelWindow showLabel:singleLine
+                             secondaryLabel:nil
+                                forTileRect:screenMp
+                                orientation:prefs.orientation
+                                     screen:screen];
+            }
+        }
+    } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && self.autoHideAnim.now < 0.2f) {
+        NSRect screenTile = NSOffsetRect(self.hoveredTile.currentFrame, winRect.origin.x, winRect.origin.y);
+        [self.labelWindow showLabel:self.hoveredTile.label
+                     secondaryLabel:self.hoveredTile.secondaryLabel
+                        forTileRect:screenTile
+                        orientation:prefs.orientation
+                             screen:screen];
+    }
 
     free(inputs);
     free(outputs);
-    if (!anyAnimating) [self sleepAnimationLoopIfIdle];
+
+    if (!anyAnimating) {
+        [self sleepAnimationLoopIfIdle];
+    }
 }
+
+#pragma mark - Hit Testing
+
+- (nullable DKTile *)tileAtLocalPoint:(NSPoint)localPt {
+    for (DKTile *t in self.model.allTiles) {
+        if (NSPointInRect(localPt, t.currentFrame)) {
+            return t;
+        }
+    }
+    return nil;
+}
+
+- (BOOL)isLocalPointInFloor:(NSPoint)localPt {
+    return NSPointInRect(localPt, self.floorView.frame);
+}
+
 
 @end
