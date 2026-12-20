@@ -478,5 +478,85 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     }
 }
 
+- (BOOL)handleTappedKeyEvent:(CGEventRef)event {
+    if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0) return NO;
+    int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (keycode != kVK_ANSI_M) return NO;
+
+    CGEventFlags flags = CGEventGetFlags(event);
+    BOOL cmd = (flags & kCGEventFlagMaskCommand) != 0;
+    BOOL opt = (flags & kCGEventFlagMaskAlternate) != 0;
+    BOOL ctrl = (flags & kCGEventFlagMaskControl) != 0;
+    BOOL shift = (flags & kCGEventFlagMaskShift) != 0;
+    // Intercept standard Cmd+M (with optional Shift slow-mo; leave Opt/Ctrl shortcuts alone)
+    if (!cmd || opt || ctrl) return NO;
+
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!front || front.activationPolicy != NSApplicationActivationPolicyRegular) return NO;
+    pid_t pid = front.processIdentifier;
+    if (pid <= 0 || pid == NSProcessInfo.processInfo.processIdentifier) return NO;
+
+    AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(appEl, 0.05f);
+    AXUIElementRef winEl = NULL;
+    CFTypeRef val = NULL;
+
+    // Fallback chain catches Finder, System Settings, Messages, and CoreServices AXDialog windows
+    if (AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &val) == kAXErrorSuccess && val) {
+        winEl = (AXUIElementRef)val;
+    } else if (AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute, &val) == kAXErrorSuccess && val) {
+        winEl = (AXUIElementRef)val;
+    } else if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &val) == kAXErrorSuccess && val) {
+        if (CFGetTypeID(val) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)val;
+            CFIndex n = MIN(CFArrayGetCount(arr), (CFIndex)12);
+            for (CFIndex i = 0; i < n; ++i) {
+                AXUIElementRef cand = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                if (!DKAXCopyBool(cand, kAXMinimizedAttribute) && !DKAXCopyBool(cand, CFSTR("AXFullScreen"))) {
+                    winEl = (AXUIElementRef)CFRetain(cand);
+                    break;
+                }
+            }
+        }
+        CFRelease(val);
+    }
+
+    BOOL canMinimize = NO;
+    CGWindowID wid = kCGNullWindowID;
+    CGRect axRect = CGRectZero;
+    NSString *title = nil;
+
+    if (winEl) {
+        BOOL isFullScreen = DKAXCopyBool(winEl, CFSTR("AXFullScreen"));
+        BOOL isMinimized = DKAXCopyBool(winEl, kAXMinimizedAttribute);
+        AXUIElementRef minBtn = DKAXCopyMinimizeButtonForWindow(winEl);
+        BOOL btnEnabled = minBtn ? DKAXCopyBoolDefault(minBtn, kAXEnabledAttribute, YES) : NO;
+        if (minBtn) CFRelease(minBtn);
+        if (!isFullScreen && !isMinimized && btnEnabled) {
+            wid = DKWindowIDFromAXWindow(winEl);
+            DKAXCopyRect(winEl, &axRect);
+            title = DKAXCopyString(winEl, kAXTitleAttribute);
+            canMinimize = (wid != kCGNullWindowID && axRect.size.width >= 80.0 && axRect.size.height >= 60.0);
+        }
+        CFRelease(winEl);
+    }
+    CFRelease(appEl);
+
+    if (!canMinimize) return NO;
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf minimizeWindowWithID:wid
+                                   pid:pid
+                                 title:title
+                           fallbackRect:axRect
+                             shiftHeld:shift
+                           controlHeld:ctrl
+                            optionHeld:NO
+                           commandHeld:NO];
+    });
+    return YES;
+}
+
 
 @end
