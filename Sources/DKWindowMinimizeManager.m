@@ -656,6 +656,12 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         AXError err = AXUIElementCopyElementAtPosition(appEl, (float)pt.x, (float)pt.y, &hitEl);
         CFRelease(appEl);
 
+        if ((err != kAXErrorSuccess || !hitEl)) {
+            AXUIElementRef sysWide = AXUIElementCreateSystemWide();
+            AXUIElementSetMessagingTimeout(sysWide, 0.10f);
+            err = AXUIElementCopyElementAtPosition(sysWide, (float)pt.x, (float)pt.y, &hitEl);
+            CFRelease(sysWide);
+        }
 
         if (err == kAXErrorSuccess && hitEl) {
             AXUIElementRef btnCand = NULL;
