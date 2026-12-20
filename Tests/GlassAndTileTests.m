@@ -60,22 +60,29 @@ int main(int argc, const char *argv[]) {
         assert(CGImageGetHeight(extractedCG) >= 256);
 
         // 2c. Verify launch bounce & attention bounce progression and smooth landing
-        [tile startLaunchBounceAtMs:1000.0];
-        assert([tile updateBounceAtMs:1350.0] == YES);
-        assert(tile.bounceHeight > 0.99f);
-        [tile requestStopBounceAtMs:1400.0];
-        assert([tile updateBounceAtMs:1650.0] == YES);
-        assert([tile updateBounceAtMs:1705.0] == NO);
-        assert(tile.bounceHeight == 0.0f);
+        // CI VMs often report Reduce Motion = ON, in which case Cove (correctly) never starts bounces.
+        if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            [tile startLaunchBounceAtMs:1000.0];
+            assert([tile updateBounceAtMs:1350.0] == YES);
+            assert(tile.bounceHeight > 0.99f);
+            [tile requestStopBounceAtMs:1400.0];
+            assert([tile updateBounceAtMs:1650.0] == YES);
+            assert([tile updateBounceAtMs:1705.0] == NO);
+            assert(tile.bounceHeight == 0.0f);
 
-        [tile startAttentionBounceCritical:YES atMs:2000.0];
-        assert([tile updateBounceAtMs:2250.0] == YES);
-        assert(tile.bounceHeight > 0.99f); // 1st bounce peak at 250ms
-        assert([tile updateBounceAtMs:2663.0] == YES);
-        assert(tile.bounceHeight > 0.45f && tile.bounceHeight < 0.55f); // 2nd damped bounce peak
-        [tile requestStopBounceAtMs:2700.0];
-        assert([tile updateBounceAtMs:3100.0] == NO); // lands cleanly in rest phase
-        assert(tile.bounceHeight == 0.0f);
+            [tile startAttentionBounceCritical:YES atMs:2000.0];
+            assert([tile updateBounceAtMs:2250.0] == YES);
+            assert(tile.bounceHeight > 0.99f); // 1st bounce peak at 250ms
+            assert([tile updateBounceAtMs:2663.0] == YES);
+            assert(tile.bounceHeight > 0.45f && tile.bounceHeight < 0.55f); // 2nd damped bounce peak
+            [tile requestStopBounceAtMs:2700.0];
+            assert([tile updateBounceAtMs:3100.0] == NO); // lands cleanly in rest phase
+            assert(tile.bounceHeight == 0.0f);
+        } else {
+            [tile startLaunchBounceAtMs:1000.0];
+            assert([tile updateBounceAtMs:1350.0] == NO); // Reduce Motion suppresses bounce entirely
+            assert(tile.bounceHeight == 0.0f);
+        }
 
         // 2c-bis. Verify Apps/Launchpad/Mission Control/Finder suppress launch bounce (0x100015048..0x10001517c)
         DKTile *appsTile = [[DKTile alloc] initWithKind:DKTileKindApplication];
