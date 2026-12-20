@@ -106,3 +106,87 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 - (nullable NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 @end
 
+@interface DKDockHostView : NSView <NSDraggingDestination>
+@property (nonatomic, weak, nullable) id<DKDockHostViewDelegate> delegate;
+@property (nonatomic, strong) DKTilesOverlayView *tilesOverlayView;
+@property (nonatomic, readonly) CALayer *tilesContainerLayer;
+@property (nonatomic, weak, nullable) NSView *floorHitView;
+@property (nonatomic, assign) NSRect interactiveHitRect;
+@end
+
+@implementation DKDockHostView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        self.layer.masksToBounds = NO;
+        _tilesOverlayView = [[DKTilesOverlayView alloc] initWithFrame:self.bounds];
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    }
+    return self;
+}
+
+- (CALayer *)tilesContainerLayer {
+    return self.tilesOverlayView.layer;
+}
+
+- (BOOL)isOpaque { return NO; }
+- (BOOL)acceptsFirstMouse:(nullable NSEvent *)event { (void)event; return YES; }
+
+- (nullable NSView *)hitTest:(NSPoint)point {
+    // Pass clicks through transparent empty area above/around the Dock bar,
+    // while covering the full enlarged icon height during magnification/bounce.
+    if (!NSIsEmptyRect(self.interactiveHitRect)) {
+        if (!NSPointInRect(point, self.interactiveHitRect)) {
+            return nil;
+        }
+    } else if (self.floorHitView) {
+        NSRect hitZone = NSInsetRect(self.floorHitView.frame, -12.0, -32.0);
+        if (!NSPointInRect(point, hitZone)) {
+            return nil;
+        }
+    }
+    return [super hitTest:point];
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *ta in self.trackingAreas) {
+        [self removeTrackingArea:ta];
+    }
+    NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                                          owner:self
+                                                       userInfo:nil];
+    [self addTrackingArea:area];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint sp = [self.window convertPointToScreen:event.locationInWindow];
+    [self.delegate dockViewMouseMovedAtScreenPoint:sp];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    NSPoint sp = [self.window convertPointToScreen:event.locationInWindow];
+    [self.delegate dockViewMouseMovedAtScreenPoint:sp];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    [self.delegate dockViewMouseExited];
+}
+
+- (void)mouseDown:(NSEvent *)event { [self.delegate dockViewMouseDown:event]; }
+- (void)mouseDragged:(NSEvent *)event { [self.delegate dockViewMouseDragged:event]; }
+- (void)mouseUp:(NSEvent *)event { [self.delegate dockViewMouseUp:event]; }
+- (void)rightMouseDown:(NSEvent *)event { [self.delegate dockViewRightMouseDown:event]; }
+- (void)scrollWheel:(NSEvent *)event { [self.delegate dockViewScrollWheel:event]; }
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender { return [self.delegate dockViewDraggingUpdated:sender]; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender { return [self.delegate dockViewDraggingUpdated:sender]; }
+- (void)draggingExited:(id<NSDraggingInfo>)sender { [self.delegate dockViewDraggingExited:sender]; }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender { return [self.delegate dockViewPerformDragOperation:sender]; }
+
+@end
+
