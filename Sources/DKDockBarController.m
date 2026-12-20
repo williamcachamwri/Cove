@@ -1753,6 +1753,28 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 #pragma mark - DKWindowMinimizeManagerDelegate (1:1 Genie Minimize / Unminimize Tiles)
 
 - (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+     didChangeHiddenByMinimize:(BOOL)hiddenByMinimize
+                        forPID:(pid_t)pid {
+    (void)manager;
+    [self.model setPID:pid hiddenByMinimize:hiddenByMinimize];
+}
+
+- (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+    didUpdateAnimationProgress:(float)progress
+                   forWindowID:(CGWindowID)windowID {
+    (void)manager;
+    if (self.model.preferences.minimizeToApplication) return;
+    DKTile *tile = [self.model minimizedWindowTileForWindowID:windowID];
+    if (!tile) return;
+    float reveal = 0.0f;
+    if (progress > 0.86f) {
+        float f = fminf(1.0f, fmaxf(0.0f, (progress - 0.86f) / 0.12f));
+        reveal = f * f * (3.0f - 2.0f * f);
+    }
+    tile.minimizeRevealOpacity = reveal;
+}
+
+- (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
                   didAddEntry:(DKMinimizedWindowEntry *)entry
                      animated:(BOOL)animated {
     (void)manager;
