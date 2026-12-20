@@ -8,6 +8,7 @@
 #import "DKDockBarController.h"
 #import "DKGenieOverlayController.h"
 #import "DKMinimizeStage.h"
+#import "DKWindowMinimizeManager.h"
 #import "CoveSwiftUI-Swift.h"
 
 int main(int argc, const char *argv[]) {
@@ -906,10 +907,19 @@ int main(int argc, const char *argv[]) {
             } else {
                 printf("  DKMinimizeStage geometry test passed (Screen Recording not granted: live capture skipped)\n");
             }
+            DKMinimizedWindowEntry *flagEntry = [[DKMinimizedWindowEntry alloc] init];
+            assert(flagEntry.minimizedByAX == NO && flagEntry.pendingAXMinimize == NO);
 
             // 22. Synchronized multi-window batch Genie (6 concurrent animations with background-prepared
-            //     Metal textures, single Frame-0 callback, dynamic vertexRing capacity).
+            //     Metal textures, single Frame-0 callback, dynamic vertexRing capacity) & tight Dock cover rect.
             {
+                [ctrl.dockWindow orderFrontRegardless];
+                [ctrl relayoutImmediate];
+                CGRect dockCoverQ = [ctrl windowMinimizeManagerDockCoverRectQuartz:ctrl.windowMinimizeManager];
+                [ctrl.dockWindow orderOut:nil];
+                assert(dockCoverQ.size.width > 40.0 && dockCoverQ.size.height > 20.0);
+                assert(dockCoverQ.size.height < ctrl.dockWindow.frame.size.height);
+
                 CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
                 CGContextRef bctx = CGBitmapContextCreate(NULL, 640, 420, 8, 640 * 4, cs,
                                                           kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
@@ -962,7 +972,7 @@ int main(int argc, const char *argv[]) {
                 assert(completedCount == 6);
                 [batchOverlay cancelAll];
                 CGImageRelease(sampleImg);
-                printf("  Synchronized 6-window batch Genie test passed\n");
+                printf("  Synchronized 6-window batch Genie & tight Dock cover rect test passed\n");
             }
         }
         [ctrl stop];

@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, nullable) NSImage *appIcon;
 @property (nonatomic, assign) BOOL hiddenByAppHide;       // YES when hidden via [app hide] (0 system Dock animation!)
 @property (nonatomic, assign) BOOL hiddenByOffscreenPark; // YES when single window of multi-window app is corner-parked (0 system Dock animation!)
+@property (nonatomic, assign) BOOL minimizedByAX;          // YES when the window is genuinely AXMinimized; the stock Dock's own animation was hidden by DKMinimizeStage
+@property (nonatomic, assign) BOOL pendingAXMinimize;      // YES while Cove is still driving AXMinimized for this window (sync must not touch the entry)
 @property (nonatomic, assign) CGPoint parkedQuartzPoint;
 @property (nonatomic, assign) CFTimeInterval parkedAt;
 @property (nonatomic, assign) BOOL animating;
@@ -37,6 +39,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (DKMinimizeEffect)windowMinimizeManagerEffect:(DKWindowMinimizeManager *)manager;
 - (BOOL)windowMinimizeManagerMinimizeToApp:(DKWindowMinimizeManager *)manager;
 @optional
+// Cove's own dock window and the Quartz rect of its visible glass. DKMinimizeStage re-captures that
+// band without the dock window so the live dock never blurs a baked copy of itself.
+- (CGWindowID)windowMinimizeManagerDockWindowID:(DKWindowMinimizeManager *)manager;
+- (CGRect)windowMinimizeManagerDockCoverRectQuartz:(DKWindowMinimizeManager *)manager;
 - (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
      didChangeHiddenByMinimize:(BOOL)hiddenByMinimize
                         forPID:(pid_t)pid;

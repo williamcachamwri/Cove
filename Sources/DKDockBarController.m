@@ -3688,6 +3688,41 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     return [DKGenieOverlayController quartzRectFromAppKitRect:appKitScreenRect];
 }
 
+- (CGWindowID)windowMinimizeManagerDockWindowID:(DKWindowMinimizeManager *)manager {
+    (void)manager;
+    NSInteger n = self.dockWindow.windowNumber;
+    return (n > 0 && self.dockWindow.isVisible) ? (CGWindowID)n : kCGNullWindowID;
+}
+
+- (CGRect)windowMinimizeManagerDockCoverRectQuartz:(DKWindowMinimizeManager *)manager {
+    (void)manager;
+    if (!self.dockWindow.isVisible) return CGRectZero;
+    NSRect winF = self.dockWindow.frame;
+    DKFloatRect ff = self.lastLayout.floorFrame;
+    if (DKFloatRectWidth(ff) > 10.0f && DKFloatRectHeight(ff) > 10.0f) {
+        // Cover only the visible Liquid Glass floor + shadow/magnification band instead of the
+        // full 345pt transparent host window so the stage patch avoids overlapping desktop windows.
+        NSRect cover = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
+        CGFloat pad = 28.0;
+        CGFloat magExtra = (self.lastLayout.currentFish > 1.0f) ? MIN(96.0, (CGFloat)self.lastLayout.currentFish + 12.0) : 16.0;
+        cover = NSInsetRect(cover, -pad, -pad);
+        DKOrientation orient = self.model.preferences.orientation;
+        if (orient == DKOrientationBottom) {
+            cover.size.height += magExtra;
+        } else if (orient == DKOrientationLeft) {
+            cover.size.width += magExtra;
+        } else if (orient == DKOrientationRight) {
+            cover.origin.x -= magExtra;
+            cover.size.width += magExtra;
+        }
+        cover = NSIntersectionRect(cover, winF);
+        if (!NSIsEmptyRect(cover)) {
+            return [DKGenieOverlayController quartzRectFromAppKitRect:cover];
+        }
+    }
+    return [DKGenieOverlayController quartzRectFromAppKitRect:winF];
+}
+
 - (DKOrientation)windowMinimizeManagerDockOrientation:(DKWindowMinimizeManager *)manager {
     (void)manager;
     return self.model.preferences.orientation;
