@@ -664,5 +664,55 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self endContextMenuFreeze];
 }
 
+- (void)startFishing {
+    if (self.isMagnificationFrozen) return;
+    DKPreferences *p = self.model.preferences;
+    if (!p.magnification || p.largeSize <= p.tileSize || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        return;
+    }
+    if (self.fishAnim.to >= 0.999f) return;
+    double nowMs = CACurrentMediaTime() * 1000.0;
+    double dur = DKFisheyeDurationMs(self.lastLayout.largeSize, self.lastLayout.tileSize, self.lastLayout.currentFish, self.draggedTile != nil);
+    DKFloatAnimAnimateTo(&_fishAnim, 1.0f, nowMs, dur);
+    [self wakeupAnimationLoop];
+}
+
+- (void)stopFishing {
+    if (self.isMagnificationFrozen) return;
+    if (self.fishAnim.to <= 0.001f && self.fishAnim.now <= 0.001f) return;
+    double nowMs = CACurrentMediaTime() * 1000.0;
+    double dur = DKFisheyeDurationMs(self.lastLayout.tileSize, self.lastLayout.tileSize, self.lastLayout.currentFish, self.draggedTile != nil);
+    DKFloatAnimAnimateTo(&_fishAnim, 0.0f, nowMs, dur);
+    [self wakeupAnimationLoop];
+}
+
+- (void)startAutoShow {
+    if (self.autoHideRevealed && self.autoHideAnim.to <= 0.001f) return;
+    self.autoHideRevealed = YES;
+    double nowMs = CACurrentMediaTime() * 1000.0;
+    float totalTravel = self.lastLayout.insets.distanceTop + self.lastLayout.tileSize + self.lastLayout.insets.distanceBottom + self.lastLayout.currentFish;
+    double dur = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion
+        ? 0.0
+        : DKAutoHideDurationMs(self.lastLayout.autoHideOffset, 0.0f, [self.model.preferences effectiveAutoHideSpeedMs]);
+    if (totalTravel <= 0.0f) dur = 220.0;
+    DKFloatAnimAnimateTo(&_autoHideAnim, 0.0f, nowMs, dur);
+    [self wakeupAnimationLoop];
+}
+
+- (void)startAutoHide {
+    if (!self.model.preferences.autohide) return;
+    if (self.isMagnificationFrozen || self.stackController.isExpanded || self.draggedTile != nil || self.draggingSeparatorResize) return;
+    self.autoHideRevealed = NO;
+    double nowMs = CACurrentMediaTime() * 1000.0;
+    float totalTravel = self.lastLayout.insets.distanceTop + self.lastLayout.tileSize + self.lastLayout.insets.distanceBottom + self.lastLayout.currentFish;
+    double dur = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion
+        ? 0.0
+        : DKAutoHideDurationMs(self.lastLayout.autoHideOffset, totalTravel, [self.model.preferences effectiveAutoHideSpeedMs]);
+    DKFloatAnimAnimateTo(&_autoHideAnim, 1.0f, nowMs, dur);
+    [self stopFishing];
+    [self.labelWindow hideTooltip];
+    [self wakeupAnimationLoop];
+}
+
 
 @end
