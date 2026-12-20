@@ -116,6 +116,9 @@ typedef enum DKMenuCommand {
     DKMenuCommandMinimizeWindow     = 20008,
     DKMenuCommandOpenAccessibility  = 20009,
     DKMenuCommandOpenScreenCapture  = 20010,
+    DKMenuCommandToggleMessagesPill = 20011,
+    DKMenuCommandOpenCoveSettings   = 20012,
+    DKMenuCommandOpenOnboarding     = 20013,
     DKMenuCommandQuitDockClone      = 20099,
 } DKMenuCommand;
 

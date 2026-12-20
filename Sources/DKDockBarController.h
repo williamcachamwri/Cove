@@ -7,12 +7,14 @@
 #import "DKSystemObserver.h"
 #import "DKNowPlayingMonitor.h"
 #import "DKMiniPlayerLayer.h"
+#import "DKMessagesMonitor.h"
+#import "DKMessagesPillLayer.h"
 #import "DKWindowMinimizeManager.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 // Mirrors DockBar + DockAnimationThread + DockVisibility + DragController + TileDragWindow.
-@interface DKDockBarController : NSObject <DKDockModelDelegate, DKActionsDelegate, DKSystemObserverDelegate, DKNowPlayingMonitorDelegate, DKWindowMinimizeManagerDelegate, NSMenuDelegate>
+@interface DKDockBarController : NSObject <DKDockModelDelegate, DKActionsDelegate, DKSystemObserverDelegate, DKNowPlayingMonitorDelegate, DKMessagesMonitorDelegate, DKWindowMinimizeManagerDelegate, NSMenuDelegate>
 
 @property (nonatomic, strong, readonly) DKDockModel *model;
 @property (nonatomic, strong, readonly) DKActions *actions;
@@ -20,6 +22,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, readonly) DKSystemObserver *systemObserver;
 @property (nonatomic, strong, readonly) DKNowPlayingMonitor *nowPlayingMonitor;
 @property (nonatomic, strong, readonly) DKMiniPlayerLayer *miniPlayerLayer;
+@property (nonatomic, strong, readonly) DKMessagesMonitor *messagesMonitor;
+@property (nonatomic, strong, readonly) DKMessagesPillLayer *messagesPillLayer;
 @property (nonatomic, strong, readonly) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readonly) NSPanel *dockWindow;
 @property (nonatomic, strong, readonly) DKGlassFloorView *floorView;
@@ -28,6 +32,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) float currentFishCenter;
 @property (nonatomic, readonly) CGFloat miniPlayerRevealProgress;
 @property (nonatomic, readonly) CGRect miniPlayerCurrentFrame;
+@property (nonatomic, readonly) CGFloat messagesPillRevealProgress;
+@property (nonatomic, readonly) CGRect messagesPillCurrentFrame;
+@property (nonatomic, copy, nullable) void (^onRequestOpenSettings)(void);
+@property (nonatomic, copy, nullable) void (^onRequestOpenOnboarding)(void);
 
 - (instancetype)initWithModel:(DKDockModel *)model;
 - (void)start;

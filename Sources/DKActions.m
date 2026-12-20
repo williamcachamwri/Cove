@@ -151,6 +151,10 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     mpIt.state = p.showMiniPlayer ? NSControlStateValueOn : NSControlStateValueOff;
     [menu addItem:mpIt];
 
+    NSMenuItem *msgIt = [self itemWithTitle:NSLocalizedString(@"Show Unread Messages Avatars", nil) tag:DKMenuCommandToggleMessagesPill keyEquivalent:@"" alternate:NO];
+    msgIt.state = p.showMessagesPill ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:msgIt];
+
     [menu addItem:NSMenuItem.separatorItem];
     if (!AXIsProcessTrusted()) {
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Enable Accessibility for Genie Minimize…", nil)
@@ -166,9 +170,11 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }
     [menu addItem:[self itemWithTitle:NSLocalizedString(@"Add Spacer", nil) tag:DKMenuCommandAddSpacer keyEquivalent:@"" alternate:NO]];
     [menu addItem:[self itemWithTitle:NSLocalizedString(@"Import Layout from macOS Dock…", nil) tag:DKMenuCommandImportFromDock keyEquivalent:@"" alternate:NO]];
-    [menu addItem:[self itemWithTitle:NSLocalizedString(@"Dock Settings…", nil) tag:DKMenuCommandDockSettings keyEquivalent:@"" alternate:NO]];
+    [menu addItem:[self itemWithTitle:NSLocalizedString(@"Cove Settings…", nil) tag:DKMenuCommandOpenCoveSettings keyEquivalent:@"" alternate:NO]];
+    [menu addItem:[self itemWithTitle:NSLocalizedString(@"Welcome Tour…", nil) tag:DKMenuCommandOpenOnboarding keyEquivalent:@"" alternate:NO]];
+    [menu addItem:[self itemWithTitle:NSLocalizedString(@"System Dock Settings…", nil) tag:DKMenuCommandDockSettings keyEquivalent:@"" alternate:NO]];
     [menu addItem:NSMenuItem.separatorItem];
-    [menu addItem:[self itemWithTitle:NSLocalizedString(@"Quit DockClone", nil) tag:DKMenuCommandQuitDockClone keyEquivalent:@"" alternate:NO]];
+    [menu addItem:[self itemWithTitle:NSLocalizedString(@"Quit Cove", nil) tag:DKMenuCommandQuitDockClone keyEquivalent:@"" alternate:NO]];
 
     return menu;
 }
@@ -769,6 +775,24 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
             p.showMiniPlayer = !p.showMiniPlayer;
             [p save];
             if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandToggleMessagesPill:
+            p.showMessagesPill = !p.showMessagesPill;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandOpenCoveSettings:
+            if ([self.delegate respondsToSelector:@selector(actionsDidRequestOpenSettings:)]) {
+                [self.delegate actionsDidRequestOpenSettings:self];
+            }
+            return YES;
+
+        case DKMenuCommandOpenOnboarding:
+            if ([self.delegate respondsToSelector:@selector(actionsDidRequestOpenOnboarding:)]) {
+                [self.delegate actionsDidRequestOpenOnboarding:self];
+            }
             return YES;
 
         case DKMenuCommandAddSpacer:

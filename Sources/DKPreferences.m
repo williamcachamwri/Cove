@@ -1,6 +1,6 @@
 #import "DKPreferences.h"
 
-NSString * const DKPreferencesDomain = @"com.dockclone.Dock";
+NSString * const DKPreferencesDomain = @"com.william.cove";
 NSString * const DKPreferencesDidChangeNotification = @"DKPreferencesDidChangeNotification";
 
 static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
@@ -118,6 +118,9 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _showProcessIndicators = YES;
         _showRecents = YES;
         _showMiniPlayer = YES;
+        _showMessagesPill = YES;
+        _maxMessagesAvatars = 2;
+        _hasCompletedOnboarding = NO;
         _minimizeToApplication = NO;
         _showHidden = NO;
         _enablePressScale = NO;
@@ -139,13 +142,26 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     NSUserDefaults *d = self.defaults;
     BOOL initialized = [d boolForKey:@"dk.initialized"];
     if (!initialized) {
-        // First run: import live macOS Dock layout and preferences (read-only)
-        if (![self importFromSystemDockReplacingLayout:YES]) {
-            [self populateFallbackDefaults];
+        // Seamless one-time migration when upgrading from legacy com.dockclone.Dock domain
+        NSDictionary<NSString *, id> *legacy = ([self.domain isEqualToString:DKPreferencesDomain])
+            ? [NSUserDefaults.standardUserDefaults persistentDomainForName:@"com.dockclone.Dock"]
+            : nil;
+        if ([legacy isKindOfClass:[NSDictionary class]] && [legacy[@"dk.initialized"] boolValue]) {
+            for (NSString *k in legacy) {
+                if ([k isEqualToString:@"has-completed-onboarding"]) continue;
+                [d setObject:legacy[k] forKey:k];
+            }
+            [d setBool:YES forKey:@"dk.initialized"];
+            [d synchronize];
+        } else {
+            // First run: import live macOS Dock layout and preferences (read-only)
+            if (![self importFromSystemDockReplacingLayout:YES]) {
+                [self populateFallbackDefaults];
+            }
+            [d setBool:YES forKey:@"dk.initialized"];
+            [self save];
+            return;
         }
-        [d setBool:YES forKey:@"dk.initialized"];
-        [self save];
-        return;
     }
 
     if ([d objectForKey:@"orientation"]) {
@@ -169,6 +185,12 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     if ([d objectForKey:@"show-process-indicators"]) self.showProcessIndicators = [d boolForKey:@"show-process-indicators"];
     if ([d objectForKey:@"show-recents"]) self.showRecents = [d boolForKey:@"show-recents"];
     if ([d objectForKey:@"show-mini-player"]) self.showMiniPlayer = [d boolForKey:@"show-mini-player"];
+    if ([d objectForKey:@"show-messages-pill"]) self.showMessagesPill = [d boolForKey:@"show-messages-pill"];
+    if ([d objectForKey:@"max-messages-avatars"]) {
+        NSInteger m = [d integerForKey:@"max-messages-avatars"];
+        self.maxMessagesAvatars = MIN(3, MAX(1, m));
+    }
+    if ([d objectForKey:@"has-completed-onboarding"]) self.hasCompletedOnboarding = [d boolForKey:@"has-completed-onboarding"];
     if ([d objectForKey:@"minimize-to-application"]) self.minimizeToApplication = [d boolForKey:@"minimize-to-application"];
     if ([d objectForKey:@"showhidden"]) self.showHidden = [d boolForKey:@"showhidden"];
     if ([d objectForKey:@"press-scale"]) self.enablePressScale = [d boolForKey:@"press-scale"];
@@ -205,6 +227,9 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     [d setBool:self.showProcessIndicators forKey:@"show-process-indicators"];
     [d setBool:self.showRecents forKey:@"show-recents"];
     [d setBool:self.showMiniPlayer forKey:@"show-mini-player"];
+    [d setBool:self.showMessagesPill forKey:@"show-messages-pill"];
+    [d setInteger:MIN(3, MAX(1, self.maxMessagesAvatars)) forKey:@"max-messages-avatars"];
+    [d setBool:self.hasCompletedOnboarding forKey:@"has-completed-onboarding"];
     [d setBool:self.minimizeToApplication forKey:@"minimize-to-application"];
     [d setBool:self.showHidden forKey:@"showhidden"];
     [d setBool:self.enablePressScale forKey:@"press-scale"];

@@ -199,6 +199,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, readwrite) DKSystemObserver *systemObserver;
 @property (nonatomic, strong, readwrite) DKNowPlayingMonitor *nowPlayingMonitor;
 @property (nonatomic, strong, readwrite) DKMiniPlayerLayer *miniPlayerLayer;
+@property (nonatomic, strong, readwrite) DKMessagesMonitor *messagesMonitor;
+@property (nonatomic, strong, readwrite) DKMessagesPillLayer *messagesPillLayer;
 @property (nonatomic, strong, readwrite) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readwrite) NSPanel *dockWindow;
 @property (nonatomic, strong) DKDockHostView *hostView;
@@ -215,6 +217,15 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign) BOOL lastMiniPlayerWasPlaying;
 @property (nonatomic, assign) DKMiniPlayerHitRegion miniPlayerPressedRegion;
 @property (nonatomic, strong, nullable) NSTimer *miniPlayerHideTimer;
+
+// Inline Messages unread avatars pill spring reveal/collapse & interaction state
+@property (nonatomic, assign) double messagesPillSpringPos;
+@property (nonatomic, assign) double messagesPillSpringVel;
+@property (nonatomic, assign) double messagesPillTarget;
+@property (nonatomic, assign, readwrite) CGRect messagesPillCurrentFrame;
+@property (nonatomic, assign) NSInteger hoveredMessagesAvatarIndex;
+@property (nonatomic, assign) NSInteger pressedMessagesAvatarIndex;
+@property (nonatomic, assign) NSUInteger lastMessagesDisplayedCount;
 
 // Live system observer snapshots (badges + modal/attention bounce PIDs)
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByBundleID;
@@ -281,11 +292,19 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         _systemObserver.delegate = self;
         _nowPlayingMonitor = [[DKNowPlayingMonitor alloc] init];
         _nowPlayingMonitor.delegate = self;
+        _messagesMonitor = [[DKMessagesMonitor alloc] init];
+        _messagesMonitor.delegate = self;
+        _messagesMonitor.maxThreads = (NSUInteger)MAX(1, MIN(3, model.preferences.maxMessagesAvatars));
         _windowMinimizeManager = [[DKWindowMinimizeManager alloc] init];
         _windowMinimizeManager.delegate = self;
         _miniPlayerLayer = [[DKMiniPlayerLayer alloc] init];
         _miniPlayerLayer.hidden = YES;
         _miniPlayerLayer.zPosition = 2.0;
+        _messagesPillLayer = [[DKMessagesPillLayer alloc] init];
+        _messagesPillLayer.hidden = YES;
+        _messagesPillLayer.zPosition = -1.0;
+        _hoveredMessagesAvatarIndex = -1;
+        _pressedMessagesAvatarIndex = -1;
         _labelWindow = [[DKLabelWindow alloc] init];
         _liveBadgesByBundleID = @{};
         _liveBadgesByTitle = @{};
@@ -297,6 +316,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         _autoHideRevealed = !model.preferences.autohide;
 
         [self createDockWindow];
+        [self.hostView.tilesContainerLayer addSublayer:_messagesPillLayer];
         [self.hostView.tilesContainerLayer addSublayer:_miniPlayerLayer];
         [self setupDisplayLink];
     }
@@ -375,6 +395,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self.systemObserver start];
     [self.nowPlayingMonitor startMonitoring];
     if (self.model.observeSystem) {
+        [self.messagesMonitor startMonitoring];
         [self.windowMinimizeManager start];
     }
     [self syncTileSublayers];
@@ -415,6 +436,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self.stackController dismiss];
     [self.labelWindow hideTooltip];
     [self.nowPlayingMonitor stopMonitoring];
+    [self.messagesMonitor stopMonitoring];
     [self.windowMinimizeManager stop];
     [self.systemObserver stop];
     [self.model stop];
@@ -439,11 +461,17 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (self.miniPlayerLayer) {
         [wanted addObject:self.miniPlayerLayer];
     }
+    if (self.messagesPillLayer) {
+        [wanted addObject:self.messagesPillLayer];
+    }
     NSArray<CALayer *> *existing = [self.hostView.tilesContainerLayer.sublayers copy];
     for (CALayer *sub in existing) {
         if (![wanted containsObject:sub]) {
             [sub removeFromSuperlayer];
         }
+    }
+    if (self.messagesPillLayer && self.messagesPillLayer.superlayer != self.hostView.tilesContainerLayer) {
+        [self.hostView.tilesContainerLayer addSublayer:self.messagesPillLayer];
     }
     for (DKTile *t in tiles) {
         if (t.layer.superlayer != self.hostView.tilesContainerLayer) {
@@ -457,6 +485,42 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (CGFloat)miniPlayerRevealProgress {
     return (CGFloat)self.miniPlayerSpringPos;
+}
+
+- (CGFloat)messagesPillRevealProgress {
+    return (CGFloat)self.messagesPillSpringPos;
+}
+
+#pragma mark - Inline Messages Unread Avatars Pill Lifecycle
+
+- (void)setMessagesPillVisible:(BOOL)visible {
+    double nextTarget = (visible && self.model.preferences.showMessagesPill) ? 1.0 : 0.0;
+    if (fabs(self.messagesPillTarget - nextTarget) < 0.001) return;
+    self.messagesPillTarget = nextTarget;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.messagesPillSpringPos = nextTarget;
+        self.messagesPillSpringVel = 0.0;
+        self.messagesPillLayer.revealProgress = (CGFloat)nextTarget;
+        [self applyLiveBadgesAndLayout:NO];
+        [self relayoutImmediate];
+        return;
+    }
+    self.lastFrameTimeSec = CACurrentMediaTime();
+    [self applyLiveBadgesAndLayout:NO];
+    [self wakeupAnimationLoop];
+}
+
+- (void)messagesMonitor:(DKMessagesMonitor *)monitor
+ didUpdateUnreadThreads:(NSArray<DKUnreadMessageThread *> *)threads {
+    (void)monitor;
+    self.messagesPillLayer.threads = threads;
+    if (threads.count > 0) {
+        self.lastMessagesDisplayedCount = threads.count;
+    }
+    BOOL shouldShow = self.model.preferences.showMessagesPill && (threads.count > 0);
+    [self setMessagesPillVisible:shouldShow];
+    [self applyLiveBadgesAndLayout:NO];
+    [self relayoutImmediate];
 }
 
 #pragma mark - Inline Mini Player Lifecycle (Now Playing Show / Track Switch / Smooth Hide)
@@ -850,6 +914,32 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         anyAnimating = YES;
     }
 
+    // Advance critically-damped spring for inline Messages unread avatars pill
+    if (fabs(self.messagesPillSpringPos - self.messagesPillTarget) > 0.0008 || fabs(self.messagesPillSpringVel) > 0.002) {
+        BOOL opening = (self.messagesPillTarget > 0.5);
+        double stiffness = opening ? 210.0 : 185.0;
+        double damping   = opening ? 28.5  : 28.0;
+        double subDt = dt / 4.0;
+        for (int step = 0; step < 4; ++step) {
+            double force = -stiffness * (self.messagesPillSpringPos - self.messagesPillTarget) - damping * self.messagesPillSpringVel;
+            self.messagesPillSpringVel += force * subDt;
+            self.messagesPillSpringPos += self.messagesPillSpringVel * subDt;
+        }
+        if (self.messagesPillSpringPos < 0.0) {
+            self.messagesPillSpringPos = 0.0;
+            if (self.messagesPillTarget <= 0.001) self.messagesPillSpringVel = 0.0;
+        } else if (self.messagesPillSpringPos > 1.0) {
+            self.messagesPillSpringPos = 1.0;
+            if (self.messagesPillTarget >= 0.999) self.messagesPillSpringVel = 0.0;
+        }
+        if (fabs(self.messagesPillSpringPos - self.messagesPillTarget) < 0.0012 && fabs(self.messagesPillSpringVel) < 0.003) {
+            self.messagesPillSpringPos = self.messagesPillTarget;
+            self.messagesPillSpringVel = 0.0;
+        } else {
+            anyAnimating = YES;
+        }
+    }
+
     NSArray<DKTile *> *tiles = self.model.allTiles;
     size_t count = tiles.count;
     if (count == 0) return;
@@ -860,13 +950,31 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     float mpSqueeze = (float)fmin(1.0, fmax(0.0, self.miniPlayerSpringPos));
     float mpLiveUnits = includeMiniPlayer ? (mpScale * mpSqueeze) : 0.0f;
 
+    NSUInteger msgTileIdx = NSNotFound;
+    for (NSUInteger i = 0; i < count; ++i) {
+        if ([tiles[i].bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) {
+            msgTileIdx = i;
+            break;
+        }
+    }
+    NSUInteger msgAvatarCount = self.messagesPillLayer.threads.count > 0
+        ? self.messagesPillLayer.threads.count
+        : self.lastMessagesDisplayedCount;
+    BOOL includeMessagesPill = prefs.showMessagesPill &&
+                               (msgTileIdx != NSNotFound) &&
+                               (msgAvatarCount > 0) &&
+                               (self.messagesPillSpringPos > 0.002 || self.messagesPillTarget > 0.5);
+    float msgScale = (float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.88f + 0.14f;
+    float msgSqueeze = (float)fmin(1.0, fmax(0.0, self.messagesPillSpringPos));
+    float msgLiveUnits = includeMessagesPill ? (msgScale * msgSqueeze) : 0.0f;
+
     // Insert inline Mini Player right before mainSeparatorTile so it glides naturally inside the Dock bar
     size_t mpInsertIdx = count;
     if (includeMiniPlayer) {
         NSUInteger sepIdx = [tiles indexOfObject:self.model.mainSeparatorTile];
         mpInsertIdx = (sepIdx != NSNotFound) ? (size_t)sepIdx : (count > 1 ? count - 1 : count);
     }
-    size_t totalSlots = includeMiniPlayer ? (count + 1) : count;
+    size_t totalSlots = count + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0);
 
     DKTileLayoutInput *inputs = (DKTileLayoutInput *)calloc(totalSlots, sizeof(DKTileLayoutInput));
     DKTileLayoutOutput *outputs = (DKTileLayoutOutput *)calloc(totalSlots, sizeof(DKTileLayoutOutput));
@@ -877,11 +985,12 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 
     size_t slot = 0;
+    float extraUnitsSoFar = 0.0f;
     float insertUnitPos = 0.0f;
     for (size_t i = 0; i < count; ++i) {
         if (includeMiniPlayer && i == mpInsertIdx) {
             DKTile *sepTile = tiles[i];
-            insertUnitPos = sepTile.positionUnitAnim.now;
+            insertUnitPos = sepTile.positionUnitAnim.now + extraUnitsSoFar;
             inputs[slot].scale = mpScale;
             inputs[slot].squeeze = mpSqueeze;
             inputs[slot].positionUnit = insertUnitPos;
@@ -889,23 +998,37 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
             inputs[slot].notifyBounce = false;
             inputs[slot].fixedCrossSize = true;
             slot++;
+            extraUnitsSoFar += mpLiveUnits;
         }
         DKTile *t = tiles[i];
         if ([t tickAnimationsAtMs:nowMs]) {
             anyAnimating = YES;
         }
+        float tilePosUnit = t.positionUnitAnim.now + extraUnitsSoFar;
         inputs[slot].scale = t.scaleAnim.now;
         inputs[slot].squeeze = t.squeezeAnim.now;
-        inputs[slot].positionUnit = t.positionUnitAnim.now + ((includeMiniPlayer && i >= mpInsertIdx) ? mpLiveUnits : 0.0f);
+        inputs[slot].positionUnit = tilePosUnit;
         inputs[slot].bounceHeight = t.bounceHeight;
         inputs[slot].notifyBounce = (t.bounceMode == DKBounceModeInformational || t.bounceMode == DKBounceModeCritical);
         inputs[slot].fixedCrossSize = false;
         slot++;
+
+        if (includeMessagesPill && i == (size_t)msgTileIdx) {
+            float msgAvPos = tilePosUnit + t.scaleAnim.now * t.squeezeAnim.now;
+            inputs[slot].scale = msgScale;
+            inputs[slot].squeeze = msgSqueeze;
+            inputs[slot].positionUnit = msgAvPos;
+            inputs[slot].bounceHeight = 0.0f;
+            inputs[slot].notifyBounce = false;
+            inputs[slot].fixedCrossSize = true;
+            slot++;
+            extraUnitsSoFar += msgLiveUnits;
+        }
     }
     if (includeMiniPlayer && mpInsertIdx == count) {
         inputs[slot].scale = mpScale;
         inputs[slot].squeeze = mpSqueeze;
-        inputs[slot].positionUnit = insertUnitPos;
+        inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
         inputs[slot].fixedCrossSize = true;
         slot++;
     }
@@ -977,6 +1100,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
     size_t outIdx = 0;
     BOOL laidOutMiniPlayer = NO;
+    BOOL laidOutMessagesPill = NO;
     for (size_t i = 0; i < count; ++i) {
         if (includeMiniPlayer && i == mpInsertIdx) {
             DKFloatRect mfr = outputs[outIdx].frame;
@@ -1025,6 +1149,27 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
             [t.layer setPressScale:1.0 liftFraction:0.0 orientation:prefs.orientation];
         }
         outIdx++;
+
+        if (includeMessagesPill && i == (size_t)msgTileIdx) {
+            DKFloatRect afr = outputs[outIdx].frame;
+            CGRect localAvRect = CGRectMake(
+                afr.x0 - winRect.origin.x,
+                afr.y0 - winRect.origin.y,
+                DKFloatRectWidth(afr),
+                DKFloatRectHeight(afr)
+            );
+            CGRect pillUnion = CGRectUnion(localTileRect, localAvRect);
+            self.messagesPillCurrentFrame = pillUnion;
+            self.messagesPillLayer.revealProgress = (CGFloat)self.messagesPillSpringPos;
+            [self.messagesPillLayer layoutForPillRect:pillUnion
+                                    messagesTileFrame:localTileRect
+                                            tileInset:outputs[outIdx].tileInset
+                                          orientation:prefs.orientation
+                                       darkAppearance:dark
+                                                scale:scale];
+            laidOutMessagesPill = YES;
+            outIdx++;
+        }
     }
 
     if (!laidOutMiniPlayer) {
@@ -1032,12 +1177,27 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         self.miniPlayerLayer.revealProgress = 0.0;
         self.miniPlayerLayer.hidden = YES;
     }
+    if (!laidOutMessagesPill) {
+        self.messagesPillCurrentFrame = CGRectZero;
+        self.messagesPillLayer.revealProgress = 0.0;
+        self.messagesPillLayer.hidden = YES;
+    }
 
     [CATransaction commit];
 
-    // Keep tooltip pinned to hovered tile (or sleek single-line capsule on vertical Mini Player only;
-    // horizontal Bottom Mini Player already displays artwork + Title · Artist + controls inline!)
-    if (self.pointerInsideMiniPlayer && self.miniPlayerSpringPos > 0.5 && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && self.autoHideAnim.now < 0.2f) {
+    // Keep tooltip pinned to hovered tile, hovered unread Messages avatar, or vertical Mini Player
+    if (self.hoveredMessagesAvatarIndex >= 0 &&
+        (NSUInteger)self.hoveredMessagesAvatarIndex < self.messagesPillLayer.threads.count &&
+        self.messagesPillSpringPos > 0.5 && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && self.autoHideAnim.now < 0.2f) {
+        DKUnreadMessageThread *th = self.messagesPillLayer.threads[(NSUInteger)self.hoveredMessagesAvatarIndex];
+        CGRect avLocal = [self.messagesPillLayer avatarFrameInSuperlayerForIndex:self.hoveredMessagesAvatarIndex];
+        NSRect screenAv = NSOffsetRect(NSRectFromCGRect(avLocal), winRect.origin.x, winRect.origin.y);
+        [self.labelWindow showLabel:th.displayName
+                     secondaryLabel:th.previewText
+                        forTileRect:screenAv
+                        orientation:prefs.orientation
+                             screen:screen];
+    } else if (self.pointerInsideMiniPlayer && self.miniPlayerSpringPos > 0.5 && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && self.autoHideAnim.now < 0.2f) {
         if (prefs.orientation == DKOrientationBottom) {
             [self.labelWindow hideTooltip];
         } else {
@@ -1097,7 +1257,16 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
     BOOL inFloor = [self isLocalPointInFloor:localPt];
     BOOL inMiniPlayer = (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame));
-    DKTile *hit = inMiniPlayer ? nil : [self tileAtLocalPoint:localPt];
+    NSInteger msgAvatarIdx = -1;
+    if (!inMiniPlayer && self.messagesPillSpringPos > 0.35 && !CGRectIsEmpty(self.messagesPillLayer.frame) &&
+        CGRectContainsPoint(self.messagesPillLayer.frame, localPt)) {
+        CGPoint pillLocal = CGPointMake(localPt.x - self.messagesPillLayer.frame.origin.x,
+                                        localPt.y - self.messagesPillLayer.frame.origin.y);
+        msgAvatarIdx = [self.messagesPillLayer avatarIndexAtLocalPoint:pillLocal];
+    }
+    self.hoveredMessagesAvatarIndex = msgAvatarIdx;
+    self.messagesPillLayer.hoveredAvatarIndex = msgAvatarIdx;
+    DKTile *hit = (inMiniPlayer || msgAvatarIdx >= 0) ? nil : [self tileAtLocalPoint:localPt];
 
     if (inMiniPlayer) {
         self.pointerInsideMiniPlayer = YES;
@@ -1129,7 +1298,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         }
     }
 
-    if (inFloor || hit != nil || inMiniPlayer) {
+    if (inFloor || hit != nil || inMiniPlayer || msgAvatarIdx >= 0) {
         if (!self.pointerInsideDock) {
             self.pointerInsideDock = YES;
             if (!inMiniPlayer) {
@@ -1137,8 +1306,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
             }
         }
         if (!inMiniPlayer) {
-            // Cursor switches to resize arrow over separator hairline
-            if (hit && (hit.kind == DKTileKindSeparator || hit.kind == DKTileKindRecentSeparator)) {
+            if (msgAvatarIdx >= 0) {
+                [NSCursor.pointingHandCursor set];
+            } else if (hit && (hit.kind == DKTileKindSeparator || hit.kind == DKTileKindRecentSeparator)) {
                 if (self.model.preferences.orientation == DKOrientationBottom) {
                     [NSCursor.resizeUpDownCursor set];
                 } else {
@@ -1152,7 +1322,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         DKTile *labelTile = (hit && hit.kind != DKTileKindSeparator && hit.kind != DKTileKindRecentSeparator && hit.kind != DKTileKindSpacer) ? hit : nil;
         if (labelTile != self.hoveredTile) {
             self.hoveredTile = labelTile;
-            if (!labelTile && !inMiniPlayer) {
+            if (!labelTile && !inMiniPlayer && msgAvatarIdx < 0) {
                 [self.labelWindow hideTooltip];
             }
         }
@@ -1165,6 +1335,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 - (void)dockViewMouseExited {
     if (self.isMagnificationFrozen || self.draggedTile || self.draggingSeparatorResize) return;
     self.pointerInsideDock = NO;
+    self.hoveredMessagesAvatarIndex = -1;
+    self.messagesPillLayer.hoveredAvatarIndex = -1;
     if (self.pointerInsideMiniPlayer) {
         self.pointerInsideMiniPlayer = NO;
         self.miniPlayerLayer.hoveredRegion = DKMiniPlayerHitNone;
@@ -1189,7 +1361,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
     self.mouseDownScreenPt = screenPt;
 
-    // Interactive Mini Player controls (Previous / Play-Pause / Next / Artwork click -> open app)
+    // Interactive Mini Player controls (Previous / Play-Pause / Next / Like / Artwork click -> open app)
     if (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame)) {
         CGPoint mpLocal = CGPointMake(localPt.x - self.miniPlayerCurrentFrame.origin.x,
                                       localPt.y - self.miniPlayerCurrentFrame.origin.y);
@@ -1197,6 +1369,19 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         self.miniPlayerPressedRegion = reg;
         self.miniPlayerLayer.pressedRegion = reg;
         return;
+    }
+
+    // Interactive Messages unread contact avatars
+    if (self.messagesPillSpringPos > 0.35 && !CGRectIsEmpty(self.messagesPillLayer.frame) &&
+        CGRectContainsPoint(self.messagesPillLayer.frame, localPt)) {
+        CGPoint pillLocal = CGPointMake(localPt.x - self.messagesPillLayer.frame.origin.x,
+                                        localPt.y - self.messagesPillLayer.frame.origin.y);
+        NSInteger avIdx = [self.messagesPillLayer avatarIndexAtLocalPoint:pillLocal];
+        if (avIdx >= 0) {
+            self.pressedMessagesAvatarIndex = avIdx;
+            self.messagesPillLayer.pressedAvatarIndex = avIdx;
+            return;
+        }
     }
 
     DKTile *hit = [self tileAtLocalPoint:localPt];
@@ -1349,9 +1534,26 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                     [self.nowPlayingMonitor sendCommand:DKMediaCommandNextTrack];
                 } else if (pressedReg == DKMiniPlayerHitLike) {
                     [self.nowPlayingMonitor toggleFavorite];
+                    [self relayoutImmediate];
+                    [self wakeupAnimationLoop];
                 } else if (pressedReg == DKMiniPlayerHitArtwork) {
                     [self.nowPlayingMonitor activateSourceApplication];
                 }
+            }
+        }
+        return;
+    }
+
+    if (self.pressedMessagesAvatarIndex >= 0) {
+        NSInteger pressedAv = self.pressedMessagesAvatarIndex;
+        self.pressedMessagesAvatarIndex = -1;
+        self.messagesPillLayer.pressedAvatarIndex = -1;
+        if (self.messagesPillSpringPos > 0.35 && !CGRectIsEmpty(self.messagesPillLayer.frame)) {
+            CGPoint pillLocal = CGPointMake(localPt.x - self.messagesPillLayer.frame.origin.x,
+                                            localPt.y - self.messagesPillLayer.frame.origin.y);
+            NSInteger upAv = [self.messagesPillLayer avatarIndexAtLocalPoint:pillLocal];
+            if (upAv == pressedAv && (NSUInteger)upAv < self.messagesPillLayer.threads.count) {
+                [self.messagesMonitor openConversationForThread:self.messagesPillLayer.threads[(NSUInteger)upAv]];
             }
         }
         return;
@@ -1625,6 +1827,13 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         if (badge.length == 0 && t.label.length > 0) {
             badge = self.liveBadgesByTitle[t.label];
         }
+        // When the inline Messages unread avatars pill is active, each circular avatar carries
+        // its own crisp red unread dot so suppress the redundant corner badge on the Messages icon.
+        if ([t.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"] &&
+            self.model.preferences.showMessagesPill &&
+            self.messagesPillTarget > 0.5) {
+            badge = nil;
+        }
         BOOL same = (badge == nil && t.statusLabel == nil) ||
                     (badge != nil && [badge isEqualToString:t.statusLabel]);
         if (!same) {
@@ -1891,7 +2100,28 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     } else if (self.nowPlayingMonitor.currentSnapshot.playing) {
         [self setMiniPlayerVisible:YES];
     }
+    self.messagesMonitor.maxThreads = (NSUInteger)MAX(1, MIN(3, self.model.preferences.maxMessagesAvatars));
+    if (!self.model.preferences.showMessagesPill) {
+        [self setMessagesPillVisible:NO];
+    } else if (self.messagesMonitor.unreadThreads.count > 0) {
+        [self setMessagesPillVisible:YES];
+    }
+    [self applyLiveBadgesAndLayout:NO];
     [self relayoutImmediate];
+}
+
+- (void)actionsDidRequestOpenSettings:(DKActions *)actions {
+    (void)actions;
+    if (self.onRequestOpenSettings) {
+        self.onRequestOpenSettings();
+    }
+}
+
+- (void)actionsDidRequestOpenOnboarding:(DKActions *)actions {
+    (void)actions;
+    if (self.onRequestOpenOnboarding) {
+        self.onRequestOpenOnboarding();
+    }
 }
 
 - (void)actionsDidRequestQuitApp:(DKActions *)actions {

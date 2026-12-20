@@ -16,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)actions:(DKActions *)actions didRequestRestoreMinimizedWindowForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
 - (BOOL)actions:(DKActions *)actions didRequestRestoreHiddenAppForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
 - (void)actionsDidChangeDockPreferences:(DKActions *)actions;
+- (void)actionsDidRequestOpenSettings:(DKActions *)actions;
+- (void)actionsDidRequestOpenOnboarding:(DKActions *)actions;
 - (void)actionsDidRequestQuitApp:(DKActions *)actions;
 @end
 
