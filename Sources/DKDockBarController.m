@@ -1567,5 +1567,50 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     return anyAdded;
 }
 
+#pragma mark - DKDockModelDelegate & DKActionsDelegate
+
+- (void)dockModelDidChangeTiles:(DKDockModel *)model animate:(BOOL)animate {
+    (void)model;
+    [self syncTileSublayers];
+    [self applyLiveBadgesAndLayout:NO];
+    [self applyLiveAttention];
+    if (animate) {
+        [self wakeupAnimationLoop];
+    }
+    [self relayoutImmediate];
+}
+
+- (void)dockModel:(DKDockModel *)model tileDidStartLaunching:(DKTile *)tile {
+    (void)model;
+    if (self.model.preferences.launchAnimation) {
+        [tile startLaunchBounceAtMs:CACurrentMediaTime() * 1000.0];
+        [self wakeupAnimationLoop];
+    }
+}
+
+- (void)dockModel:(DKDockModel *)model tileDidFinishLaunching:(DKTile *)tile {
+    (void)model;
+    [tile requestStopBounceAtMs:CACurrentMediaTime() * 1000.0];
+    [self wakeupAnimationLoop];
+}
+
+- (void)dockModelDidUpdateIcons:(DKDockModel *)model {
+    (void)model;
+    [self relayoutImmediate];
+}
+
+- (void)actions:(DKActions *)actions didRequestBounceForTile:(DKTile *)tile {
+    (void)actions;
+    [tile startLaunchBounceAtMs:CACurrentMediaTime() * 1000.0];
+    [self wakeupAnimationLoop];
+}
+
+- (void)actions:(DKActions *)actions didRequestStopBounceForTile:(DKTile *)tile {
+    (void)actions;
+    [self.systemObserver acknowledgeAttentionForPID:tile.processPID bundleIdentifier:tile.bundleIdentifier];
+    [tile requestStopBounceAtMs:CACurrentMediaTime() * 1000.0];
+    [self wakeupAnimationLoop];
+}
+
 
 @end
