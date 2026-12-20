@@ -33,6 +33,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (DKOrientation)windowMinimizeManagerDockOrientation:(DKWindowMinimizeManager *)manager;
 - (DKMinimizeEffect)windowMinimizeManagerEffect:(DKWindowMinimizeManager *)manager;
 - (BOOL)windowMinimizeManagerMinimizeToApp:(DKWindowMinimizeManager *)manager;
+@optional
+- (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+     didChangeHiddenByMinimize:(BOOL)hiddenByMinimize
+                        forPID:(pid_t)pid;
+- (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+    didUpdateAnimationProgress:(float)progress
+                   forWindowID:(CGWindowID)windowID;
 @end
 
 // Manages macOS window minimization into DockClone with 1:1 reverse-engineered
