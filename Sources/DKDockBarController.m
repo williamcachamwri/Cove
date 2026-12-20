@@ -1473,5 +1473,42 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self endContextMenuFreeze];
 }
 
+- (void)dockViewScrollWheel:(NSEvent *)event {
+    if (self.contextMenuOpen) return;
+    NSEventPhase phase = event.phase;
+    if (phase == NSEventPhaseMayBegin || phase == NSEventPhaseBegan || phase == NSEventPhaseChanged) {
+        if (!self.twoFingerTouchActive) {
+            NSPoint screenPt = [self.dockWindow convertPointToScreen:event.locationInWindow];
+            self.twoFingerTouchActive = YES;
+            [self freezeFisheyeInPlaceAtScreenPoint:screenPt];
+            [self relayoutImmediate];
+        }
+        // Reset safety timeout so a swallowed NSEventPhaseCancelled never leaves the Dock stuck frozen
+        [self.twoFingerSafetyTimer invalidate];
+        __weak typeof(self) weakSelf = self;
+        self.twoFingerSafetyTimer = [NSTimer scheduledTimerWithTimeInterval:0.85 repeats:NO block:^(NSTimer * _Nonnull timer) {
+            (void)timer;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.twoFingerSafetyTimer = nil;
+            if (s.twoFingerTouchActive) {
+                s.twoFingerTouchActive = NO;
+                if (!s.isMagnificationFrozen) {
+                    [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+                }
+            }
+        }];
+    } else if (phase == NSEventPhaseEnded || phase == NSEventPhaseCancelled) {
+        [self.twoFingerSafetyTimer invalidate];
+        self.twoFingerSafetyTimer = nil;
+        if (self.twoFingerTouchActive) {
+            self.twoFingerTouchActive = NO;
+            if (!self.isMagnificationFrozen) {
+                [self reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+            }
+        }
+    }
+}
+
 
 @end
