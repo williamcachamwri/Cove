@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-20
+
+### Features
+- wire sleep recovery, responsive multi-pill layout, and retina glass icons (31c698c)
+- add per-cell app group badges and live dock badge aggregation (d9eb183)
+- add vnode folder watchers and parallel icon pre-warming in dock model (d1c31e9)
+- add wake recovery hooks for minimize, media, messages, and trash monitors (ec76d64)
+- add SkyLight glass sync, canonical icon cache, and zero-blur compositing (5ecb2ea)
+
+### Bug Fixes
+- guard folder bounce assertion under Reduce Motion in CI (df96e7c)
+
+### Other Changes
+- expand README with WindowServer, Liquid Glass, and subsystem internals (cae6ea3)
+- add regression tests for icon glass z-order, badges, vnodes, and wake (e6020ee)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.6] - 2026-12-20
 
 ### Features

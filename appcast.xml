@@ -6,6 +6,22 @@
     <description>Cove native macOS Liquid Glass Dock updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.7</title>
+      <sparkle:version>287</sparkle:version>
+      <sparkle:shortVersionString>1.0.7</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 20 Dec 2026 22:09:44 +0000</pubDate>
+      <description><![CDATA[
+        <style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h3 { font-size: 14px; margin: 12px 0 6px; } ul { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; }</style>
+        <h3>✨ Features</h3><ul><li>wire sleep recovery, responsive multi-pill layout, and retina glass icons (31c698c)</li><li>add per-cell app group badges and live dock badge aggregation (d9eb183)</li><li>add vnode folder watchers and parallel icon pre-warming in dock model (d1c31e9)</li><li>add wake recovery hooks for minimize, media, messages, and trash monitors (ec76d64)</li><li>add SkyLight glass sync, canonical icon cache, and zero-blur compositing (5ecb2ea)</li></ul><h3>🐛 Bug Fixes</h3><ul><li>guard folder bounce assertion under Reduce Motion in CI (df96e7c)</li></ul><h3>🔧 Other Changes</h3><ul><li>expand README with WindowServer, Liquid Glass, and subsystem internals (cae6ea3)</li><li>add regression tests for icon glass z-order, badges, vnodes, and wake (e6020ee)</li></ul><h3>Contributors</h3><ul><li>@williamcachamwri</li></ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/williamcachamwri/Cove/releases/download/v1.0.7/Cove-v1.0.7-arm64.dmg"
+        sparkle:edSignature="ujf67Zb/KzKEeCDuwxUXTB3uRnT3DlwTihMudXUYnGgX+f4mqTwM4Lihfh/3A8XPYOWm9PvqJfLi01IEK+R4AA=="
+        length="4797855"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.0.6</title>
       <sparkle:version>277</sparkle:version>
       <sparkle:shortVersionString>1.0.6</sparkle:shortVersionString>
