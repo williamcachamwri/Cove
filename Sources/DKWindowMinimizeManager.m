@@ -178,3 +178,54 @@ static BOOL DKIsProtectedSystemProcess(NSRunningApplication * _Nullable app) {
            [bid isEqualToString:@"com.apple.notificationcenterui"];
 }
 
+static BOOL DKWindowBoundsFromCGList(CGWindowID wid, CGRect *outRect) {
+    if (wid == kCGNullWindowID || !outRect) return NO;
+    CFArrayRef arr = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid);
+    if (!arr) return NO;
+    BOOL found = NO;
+    if (CFArrayGetCount(arr) > 0) {
+        NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(arr, 0);
+        NSDictionary *bd = d[(id)kCGWindowBounds];
+        if (bd) {
+            CGRect r = CGRectZero;
+            if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bd, &r) &&
+                r.size.width > 10.0 && r.size.height > 10.0) {
+                *outRect = r;
+                found = YES;
+            }
+        }
+    }
+    CFRelease(arr);
+    return found;
+}
+
+static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid) {
+    if (pid <= 0) return 0;
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    if (!list) return 0;
+
+    NSMutableSet<NSNumber *> *onScreenWIDs = [NSMutableSet set];
+    NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)list;
+    for (NSDictionary *w in wins) {
+        if ([w[(id)kCGWindowOwnerPID] intValue] != pid) continue;
+        if ([w[(id)kCGWindowLayer] integerValue] != 0) continue;
+        if ([w[(id)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        CGRect r = CGRectZero;
+        if (w[(id)kCGWindowBounds]) {
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &r);
+        }
+        if (r.size.width >= 120.0 && r.size.height >= 80.0) {
+            CGWindowID wid = [w[(id)kCGWindowNumber] unsignedIntValue];
+            if (wid != kCGNullWindowID) {
+                [onScreenWIDs addObject:@(wid)];
+            }
+        }
+    }
+    CFRelease(list);
+
+    return (NSInteger)onScreenWIDs.count;
+}
+
