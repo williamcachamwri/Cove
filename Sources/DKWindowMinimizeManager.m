@@ -1023,7 +1023,7 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     BOOL minimizeToApp = [self.delegate respondsToSelector:@selector(windowMinimizeManagerMinimizeToApp:)]
         ? [self.delegate windowMinimizeManagerMinimizeToApp:self]
         : NO;
-    double durMs = DKResolveMinimizeDurationMs(shiftHeld, controlHeld, optionHeld, commandHeld);
+    double durMs = DKResolveMinimizeDurationForEffectMs(effect, shiftHeld, controlHeld, optionHeld, commandHeld);
 
     __weak typeof(self) weakSelf = self;
     [self.genieOverlay playAnimationWithWindowImage:snapshotCG
@@ -1134,7 +1134,7 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     BOOL minimizeToApp = [self.delegate respondsToSelector:@selector(windowMinimizeManagerMinimizeToApp:)]
         ? [self.delegate windowMinimizeManagerMinimizeToApp:self]
         : NO;
-    double durMs = DKResolveMinimizeDurationMs(shiftHeld, controlHeld, NO, NO);
+    double durMs = DKResolveMinimizeDurationForEffectMs(effect, shiftHeld, controlHeld, NO, NO);
 
     __weak typeof(self) weakSelf = self;
     [self.genieOverlay playAnimationWithWindowImage:imgCG
