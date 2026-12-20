@@ -343,7 +343,10 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
 @property (nonatomic, copy, nullable) void (^onExit)(void);
 @property (nonatomic, copy, nullable) void (^onHoverIndex)(NSInteger idx);
 @property (nonatomic, copy, nullable) void (^onClickItem)(DKFanItemLayer *item);
+@property (nonatomic, copy, nullable) void (^onClickEmpty)(void);
 @property (nonatomic, copy, nullable) void (^onDragOutStarted)(void);
+- (nullable DKFanItemLayer *)itemLayerAtLocalPoint:(NSPoint)pt;
+- (void)updateHoverAtLocalPoint:(NSPoint)local;
 @end
 
 @implementation DKFanCanvasView
@@ -428,6 +431,9 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     self.mouseDownPt = event.locationInWindow;
     self.dragStarted = NO;
     self.pressedItem = [self itemLayerAtLocalPoint:local];
+    if (!self.pressedItem && self.onClickEmpty) {
+        self.onClickEmpty();
+    }
 }
 
 - (void)mouseDragged:(NSEvent *)event {
@@ -648,8 +654,11 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
 @property (nonatomic, assign, readwrite) BOOL pointerInsideStack;
 @property (nonatomic, weak, readwrite, nullable) DKTile *activeTile;
 @property (nonatomic, strong, nullable) NSPanel *panel;
+@property (nonatomic, weak, nullable) DKFanCanvasView *fanCanvasView;
 @property (nonatomic, strong, nullable) id globalClickMonitor;
 @property (nonatomic, strong, nullable) id localKeyMonitor;
+@property (nonatomic, strong, nullable) id fanMouseGlobalMonitor;
+@property (nonatomic, strong, nullable) id fanMouseLocalMonitor;
 @property (nonatomic, strong) NSMutableArray<NSString *> *drillStack;
 @property (nonatomic, strong) NSMutableArray<DKFanItemLayer *> *fanLayers;
 @property (nonatomic, assign) BOOL activeModeIsFan;
@@ -682,6 +691,44 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     return self.panel ? self.panel.frame : NSZeroRect;
 }
 
+- (BOOL)panelIgnoresMouseEvents {
+    return self.panel ? self.panel.ignoresMouseEvents : YES;
+}
+
+- (void)updateFanMousePassthroughAtScreenPoint:(NSPoint)screenPt {
+    if (!self.expanded || !self.activeModeIsFan || !self.panel || !self.fanCanvasView) {
+        return;
+    }
+    DKFanCanvasView *canvas = self.fanCanvasView;
+    if (canvas.pressedItem != nil || canvas.dragStarted) {
+        if (self.panel.ignoresMouseEvents) {
+            self.panel.ignoresMouseEvents = NO;
+        }
+        return;
+    }
+    NSRect pf = self.panel.frame;
+    BOOL overItem = NO;
+    if (NSPointInRect(screenPt, pf)) {
+        NSPoint local = [self.panel convertPointFromScreen:screenPt];
+        overItem = ([canvas itemLayerAtLocalPoint:local] != nil);
+        if (overItem) {
+            [canvas updateHoverAtLocalPoint:local];
+        } else if (canvas.hoveredItem) {
+            canvas.hoveredItem.highlighted = NO;
+            canvas.hoveredItem = nil;
+            [NSCursor.arrowCursor set];
+        }
+    } else if (canvas.hoveredItem) {
+        canvas.hoveredItem.highlighted = NO;
+        canvas.hoveredItem = nil;
+        [NSCursor.arrowCursor set];
+    }
+    BOOL shouldIgnore = !overItem;
+    if (self.panel.ignoresMouseEvents != shouldIgnore) {
+        self.panel.ignoresMouseEvents = shouldIgnore;
+    }
+}
+
 - (BOOL)isDarkAppearance {
     NSAppearance *app = NSApp.effectiveAppearance;
     return [[app bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
@@ -711,6 +758,14 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
         [NSEvent removeMonitor:self.localKeyMonitor];
         self.localKeyMonitor = nil;
     }
+    if (self.fanMouseGlobalMonitor) {
+        [NSEvent removeMonitor:self.fanMouseGlobalMonitor];
+        self.fanMouseGlobalMonitor = nil;
+    }
+    if (self.fanMouseLocalMonitor) {
+        [NSEvent removeMonitor:self.fanMouseLocalMonitor];
+        self.fanMouseLocalMonitor = nil;
+    }
 }
 
 - (void)dismiss {
@@ -737,6 +792,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
 
     NSPanel *p = self.panel;
     self.panel = nil;
+    self.fanCanvasView = nil;
 
     if (p) {
         BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
@@ -855,10 +911,21 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || !s.expanded) return;
         NSPoint loc = NSEvent.mouseLocation;
-        if (!s.panel || !NSPointInRect(loc, s.panel.frame)) {
+        if (!s.panel || s.panel.ignoresMouseEvents || !NSPointInRect(loc, s.panel.frame)) {
             [s dismissAnimated:YES];
         }
     }];
+    if (self.activeModeIsFan && !self.fanMouseGlobalMonitor) {
+        NSEventMask mmMask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged;
+        self.fanMouseGlobalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mmMask handler:^(NSEvent *event) {
+            (void)event;
+            [weakSelf updateFanMousePassthroughAtScreenPoint:NSEvent.mouseLocation];
+        }];
+        self.fanMouseLocalMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mmMask handler:^NSEvent * _Nullable(NSEvent *event) {
+            [weakSelf updateFanMousePassthroughAtScreenPoint:NSEvent.mouseLocation];
+            return event;
+        }];
+    }
     self.localKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
                                                                  handler:^NSEvent * _Nullable(NSEvent *event) {
         __strong typeof(weakSelf) s = weakSelf;
@@ -1112,6 +1179,9 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     p.opaque = NO;
     p.backgroundColor = NSColor.clearColor;
     p.hasShadow = NO;
+    // Empty transparent canvas around the curved Fan arc starts click-through so apps underneath
+    // remain interactive and clicking empty sky dismisses the Fan cleanly!
+    p.ignoresMouseEvents = YES;
     p.level = kCGDockWindowLevel + 3;
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                            NSWindowCollectionBehaviorTransient |
@@ -1142,12 +1212,16 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
             [NSWorkspace.sharedWorkspace openURL:clickedURL];
         }
     };
+    canvas.onClickEmpty = ^{
+        [weakSelf dismissAnimated:YES];
+    };
     canvas.onDragOutStarted = ^{
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             [weakSelf dismissAnimated:YES];
         });
     };
     p.contentView = canvas;
+    self.fanCanvasView = canvas;
 
     BOOL dark = [self isDarkAppearance];
     BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
@@ -1304,6 +1378,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     }
 
     [self installDismissMonitors];
+    [self updateFanMousePassthroughAtScreenPoint:NSEvent.mouseLocation];
 }
 
 #pragma mark - 1:1 Apple Dock Grid Mode (DOCKStackGridLayer._sizeForStage: + QuickLook + Drag-Out)
@@ -1503,6 +1578,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
         [p orderFrontRegardless];
     }
     [self installDismissMonitors];
+    [self updateFanMousePassthroughAtScreenPoint:NSEvent.mouseLocation];
 }
 
 - (void)drillIntoFolderPath:(NSString *)subPath {

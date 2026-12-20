@@ -269,6 +269,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, nullable) NSTimer *stackHoverDwellTimer;
 @property (nonatomic, strong, nullable) NSTimer *stackHoverDismissTimer;
 @property (nonatomic, strong, nullable) id globalMouseMonitor;
+@property (nonatomic, strong, nullable) id localMouseMonitor;
 @property (nonatomic, assign) BOOL autoHideRevealed;
 @property (nonatomic, assign) BOOL previewOpenFreeze;
 
@@ -436,6 +437,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     win.opaque = NO;
     win.backgroundColor = NSColor.clearColor;
     win.hasShadow = NO;
+    // Start click-through so the generous 337pt bounce/magnification host window NEVER steals
+    // clicks, hovers, or scrolls from apps behind the transparent area above/beside the Dock.
+    win.ignoresMouseEvents = YES;
     win.level = kCGDockWindowLevel + 1;
     win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                              NSWindowCollectionBehaviorStationary |
@@ -507,12 +511,22 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:@"AppleInterfaceThemeChangedNotification" object:nil];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
 
-    // Global mouse monitor for autohide edge trigger & smooth off-bar mouse tracking
+    // Global + local pointer monitors for autohide edge trigger, external file drag entry,
+    // and exact 1:1 click-through outside the visible Dock glass & live tiles.
+    NSEventMask pointerMask = NSEventMaskMouseMoved |
+                              NSEventMaskLeftMouseDragged |
+                              NSEventMaskRightMouseDragged |
+                              NSEventMaskOtherMouseDragged;
     __weak typeof(self) weakSelf = self;
-    self.globalMouseMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved
+    self.globalMouseMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:pointerMask
                                                                      handler:^(NSEvent *event) {
         (void)event;
         [weakSelf handleGlobalMouseMoved:NSEvent.mouseLocation];
+    }];
+    self.localMouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:pointerMask
+                                                                   handler:^NSEvent * _Nullable(NSEvent *event) {
+        [weakSelf handleGlobalMouseMoved:NSEvent.mouseLocation];
+        return event;
     }];
 }
 
@@ -541,6 +555,10 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (self.globalMouseMonitor) {
         [NSEvent removeMonitor:self.globalMouseMonitor];
         self.globalMouseMonitor = nil;
+    }
+    if (self.localMouseMonitor) {
+        [NSEvent removeMonitor:self.localMouseMonitor];
+        self.localMouseMonitor = nil;
     }
     [self.windowPreviewController dismissAnimated:NO];
     [self.dropShelfController stopMonitoring];
@@ -837,6 +855,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 }
 
 - (void)reconcilePointerAtScreenPoint:(NSPoint)screenPt {
+    [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
     if (self.isMagnificationFrozen) return;
     self.lastScreenMouse = screenPt;
     NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
@@ -856,6 +875,94 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         if (self.model.preferences.autohide) {
             [self startAutoHide];
         }
+    }
+}
+
+#pragma mark - Exact Dock Click-Through State Machine (Zero Invisible Dead Zones Over Other Apps)
+
+- (NSRect)dockInteractiveScreenRect {
+    if (self.autoHideAnim.now > 0.98f) {
+        return NSZeroRect;
+    }
+    DKFloatRect ff = self.lastLayout.floorFrame;
+    CGFloat fw = (CGFloat)DKFloatRectWidth(ff);
+    CGFloat fh = (CGFloat)DKFloatRectHeight(ff);
+    if (fw <= 1.0 || fh <= 1.0) {
+        return NSZeroRect;
+    }
+    NSRect winF = self.dockWindow.frame;
+    NSScreen *screen = [self targetScreen];
+    NSRect sf = screen ? screen.frame : winF;
+    DKOrientation o = self.model.preferences.orientation;
+
+    // Tightly bound the actual visible Liquid Glass bar (tiny 3pt rim tolerance)
+    CGFloat x0 = (CGFloat)ff.x0 - 3.0;
+    CGFloat x1 = (CGFloat)ff.x1 + 3.0;
+    CGFloat y0 = (CGFloat)ff.y0 - 3.0;
+    CGFloat y1 = (CGFloat)ff.y1 + 3.0;
+
+    // Flush to docked screen edge for Fitts's Law edge clicks
+    if (o == DKOrientationBottom) {
+        y0 = MIN(y0, sf.origin.y);
+    } else if (o == DKOrientationLeft) {
+        x0 = MIN(x0, sf.origin.x);
+    } else {
+        x1 = MAX(x1, NSMaxX(sf));
+    }
+
+    // Expand strictly to enclose live magnified/bouncing tiles & inline pills (NEVER the 337pt empty host box!)
+    for (DKTile *t in self.model.allTiles) {
+        CGRect tf = t.currentFrame;
+        if (CGRectIsEmpty(tf) || tf.size.width < 1.0 || tf.size.height < 1.0) continue;
+        CGFloat tx0 = winF.origin.x + CGRectGetMinX(tf) - 2.0;
+        CGFloat tx1 = winF.origin.x + CGRectGetMaxX(tf) + 2.0;
+        CGFloat ty0 = winF.origin.y + CGRectGetMinY(tf) - 2.0;
+        CGFloat ty1 = winF.origin.y + CGRectGetMaxY(tf) + 2.0;
+        if (tx0 < x0) x0 = tx0;
+        if (tx1 > x1) x1 = tx1;
+        if (ty0 < y0) y0 = ty0;
+        if (ty1 > y1) y1 = ty1;
+    }
+    if (self.miniPlayerSpringPos > 0.1 && !CGRectIsEmpty(self.miniPlayerCurrentFrame)) {
+        CGRect mf = self.miniPlayerCurrentFrame;
+        x0 = MIN(x0, winF.origin.x + CGRectGetMinX(mf) - 2.0);
+        x1 = MAX(x1, winF.origin.x + CGRectGetMaxX(mf) + 2.0);
+        y0 = MIN(y0, winF.origin.y + CGRectGetMinY(mf) - 2.0);
+        y1 = MAX(y1, winF.origin.y + CGRectGetMaxY(mf) + 2.0);
+    }
+    if (self.messagesPillSpringPos > 0.1 && !CGRectIsEmpty(self.messagesPillCurrentFrame)) {
+        CGRect pf = self.messagesPillCurrentFrame;
+        x0 = MIN(x0, winF.origin.x + CGRectGetMinX(pf) - 2.0);
+        x1 = MAX(x1, winF.origin.x + CGRectGetMaxX(pf) + 2.0);
+        y0 = MIN(y0, winF.origin.y + CGRectGetMinY(pf) - 2.0);
+        y1 = MAX(y1, winF.origin.y + CGRectGetMaxY(pf) + 2.0);
+    }
+    return NSMakeRect(x0, y0, MAX(0.0, x1 - x0), MAX(0.0, y1 - y0));
+}
+
+- (BOOL)shouldDockWindowCaptureMouseAtScreenPoint:(NSPoint)screenPt {
+    if (self.autoHideAnim.now > 0.98f) {
+        return NO;
+    }
+    if (self.draggedTile != nil ||
+        self.draggingSeparatorResize ||
+        self.pressedTile != nil ||
+        self.miniPlayerPressedRegion != DKMiniPlayerHitNone ||
+        self.pressedMessagesAvatarIndex >= 0 ||
+        self.contextMenuOpen) {
+        return YES;
+    }
+    NSRect hitRect = [self dockInteractiveScreenRect];
+    if (NSIsEmptyRect(hitRect)) {
+        return NO;
+    }
+    return NSPointInRect(screenPt, hitRect);
+}
+
+- (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt {
+    BOOL shouldIgnore = ![self shouldDockWindowCaptureMouseAtScreenPoint:screenPt];
+    if (self.dockWindow.ignoresMouseEvents != shouldIgnore) {
+        self.dockWindow.ignoresMouseEvents = shouldIgnore;
     }
 }
 
@@ -1092,6 +1199,10 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 }
 
 - (void)handleGlobalMouseMoved:(NSPoint)screenPt {
+    // Always sync click-through FIRST (even while magnification is frozen for Fan Stack / Hover Preview!)
+    // so transparent regions above/beside the Dock NEVER block clicks in Qishui, Safari, or other apps.
+    [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
+
     if (self.isMagnificationFrozen) {
         if (self.previewOpenFreeze && ![self.windowPreviewController containsOrBridgesScreenPoint:screenPt]) {
             self.previewOpenFreeze = NO;
@@ -1104,20 +1215,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     NSScreen *screen = [self targetScreen];
     if (!screen) return;
 
-    DKFloatRect ff = self.lastLayout.floorFrame;
-    NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
-    CGFloat extraCross = MAX(24.0, (CGFloat)self.lastLayout.currentFish + 14.0);
-    NSRect generousRect = NSInsetRect(floorRect, -12.0, -12.0);
-    DKOrientation orient = self.model.preferences.orientation;
-    if (orient == DKOrientationBottom) {
-        generousRect.size.height += extraCross;
-    } else if (orient == DKOrientationLeft) {
-        generousRect.size.width += extraCross;
-    } else {
-        generousRect.origin.x -= extraCross;
-        generousRect.size.width += extraCross;
-    }
-
+    NSRect interactiveRect = [self dockInteractiveScreenRect];
     BOOL inPreviewBridge = [self.windowPreviewController containsOrBridgesScreenPoint:screenPt];
     BOOL inStackBridge = [self.stackController containsOrBridgesScreenPoint:screenPt];
 
@@ -1143,7 +1241,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
             }
             return;
         } else {
-            if (NSPointInRect(screenPt, generousRect) ||
+            if (NSPointInRect(screenPt, interactiveRect) ||
                 [self isPointAtAutohideTriggerEdge:screenPt screen:screen] ||
                 inPreviewBridge ||
                 inStackBridge ||
@@ -1156,7 +1254,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         }
     }
 
-    if (NSPointInRect(screenPt, generousRect)) {
+    if (NSPointInRect(screenPt, interactiveRect)) {
         [self dockViewMouseMovedAtScreenPoint:screenPt];
     } else if (inPreviewBridge || inStackBridge) {
         // Keep preview/stack alive smoothly across the pointer bridge without jittering Dock icons
@@ -1395,21 +1493,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
-    self.dockWindow.ignoresMouseEvents = (self.autoHideAnim.now > 0.98f);
     self.floorView.darkAppearance = dark;
     self.floorView.cornerRadius = res.floorCornerRadius;
     self.floorView.frame = localFloor;
-    CGFloat hitExtra = MAX(24.0, (CGFloat)res.currentFish + 14.0);
-    NSRect hitRect = NSInsetRect(localFloor, -12.0, -12.0);
-    if (prefs.orientation == DKOrientationBottom) {
-        hitRect.size.height += hitExtra;
-    } else if (prefs.orientation == DKOrientationLeft) {
-        hitRect.size.width += hitExtra;
-    } else {
-        hitRect.origin.x -= hitExtra;
-        hitRect.size.width += hitExtra;
-    }
-    self.hostView.interactiveHitRect = hitRect;
     self.hostView.tilesOverlayView.frame = self.hostView.bounds;
 
     size_t outIdx = 0;
@@ -1499,6 +1585,13 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
     [CATransaction commit];
 
+    // Sync exact local hit rect + dynamic WindowServer click-through AFTER fresh tile frames are laid out
+    NSRect screenHit = [self dockInteractiveScreenRect];
+    self.hostView.interactiveHitRect = NSIsEmptyRect(screenHit)
+        ? NSZeroRect
+        : NSOffsetRect(screenHit, -winRect.origin.x, -winRect.origin.y);
+    [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
+
     // Keep tooltip pinned to hovered tile, hovered unread Messages avatar, or vertical Mini Player
     if (self.hoveredMessagesAvatarIndex >= 0 &&
         (NSUInteger)self.hoveredMessagesAvatarIndex < self.messagesPillLayer.threads.count &&
@@ -1565,6 +1658,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 #pragma mark - DKDockHostViewDelegate (Mouse, Drag Reorder, Resize, External DnD)
 
 - (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt {
+    [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
     if (self.isMagnificationFrozen) {
         return;
     }
@@ -1686,6 +1780,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 }
 
 - (void)dockViewMouseExited {
+    [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
     if (self.isMagnificationFrozen || self.draggedTile || self.draggingSeparatorResize) return;
     self.pointerInsideDock = NO;
     self.pointerInsideMessagesPill = NO;
@@ -1890,6 +1985,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                     double frac = [self.miniPlayerLayer progressFractionAtLocalPoint:mpLocal];
                     [self.nowPlayingMonitor seekToSeconds:frac * snap.duration];
                 }
+                [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
                 return;
             }
             DKMiniPlayerHitRegion upReg = [self.miniPlayerLayer hitRegionAtLocalPoint:mpLocal];
@@ -1909,6 +2005,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                 }
             }
         }
+        [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
         return;
     }
 
@@ -1924,6 +2021,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                 [self.messagesMonitor openConversationForThread:self.messagesPillLayer.threads[(NSUInteger)upAv]];
             }
         }
+        [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
         return;
     }
 
@@ -1931,6 +2029,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         self.draggingSeparatorResize = NO;
         [self.model.preferences save];
         [NSCursor.arrowCursor set];
+        [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
         return;
     }
 
@@ -1968,6 +2067,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (pressed && NSPointInRect(localPt, NSInsetRect(pressed.currentFrame, -6.0, -6.0))) {
         [self.actions performPrimaryActionForTile:pressed modifierFlags:event.modifierFlags];
     }
+    [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
 }
 
 - (void)presentMenu:(NSMenu *)menu relativeToAnchorRect:(NSRect)anchorRect fallbackEvent:(NSEvent *)event {
@@ -2319,19 +2419,31 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (pid <= 0) return NO;
     NSArray<DKMinimizedWindowEntry *> *entries = [self.windowMinimizeManager entriesForPID:pid];
     if (entries.count == 0) return NO;
-    BOOL shouldRestore = self.model.preferences.minimizeToApplication;
-    if (!shouldRestore) {
-        for (DKMinimizedWindowEntry *e in entries) {
-            if (e.hiddenByAppHide) {
-                shouldRestore = YES;
-                break;
-            }
+    BOOL shiftHeld = (flags & NSEventModifierFlagShift) != 0;
+    BOOL ctrlHeld = (flags & NSEventModifierFlagControl) != 0;
+    if (self.model.preferences.minimizeToApplication) {
+        return [self.windowMinimizeManager restoreAllMinimizedWindowsForPID:pid
+                                                                  shiftHeld:shiftHeld
+                                                                controlHeld:ctrlHeld];
+    }
+    for (DKMinimizedWindowEntry *e in entries) {
+        if (e.hiddenByAppHide) {
+            return [self.windowMinimizeManager restoreAllMinimizedWindowsForPID:pid
+                                                                      shiftHeld:shiftHeld
+                                                                    controlHeld:ctrlHeld];
         }
     }
-    if (!shouldRestore) return NO;
-    return [self.windowMinimizeManager restoreAllMinimizedWindowsForPID:pid
-                                                              shiftHeld:(flags & NSEventModifierFlagShift) != 0
-                                                            controlHeld:(flags & NSEventModifierFlagControl) != 0];
+    // If ALL windows of a multi-window app are currently minimized/parked in Cove,
+    // clicking the app's main Dock icon restores the most recently minimized window via Reverse Genie!
+    if (![self.windowMinimizeManager hasVisibleUnminimizedWindowForPID:pid]) {
+        DKMinimizedWindowEntry *lastEntry = entries.lastObject;
+        if (lastEntry) {
+            return [self.windowMinimizeManager restoreMinimizedWindowWithID:lastEntry.windowID
+                                                                  shiftHeld:shiftHeld
+                                                                controlHeld:ctrlHeld];
+        }
+    }
+    return NO;
 }
 
 #pragma mark - DKWindowMinimizeManagerDelegate (1:1 Genie Minimize / Unminimize Tiles)

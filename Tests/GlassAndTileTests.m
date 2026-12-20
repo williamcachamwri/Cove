@@ -535,6 +535,77 @@ int main(int argc, const char *argv[]) {
             [ctrl setAutoHideEnabled:NO];
             assert(prefs.autohide == NO);
             printf("  Auto-Hide Dock ON/OFF lifecycle test passed\n");
+
+            // 15. Verify Dock & Fan click-through so transparent host margins NEVER steal clicks from other apps
+            [ctrl relayoutImmediate];
+            NSRect dockWinF = ctrl.dockWindow.frame;
+            NSRect dockHitF = [ctrl dockInteractiveScreenRect];
+            assert(dockWinF.size.height > dockHitF.size.height + 60.0);
+
+            // Pointer in the transparent zone ABOVE the visible Dock glass (e.g. Qishui/Safari bottom bar!)
+            NSPoint aboveGlass = NSMakePoint(NSMidX(dockHitF), NSMaxY(dockHitF) + 45.0);
+            assert(NSPointInRect(aboveGlass, dockWinF));
+            [ctrl syncDockWindowMouseCaptureForScreenPoint:aboveGlass];
+            assert(ctrl.dockWindow.ignoresMouseEvents == YES);
+
+            // Pointer beside the Dock glass (left edge of dockWindow outside floorFrame)
+            NSPoint leftOfGlass = NSMakePoint(NSMinX(dockHitF) - 24.0, NSMidY(dockHitF));
+            [ctrl syncDockWindowMouseCaptureForScreenPoint:leftOfGlass];
+            assert(ctrl.dockWindow.ignoresMouseEvents == YES);
+
+            // Pointer ON the visible Dock glass -> immediately captures clicks
+            NSPoint insideGlass = NSMakePoint(NSMidX(dockHitF), NSMidY(dockHitF));
+            [ctrl syncDockWindowMouseCaptureForScreenPoint:insideGlass];
+            assert(ctrl.dockWindow.ignoresMouseEvents == NO);
+
+            // Even while magnification is frozen (Fan/Preview/ContextMenu), moving above glass restores click-through!
+            [ctrl beginContextMenuFreezeForTile:nil atScreenPoint:insideGlass];
+            // Context menu itself holds capture until closed, then exiting restores passthrough immediately
+            [ctrl endContextMenuFreeze];
+            [ctrl syncDockWindowMouseCaptureForScreenPoint:aboveGlass];
+            assert(ctrl.dockWindow.ignoresMouseEvents == YES);
+
+            // Fan panel empty sky MUST pass clicks through (ignoresMouseEvents == YES)
+            NSString *fanClickTmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cove-fan-pt-%@", NSUUID.UUID.UUIDString]];
+            [NSFileManager.defaultManager createDirectoryAtPath:fanClickTmp withIntermediateDirectories:YES attributes:nil error:nil];
+            [@"a" writeToFile:[fanClickTmp stringByAppendingPathComponent:@"doc.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            DKTileRecord *fanRec = [[DKTileRecord alloc] init];
+            fanRec.kind = DKTileKindFolder;
+            fanRec.path = fanClickTmp;
+            fanRec.label = @"TestFan";
+            fanRec.showAs = DKStackShowAsFan;
+            DKTile *fanTile = [DKTile tileFromRecord:fanRec];
+            [ctrl.stackController openStackForTile:fanTile
+                                  anchorScreenRect:NSMakeRect(NSMaxX(sc.visibleFrame) - 120.0, sc.visibleFrame.origin.y + 8.0, 56.0, 56.0)
+                                       orientation:DKOrientationBottom
+                                            screen:sc
+                                     pinnedByClick:YES];
+            NSRect fanPF = ctrl.stackController.panelFrame;
+            // Top-left empty corner of the Fan bounding panel must be click-through!
+            [ctrl.stackController updateFanMousePassthroughAtScreenPoint:NSMakePoint(NSMinX(fanPF) + 8.0, NSMaxY(fanPF) - 8.0)];
+            assert(ctrl.stackController.panelIgnoresMouseEvents == YES);
+            [ctrl.stackController dismissAnimated:NO];
+            [NSFileManager.defaultManager removeItemAtPath:fanClickTmp error:nil];
+            printf("  Dock & Fan click-through passthrough test passed (winH=%.0fpt, interactiveH=%.0fpt)\n",
+                   dockWinF.size.height, dockHitF.size.height);
+
+            // 16. Verify multi-window 1px outer-corner off-screen parking geometry (single + dual monitors)
+            CGRect sampleWin = CGRectMake(200.0, 120.0, 900.0, 620.0);
+            NSArray<NSValue *> *singleMon = @[ [NSValue valueWithRect:NSMakeRect(0.0, 0.0, 1680.0, 1050.0)] ];
+            CGPoint parkSingle = [DKWindowMinimizeManager computeOffscreenParkPointForWindowRect:sampleWin screensQuartz:singleMon];
+            assert(fabs(parkSingle.x - 1679.0) < 0.5);
+            assert(fabs(parkSingle.y - 1049.0) < 0.5);
+
+            // Dual horizontal displays: must park off the OUTER right edge of Display 2 (NEVER spilling onto Display 2!)
+            NSArray<NSValue *> *dualHoriz = @[
+                [NSValue valueWithRect:NSMakeRect(0.0, 0.0, 1680.0, 1050.0)],
+                [NSValue valueWithRect:NSMakeRect(1680.0, 0.0, 2560.0, 1440.0)],
+            ];
+            CGPoint parkDual = [DKWindowMinimizeManager computeOffscreenParkPointForWindowRect:sampleWin screensQuartz:dualHoriz];
+            assert(fabs(parkDual.x - 4239.0) < 0.5);
+            assert(fabs(parkDual.y - 1439.0) < 0.5);
+            printf("  Multi-window off-screen parking geometry test passed (single=(%.0f,%.0f), dual=(%.0f,%.0f))\n",
+                   parkSingle.x, parkSingle.y, parkDual.x, parkDual.y);
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];

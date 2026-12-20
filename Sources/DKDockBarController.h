@@ -54,6 +54,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setAutoHideEnabled:(BOOL)enabled;
 - (void)toggleAutoHide;
 - (void)presentHoverWindowPreviewForTile:(DKTile *)tile;
+- (NSRect)dockInteractiveScreenRect;
+- (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt;
 
 @end
 

@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL openedByHover;
 @property (nonatomic, readonly) BOOL pointerInsideStack;
 @property (nonatomic, readonly) NSRect panelFrame;
+@property (nonatomic, readonly) BOOL panelIgnoresMouseEvents;
 @property (nonatomic, weak, readonly, nullable) DKTile *activeTile;
 @property (nonatomic, copy, nullable) void (^onDismiss)(void);
 @property (nonatomic, copy, nullable) void (^onPointerEntered)(void);
@@ -36,6 +37,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Returns YES if screenPt lies inside the expanded stack panel or bridge corridor from the Dock tile.
 - (BOOL)containsOrBridgesScreenPoint:(NSPoint)screenPt;
+
+// Syncs Fan panel click-through for empty transparent canvas space around the curved arc.
+- (void)updateFanMousePassthroughAtScreenPoint:(NSPoint)screenPt;
 
 // Dismiss (animated reverse-arc collapse for Fan, smooth fade for Grid).
 - (void)dismissAnimated:(BOOL)animated;
