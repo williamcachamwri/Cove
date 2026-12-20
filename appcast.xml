@@ -6,6 +6,22 @@
     <description>Cove native macOS Liquid Glass Dock updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.5</title>
+      <sparkle:version>270</sparkle:version>
+      <sparkle:shortVersionString>1.0.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 20 Dec 2026 20:30:16 +0000</pubDate>
+      <description><![CDATA[
+        <style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h3 { font-size: 14px; margin: 12px 0 6px; } ul { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; }</style>
+        <h3>✨ Features</h3><ul><li>add scroll-to-open trackpad gesture for App Expose and stacks (6f1f56b)</li><li>add live drag-to-pin gap preview, web URL drops, and modifier clicks (3215381)</li><li>animate unpinned app launch, death collapse, and in-place recents (0409b5a)</li><li>add hybrid per-app custom Dock menu engine (62d0584)</li><li>add live analog Clock icon and broken pinned tile recovery (c4d5c38)</li><li>add synchronized batch Genie animation with BGRA8 Metal upload (e7361c6)</li><li>add below-menubar minimize stage for flicker-free window capture (fd68f70)</li></ul><h3>🐛 Bug Fixes</h3><ul><li>eliminate Finder minimize stutter and synchronize batch window restore (cea5f81)</li></ul><h3>Contributors</h3><ul><li>@williamcachamwri</li></ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/williamcachamwri/Cove/releases/download/v1.0.5/Cove-v1.0.5-arm64.dmg"
+        sparkle:edSignature="mx/5lujeMqBLVCXvaYbqp4bPMxKXiJhvcUuNn70jQ7r+wrlPrU27VjVesupfxCPlfChzLmEX5Zoll4IV4V+5CA=="
+        length="4629964"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.0.4</title>
       <sparkle:version>260</sparkle:version>
       <sparkle:shortVersionString>1.0.4</sparkle:shortVersionString>

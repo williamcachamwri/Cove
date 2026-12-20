@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-20
+
+### Features
+- add scroll-to-open trackpad gesture for App Expose and stacks (6f1f56b)
+- add live drag-to-pin gap preview, web URL drops, and modifier clicks (3215381)
+- animate unpinned app launch, death collapse, and in-place recents (0409b5a)
+- add hybrid per-app custom Dock menu engine (62d0584)
+- add live analog Clock icon and broken pinned tile recovery (c4d5c38)
+- add synchronized batch Genie animation with BGRA8 Metal upload (e7361c6)
+- add below-menubar minimize stage for flicker-free window capture (fd68f70)
+
+### Bug Fixes
+- eliminate Finder minimize stutter and synchronize batch window restore (cea5f81)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.4] - 2026-12-20
 
 ### Features
