@@ -1448,5 +1448,30 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+- (void)dockViewRightMouseDown:(NSEvent *)event {
+    NSPoint localPt = event.locationInWindow;
+    NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
+    BOOL inMiniPlayer = (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame));
+    DKTile *hit = inMiniPlayer ? nil : [self tileAtLocalPoint:localPt];
+
+    // Freeze magnification animation, fishCenter, hover & autohide right where they are
+    // (mirrors -[Tile showMenu:fromKeyboard:options:] @ 0x10002fd2c + DockBar.menuTile).
+    [self beginContextMenuFreezeForTile:hit atScreenPoint:screenPt];
+
+    NSMenu *menu = inMiniPlayer
+        ? [self contextMenuForMiniPlayer]
+        : (hit ? [self.actions contextMenuForTile:hit] : [self.actions dockSettingsMenu]);
+    menu.delegate = self;
+    [menu update];
+
+    NSRect anchorRect = inMiniPlayer
+        ? self.miniPlayerCurrentFrame
+        : (hit ? hit.currentFrame : NSMakeRect(localPt.x - 12.0, localPt.y - 12.0, 24.0, 24.0));
+    [self presentMenu:menu relativeToAnchorRect:anchorRect fallbackEvent:event];
+
+    // Guarantees unfreeze immediately upon dismissal even if NSMenu skips menuDidClose:
+    [self endContextMenuFreeze];
+}
+
 
 @end
