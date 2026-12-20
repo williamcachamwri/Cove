@@ -77,6 +77,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable DKTile *)mergeTile:(DKTile *)sourceTile intoTargetTile:(DKTile *)targetTile;
 - (BOOL)addAppRecord:(DKTileRecord *)appRecord toGroupTile:(DKTile *)groupTile;
 - (BOOL)removeAppAtIndex:(NSUInteger)index fromGroupTile:(DKTile *)groupTile pinBackToDock:(BOOL)pinBack;
+- (nullable DKTile *)moveAppAtIndex:(NSUInteger)index
+                      fromGroupTile:(DKTile *)groupTile
+                 toDockOverallIndex:(NSUInteger)targetIndex;
+- (BOOL)moveAppAtIndex:(NSUInteger)index
+         fromGroupTile:(DKTile *)sourceGroup
+           toGroupTile:(DKTile *)targetGroup;
 - (BOOL)moveAppInGroupTile:(DKTile *)groupTile fromIndex:(NSUInteger)fromIdx toIndex:(NSUInteger)toIdx;
 - (BOOL)renameGroupTile:(DKTile *)groupTile toName:(NSString *)name;
 - (BOOL)setOpenStyle:(DKAppGroupOpenStyle)style forGroupTile:(DKTile *)groupTile;

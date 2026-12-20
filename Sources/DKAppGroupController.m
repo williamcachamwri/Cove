@@ -1,22 +1,33 @@
 #import "DKAppGroupController.h"
 #import "DKGlassFloorView.h"
 #import "DKTrashMonitor.h"
+#import "DKIconAppearanceMonitor.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
 // Always resolves an explicit high-resolution (256x256px) CGImageRef so icons in both
-// the 3x3 Liquid Glass Grid AND tangentially rotated Radial Arc stay ultra-razor-sharp on Retina!
+// the 3x3 Liquid Glass Grid AND tangentially rotated Radial Arc stay ultra-razor-sharp on Retina
+// and follow macOS 26 Dark / Clear / Tinted icon appearance 1:1!
 static CGImageRef _Nullable DKGroupResolveHighResCGImage(DKTileRecord *rec, CGFloat pxSize) {
     NSImage *ic = nil;
+    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     if (!rec) {
         ic = [NSImage imageNamed:NSImageNameApplicationIcon];
     } else if ([rec.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
         ic = [DKTrashMonitor calendarIconForDate:NSDate.date size:pxSize];
+    } else if ([rec.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
+        ic = [DKTrashMonitor clockIconForDate:NSDate.date size:pxSize darkAppearance:YES];
     } else if (rec.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:rec.path]) {
+        CGImageRef styledCG = [iconMon copyCGImageForFilePath:rec.path size:pxSize forGlassBackdrop:NO];
+        if (styledCG) return styledCG;
         ic = [NSWorkspace.sharedWorkspace iconForFile:rec.path];
     } else if (rec.bundleIdentifier.length > 0) {
         NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:rec.bundleIdentifier];
-        if (u) ic = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+        if (u) {
+            CGImageRef styledCG = [iconMon copyCGImageForFilePath:u.path size:pxSize forGlassBackdrop:NO];
+            if (styledCG) return styledCG;
+            ic = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+        }
     }
     if (!ic) ic = [NSImage imageNamed:NSImageNameApplicationIcon];
     if (!ic) return NULL;
@@ -98,7 +109,7 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
 @property (nonatomic, copy, nullable) void (^onRemove)(NSUInteger idx, BOOL pinBack);
 @property (nonatomic, copy, nullable) void (^onDropFiles)(DKTileRecord *rec, NSArray<NSURL *> *urls);
 @property (nonatomic, copy, nullable) void (^onReorderBegan)(DKGroupIconCellView *cell);
-@property (nonatomic, copy, nullable) void (^onReorderMoved)(DKGroupIconCellView *cell, NSPoint screenPt);
+@property (nonatomic, copy, nullable) BOOL (^onReorderMoved)(DKGroupIconCellView *cell, NSPoint screenPt);
 @property (nonatomic, copy, nullable) void (^onReorderEnded)(DKGroupIconCellView *cell, BOOL cancelled);
 @property (nonatomic, copy, nullable) void (^onHoverChanged)(DKGroupIconCellView *cell, BOOL hovered);
 @end
@@ -257,33 +268,23 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
 - (void)mouseDragged:(NSEvent *)event {
     if (!self.pressed || self.draggedOut) return;
     NSPoint sp = [self.window convertPointToScreen:event.locationInWindow];
-    if (!NSPointInRect(sp, NSInsetRect(self.window.frame, -14.0, -14.0))) {
-        BOOL wasReordering = self.reordering;
-        self.draggedOut = YES;
-        self.pressed = NO;
-        self.reordering = NO;
-        self.layer.zPosition = 0.0;
-        if (wasReordering && self.onReorderEnded) {
-            self.onReorderEnded(self, YES);
-        }
-        [self applyVisualStateAnimated:YES];
-        if (self.onHoverChanged) self.onHoverChanged(self, NO);
-        if (self.onRemove) {
-            self.onRemove(self.globalIndex, YES);
-        }
-        return;
-    }
-
     CGFloat dragDist = hypot(sp.x - self.mouseDownScreenPt.x, sp.y - self.mouseDownScreenPt.y);
-    if (!self.reordering && dragDist >= 10.0) {
+    if (!self.reordering && dragDist >= 8.0) {
         self.reordering = YES;
-        self.layer.zPosition = 20.0;
+        self.layer.zPosition = 40.0;
         [self applyVisualStateAnimated:YES];
         if (self.onHoverChanged) self.onHoverChanged(self, NO);
         if (self.onReorderBegan) self.onReorderBegan(self);
     }
-    if (self.reordering) {
-        if (self.onReorderMoved) self.onReorderMoved(self, sp);
+    if (self.reordering && self.onReorderMoved) {
+        BOOL handedOff = self.onReorderMoved(self, sp);
+        if (handedOff) {
+            self.draggedOut = YES;
+            self.pressed = NO;
+            self.reordering = NO;
+            self.layer.zPosition = 0.0;
+            [self applyVisualStateAnimated:NO];
+        }
     }
 }
 
@@ -735,6 +736,8 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
 @property (nonatomic, weak, nullable) NSView *pageDotsHostView;
 @property (nonatomic, assign) CGFloat gridPageWidth;
 @property (nonatomic, assign) CGFloat gridSidePadding;
+@property (nonatomic, assign) CGFloat gridOriginYInRoot;
+@property (nonatomic, assign) CGFloat gridContentHeight;
 @property (nonatomic, assign) CGFloat currentTrackOffsetX;
 @property (nonatomic, assign) uint64_t snapGeneration;
 @property (nonatomic, assign) BOOL isScrollAnimatingOrDragging;
@@ -742,6 +745,10 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
 @property (nonatomic, weak, nullable) DKGroupIconCellView *reorderingCell;
 @property (nonatomic, assign) NSUInteger reorderFromIndex;
 @property (nonatomic, assign) NSUInteger reorderTargetIndex;
+@property (nonatomic, strong, nullable) CAGradientLayer *leftEdgeGlowLayer;
+@property (nonatomic, strong, nullable) CAGradientLayer *rightEdgeGlowLayer;
+@property (nonatomic, strong, nullable) NSTimer *edgeFlipTimer;
+@property (nonatomic, assign) NSInteger pendingEdgeFlipDir;
 @property (nonatomic, weak, nullable) DKGroupRadialCanvasView *radialCanvas;
 @property (nonatomic, assign) NSRect anchorRect;
 @property (nonatomic, assign) DKOrientation orientation;
@@ -955,6 +962,7 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
     NSPanel *p = self.panel;
 
     [self clearTooltip];
+    [self cancelEdgeFlipTimerAndGlows];
     [self removeMonitors];
     self.expanded = NO;
     self.activeTile = nil;
@@ -962,6 +970,9 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
     self.glassRootView = nil;
     self.gridHostView = nil;
     self.pageDotsHostView = nil;
+    self.leftEdgeGlowLayer = nil;
+    self.rightEdgeGlowLayer = nil;
+    self.reorderingCell = nil;
     self.gridPageWidth = 0.0;
     self.currentTrackOffsetX = 0.0;
     self.snapGeneration++;
@@ -969,6 +980,7 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
     self.radialCanvas = nil;
 
     if (p) {
+        p.ignoresMouseEvents = YES;
         BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
         if (animated && !reduceMotion && wasExpanded) {
             if (wasStyle == DKAppGroupOpenStyleRadialArc && canvas && canvas.spokes.count > 0) {
@@ -1030,6 +1042,141 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
 }
 
 #pragma mark - Style 1 Implementation: 1:1 Image 2 Fixed 3x3 Liquid Glass Squircle (9 apps/page)
+
++ (NSUInteger)crossPageTargetIndexForPointInGrid:(NSPoint)ptInGrid
+                                      gridHeight:(CGFloat)gridHeight
+                                            page:(NSInteger)page
+                                      totalCount:(NSUInteger)totalCount
+                                        iconSize:(CGFloat)iconSize
+                                             gap:(CGFloat)gap {
+    if (totalCount == 0) return 0;
+    NSInteger clampedPage = MAX(0, page);
+    CGFloat step = MAX(1.0, iconSize + gap);
+    NSInteger col = (NSInteger)floor(ptInGrid.x / step);
+    NSInteger row = (NSInteger)floor((gridHeight - ptInGrid.y) / step);
+    if (col < 0) col = 0;
+    if (col > 2) col = 2;
+    if (row < 0) row = 0;
+    if (row > 2) row = 2;
+    NSUInteger candidate = (NSUInteger)clampedPage * DK_APP_GROUP_PAGE_SIZE + (NSUInteger)(row * 3 + col);
+    if (candidate >= totalCount) {
+        candidate = totalCount - 1;
+    }
+    return candidate;
+}
+
+- (void)cancelEdgeFlipTimerAndGlows {
+    [self.edgeFlipTimer invalidate];
+    self.edgeFlipTimer = nil;
+    self.pendingEdgeFlipDir = 0;
+    [self setEdgeGlowDirection:0];
+}
+
+- (void)setEdgeGlowDirection:(NSInteger)dir {
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:0.16];
+    [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+    self.leftEdgeGlowLayer.opacity = (dir < 0) ? 0.28f : 0.0f;
+    self.rightEdgeGlowLayer.opacity = (dir > 0) ? 0.28f : 0.0f;
+    [CATransaction commit];
+}
+
+- (void)reflowCellsForCrossPageDragCell:(DKGroupIconCellView *)draggedCell {
+    DKTile *gt = self.activeTile;
+    if (!gt || !draggedCell) return;
+    NSUInteger totalCount = gt.groupItems.count;
+    if (totalCount == 0) return;
+
+    const NSUInteger cols = 3;
+    const CGFloat iconSz = 74.0;
+    const CGFloat gap = 6.0;
+    const CGFloat step = iconSz + gap;
+    const CGFloat gridH = self.gridContentHeight;
+
+    NSPoint centerInRoot = NSMakePoint(NSMidX(draggedCell.frame), NSMidY(draggedCell.frame));
+    NSPoint ptInGrid = NSMakePoint(centerInRoot.x - self.gridSidePadding,
+                                   centerInRoot.y - self.gridOriginYInRoot);
+    NSUInteger nextGlobal = [DKAppGroupController crossPageTargetIndexForPointInGrid:ptInGrid
+                                                                          gridHeight:gridH
+                                                                                page:self.currentPage
+                                                                          totalCount:totalCount
+                                                                            iconSize:iconSz
+                                                                                 gap:gap];
+    if (nextGlobal == self.reorderTargetIndex) return;
+    self.reorderTargetIndex = nextGlobal;
+
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext * _Nonnull ctx) {
+        ctx.duration = 0.17;
+        ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        for (DKGroupIconCellView *other in self.gridCells) {
+            if (other == draggedCell) continue;
+            NSUInteger visualIdx = other.globalIndex;
+            if (self.reorderFromIndex < self.reorderTargetIndex) {
+                if (other.globalIndex > self.reorderFromIndex && other.globalIndex <= self.reorderTargetIndex) {
+                    visualIdx = other.globalIndex - 1;
+                }
+            } else if (self.reorderFromIndex > self.reorderTargetIndex) {
+                if (other.globalIndex >= self.reorderTargetIndex && other.globalIndex < self.reorderFromIndex) {
+                    visualIdx = other.globalIndex + 1;
+                }
+            }
+            NSUInteger vPg = visualIdx / DK_APP_GROUP_PAGE_SIZE;
+            NSUInteger vLocal = visualIdx % DK_APP_GROUP_PAGE_SIZE;
+            NSUInteger vCol = vLocal % cols;
+            NSUInteger vRow = vLocal / cols;
+            CGFloat vOriginX = (CGFloat)vPg * self.gridPageWidth + self.gridSidePadding;
+            NSRect tf = NSMakeRect(vOriginX + vCol * step,
+                                   gridH - (vRow + 1) * iconSz - vRow * gap,
+                                   iconSz,
+                                   iconSz);
+            other.animator.frame = tf;
+        }
+    } completionHandler:nil];
+}
+
+- (void)scheduleEdgeFlipInDirection:(NSInteger)dir delay:(NSTimeInterval)delay {
+    if (dir == 0) {
+        [self cancelEdgeFlipTimerAndGlows];
+        return;
+    }
+    if (self.pendingEdgeFlipDir == dir && self.edgeFlipTimer != nil) {
+        return;
+    }
+    [self.edgeFlipTimer invalidate];
+    self.edgeFlipTimer = nil;
+    self.pendingEdgeFlipDir = dir;
+    [self setEdgeGlowDirection:dir];
+
+    __weak typeof(self) weakSelf = self;
+    self.edgeFlipTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.expanded || !s.reorderingCell) return;
+        s.edgeFlipTimer = nil;
+        NSInteger nextPage = s.currentPage + dir;
+        if (nextPage < 0 || nextPage >= s.totalPages) {
+            [s cancelEdgeFlipTimerAndGlows];
+            return;
+        }
+        s.currentPage = nextPage;
+        if (s.glassRootView) {
+            s.glassRootView.currentPage = nextPage;
+        }
+        [s snapGlassTrackToPage:nextPage velocityX:0.0 animated:YES];
+        [s updatePageDotsActivePage:nextPage animated:YES];
+        [s reflowCellsForCrossPageDragCell:s.reorderingCell];
+
+        // Allow continuous stepping across 3+ pages if pointer stays on the edge
+        NSInteger further = nextPage + dir;
+        if (further >= 0 && further < s.totalPages) {
+            s.pendingEdgeFlipDir = 0;
+            [s scheduleEdgeFlipInDirection:dir delay:0.54];
+        } else {
+            s.pendingEdgeFlipDir = 0;
+            [s setEdgeGlowDirection:0];
+        }
+    }];
+}
 
 - (CGFloat)presentationTrackOffsetX {
     CALayer *layer = self.gridHostView.layer;
@@ -1180,76 +1327,83 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
             };
             cell.onReorderBegan = ^(DKGroupIconCellView *c) {
                 __strong typeof(weakSelf) s = weakSelf;
-                if (!s) return;
+                if (!s || !s.glassRootView || !c.window) return;
                 s.reorderingCell = c;
                 s.reorderFromIndex = c.globalIndex;
                 s.reorderTargetIndex = c.globalIndex;
                 s.isScrollAnimatingOrDragging = YES;
                 [s clearTooltip];
-                [trackHost addSubview:c positioned:NSWindowAbove relativeTo:nil];
+                [s cancelEdgeFlipTimerAndGlows];
+
+                // Reparent the dragged icon above the scrolling track so edge-dwell page flips
+                // glide smoothly underneath the floating icon exactly like iOS folders!
+                CGFloat tx = [s presentationTrackOffsetX];
+                NSRect baseInRoot = [s.glassRootView convertRect:c.frame fromView:c.superview];
+                NSRect frameInRoot = NSOffsetRect(baseInRoot, tx, 0.0);
+                NSPoint downInWin = [c.window convertPointFromScreen:c.mouseDownScreenPt];
+                NSPoint downInRoot = [s.glassRootView convertPoint:downInWin fromView:nil];
+                c.reorderGrabOffset = NSMakePoint(downInRoot.x - frameInRoot.origin.x,
+                                                  downInRoot.y - frameInRoot.origin.y);
+                [s.glassRootView addSubview:c positioned:NSWindowAbove relativeTo:nil];
+                c.frame = frameInRoot;
             };
-            cell.onReorderMoved = ^(DKGroupIconCellView *c, NSPoint screenPt) {
+            cell.onReorderMoved = ^BOOL(DKGroupIconCellView *c, NSPoint screenPt) {
                 __strong typeof(weakSelf) s = weakSelf;
-                if (!s || s.reorderingCell != c || !c.window || !s.gridHostView) return;
+                if (!s || s.reorderingCell != c || !c.window || !s.glassRootView) return NO;
+
                 NSPoint inWin = [c.window convertPointFromScreen:screenPt];
-                NSPoint inTrack = [s.gridHostView convertPoint:inWin fromView:nil];
+                NSPoint inRoot = [s.glassRootView convertPoint:inWin fromView:nil];
                 NSRect nf = c.frame;
-                nf.origin.x = inTrack.x - c.reorderGrabOffset.x;
-                nf.origin.y = inTrack.y - c.reorderGrabOffset.y;
+                nf.origin.x = inRoot.x - c.reorderGrabOffset.x;
+                nf.origin.y = inRoot.y - c.reorderGrabOffset.y;
                 c.frame = nf;
 
-                NSInteger pg = (NSInteger)(s.reorderFromIndex / DK_APP_GROUP_PAGE_SIZE);
-                NSUInteger pageStart = (NSUInteger)pg * DK_APP_GROUP_PAGE_SIZE;
-                NSUInteger totalCount = s.activeTile.groupItems.count;
-                if (pageStart >= totalCount) return;
-                NSUInteger sliceCount = MIN((NSUInteger)DK_APP_GROUP_PAGE_SIZE, totalCount - pageStart);
-                CGFloat pOriginX = (CGFloat)pg * s.gridPageWidth + s.gridSidePadding;
-                CGFloat step = iconSz + gap;
-                CGFloat centerX = NSMidX(nf);
-                CGFloat centerY = NSMidY(nf);
-                NSInteger col = (NSInteger)floor((centerX - pOriginX) / step);
-                NSInteger row = (NSInteger)floor((gridH - centerY) / step);
-                if (col < 0) col = 0;
-                if (col > 2) col = 2;
-                if (row < 0) row = 0;
-                if (row > 2) row = 2;
-                NSUInteger localTarget = (NSUInteger)(row * 3 + col);
-                if (localTarget >= sliceCount) localTarget = sliceCount - 1;
-                NSUInteger nextGlobal = pageStart + localTarget;
-                if (nextGlobal == s.reorderTargetIndex) return;
-                s.reorderTargetIndex = nextGlobal;
+                CGFloat pW = s.glassRootView.bounds.size.width;
+                CGFloat pH = s.glassRootView.bounds.size.height;
+                BOOL canFlipLeft = (s.currentPage > 0);
+                BOOL canFlipRight = (s.currentPage + 1 < s.totalPages);
 
-                [NSAnimationContext runAnimationGroup:^(NSAnimationContext * _Nonnull ctx) {
-                    ctx.duration = 0.16;
-                    ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-                    for (DKGroupIconCellView *other in s.gridCells) {
-                        if (other == c) continue;
-                        NSUInteger otherPg = other.globalIndex / DK_APP_GROUP_PAGE_SIZE;
-                        if ((NSInteger)otherPg != pg) continue;
-                        NSUInteger visualIdx = other.globalIndex;
-                        if (s.reorderFromIndex < s.reorderTargetIndex) {
-                            if (other.globalIndex > s.reorderFromIndex && other.globalIndex <= s.reorderTargetIndex) {
-                                visualIdx = other.globalIndex - 1;
-                            }
-                        } else if (s.reorderFromIndex > s.reorderTargetIndex) {
-                            if (other.globalIndex >= s.reorderTargetIndex && other.globalIndex < s.reorderFromIndex) {
-                                visualIdx = other.globalIndex + 1;
-                            }
-                        }
-                        NSUInteger vLocal = visualIdx - pageStart;
-                        NSUInteger vCol = vLocal % cols;
-                        NSUInteger vRow = vLocal / cols;
-                        NSRect tf = NSMakeRect(pOriginX + vCol * step,
-                                               gridH - (vRow + 1) * iconSz - vRow * gap,
-                                               iconSz,
-                                               iconSz);
-                        other.animator.frame = tf;
+                // Dragging clearly outside the squircle smoothly hands off to live Dock drag-out
+                // (while keeping generous left/right pockets when adjacent pages exist to flip to).
+                BOOL farVert = (inRoot.y < -32.0 || inRoot.y > pH + 32.0);
+                BOOL farLeft = (inRoot.x < (canFlipLeft ? -44.0 : -24.0));
+                BOOL farRight = (inRoot.x > (canFlipRight ? (pW + 44.0) : (pW + 24.0)));
+                if (farVert || farLeft || farRight) {
+                    [s cancelEdgeFlipTimerAndGlows];
+                    DKTile *gt = s.activeTile;
+                    NSUInteger fromIdx = s.reorderFromIndex;
+                    DKTileRecord *rec = c.record;
+                    s.reorderingCell = nil;
+                    s.isScrollAnimatingOrDragging = NO;
+                    if (gt && rec && s.onBeginDragOutAppAtIndex) {
+                        return s.onBeginDragOutAppAtIndex(gt, fromIdx, rec, screenPt);
                     }
-                } completionHandler:nil];
+                    if (gt && s.onRemoveAppAtIndex) {
+                        s.onRemoveAppAtIndex(gt, fromIdx, YES);
+                        return YES;
+                    }
+                    return NO;
+                }
+
+                // iOS-style inner left/right edge dwell flips pages while holding the dragged icon
+                BOOL inVertBand = (inRoot.y >= -18.0 && inRoot.y <= pH + 18.0);
+                BOOL inLeftEdge = inVertBand && canFlipLeft && (inRoot.x <= 26.0);
+                BOOL inRightEdge = inVertBand && canFlipRight && (inRoot.x >= pW - 26.0);
+                if (inLeftEdge) {
+                    [s scheduleEdgeFlipInDirection:-1 delay:0.36];
+                } else if (inRightEdge) {
+                    [s scheduleEdgeFlipInDirection:1 delay:0.36];
+                } else {
+                    [s cancelEdgeFlipTimerAndGlows];
+                }
+
+                [s reflowCellsForCrossPageDragCell:c];
+                return NO;
             };
             cell.onReorderEnded = ^(DKGroupIconCellView *c, BOOL cancelled) {
                 __strong typeof(weakSelf) s = weakSelf;
                 if (!s) return;
+                [s cancelEdgeFlipTimerAndGlows];
                 NSUInteger fromIdx = s.reorderFromIndex;
                 NSUInteger toIdx = s.reorderTargetIndex;
                 s.reorderingCell = nil;
@@ -1268,6 +1422,13 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
                         [s snapGlassTrackToPage:s.currentPage velocityX:0.0 animated:NO];
                     }
                 } else {
+                    // Return reparented cell cleanly back onto the track before springing home
+                    if (c && s.gridHostView && c.superview != s.gridHostView) {
+                        CGFloat tx = [s presentationTrackOffsetX];
+                        NSRect backInTrack = [s.gridHostView convertRect:NSOffsetRect(c.frame, -tx, 0.0) fromView:c.superview];
+                        [s.gridHostView addSubview:c positioned:NSWindowAbove relativeTo:nil];
+                        c.frame = backInTrack;
+                    }
                     [NSAnimationContext runAnimationGroup:^(NSAnimationContext * _Nonnull ctx) {
                         ctx.duration = 0.16;
                         ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
@@ -1276,7 +1437,6 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
                         }
                     } completionHandler:nil];
                 }
-                (void)c;
             };
             cell.onRemove = ^(NSUInteger idx, BOOL pinBack) {
                 __strong typeof(weakSelf) s = weakSelf;
@@ -1513,9 +1673,36 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
     [gridViewport addSubview:gridTrack];
     self.gridHostView = gridTrack;
     self.gridPageWidth = panelW;
+    self.gridOriginYInRoot = vpBottom + pad;
+    self.gridContentHeight = gridH;
     self.currentTrackOffsetX = -(CGFloat)page * panelW;
     self.isScrollAnimatingOrDragging = NO;
     gridTrack.layer.transform = CATransform3DMakeTranslation(self.currentTrackOffsetX, 0.0, 0.0);
+
+    // Subtle translucent edge-flip glow layers (pure white light gradient, hidden until dragging near page edge)
+    CAGradientLayer *leftGlow = [CAGradientLayer layer];
+    leftGlow.frame = CGRectMake(0.0, vpBottom, 26.0, vpHeight);
+    leftGlow.startPoint = CGPointMake(0.0, 0.5);
+    leftGlow.endPoint = CGPointMake(1.0, 0.5);
+    leftGlow.colors = @[
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:0.65].CGColor,
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:0.0].CGColor,
+    ];
+    leftGlow.opacity = 0.0f;
+    [contentOverlay.layer addSublayer:leftGlow];
+    self.leftEdgeGlowLayer = leftGlow;
+
+    CAGradientLayer *rightGlow = [CAGradientLayer layer];
+    rightGlow.frame = CGRectMake(panelW - 26.0, vpBottom, 26.0, vpHeight);
+    rightGlow.startPoint = CGPointMake(1.0, 0.5);
+    rightGlow.endPoint = CGPointMake(0.0, 0.5);
+    rightGlow.colors = @[
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:0.65].CGColor,
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:0.0].CGColor,
+    ];
+    rightGlow.opacity = 0.0f;
+    [contentOverlay.layer addSublayer:rightGlow];
+    self.rightEdgeGlowLayer = rightGlow;
 
     NSView *dotsHost = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 4.0, panelW, pagerH + pad * 0.4)];
     dotsHost.wantsLayer = YES;

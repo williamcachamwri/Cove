@@ -23,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onDismiss)(void);
 @property (nonatomic, copy, nullable) void (^onLaunchAppRecord)(DKTileRecord *record);
 @property (nonatomic, copy, nullable) void (^onRemoveAppAtIndex)(DKTile *groupTile, NSUInteger index, BOOL pinBackToDock);
+@property (nonatomic, copy, nullable) BOOL (^onBeginDragOutAppAtIndex)(DKTile *groupTile, NSUInteger index, DKTileRecord *record, NSPoint screenPt);
 @property (nonatomic, copy, nullable) void (^onMoveAppInGroup)(DKTile *groupTile, NSUInteger fromIndex, NSUInteger toIndex);
 @property (nonatomic, copy, nullable) void (^onDropFilesOntoApp)(DKTileRecord *record, NSArray<NSURL *> *fileURLs);
 @property (nonatomic, copy, nullable) void (^onRequestEditGroup)(DKTile *groupTile);
@@ -44,6 +45,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)updateRadialMousePassthroughAtScreenPoint:(NSPoint)screenPt;
 - (void)dismissAnimated:(BOOL)animated;
 - (void)dismiss;
+
+// Pure geometry helper for cross-page iOS 3x3 grid slot mapping (unit-testable).
++ (NSUInteger)crossPageTargetIndexForPointInGrid:(NSPoint)ptInGrid
+                                      gridHeight:(CGFloat)gridHeight
+                                            page:(NSInteger)page
+                                      totalCount:(NSUInteger)totalCount
+                                        iconSize:(CGFloat)iconSize
+                                             gap:(CGFloat)gap;
 
 @end
 
