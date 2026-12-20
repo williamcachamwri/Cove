@@ -1,64 +1,79 @@
+<div align="center">
+
+<img src="assets/cove-icon.png" width="128" height="128" alt="Cove App Icon" />
+
 # Cove
 
-A native macOS Liquid Glass Dock built on a pure C and Objective-C rendering engine, paired with SwiftUI Preferences and Onboarding.
+**A native macOS Liquid Glass Dock built in pure C, Objective-C, and Metal.**
 
-Cove reproduces macOS Dock geometry, sine-integrated fisheye magnification, spring physics, and 2-pass Metal Genie/Scale/Suck window minimization without disabling SIP, injecting code into `Dock.app`, or mutating `com.apple.dock`.
+![macOS 26+](https://img.shields.io/badge/macOS-26.0%2B-111111?style=flat-square&logo=apple&logoColor=white)
+![Apple Silicon](https://img.shields.io/badge/Arch-arm64-111111?style=flat-square)
+![Core Engine](https://img.shields.io/badge/Engine-C11%20%C2%B7%20ObjC%20%C2%B7%20Metal-111111?style=flat-square)
+![SIP Safe](https://img.shields.io/badge/SIP-Enabled-1f8b4c?style=flat-square)
+
+</div>
+
+---
+
+Cove reproduces macOS Dock geometry, sine-integrated fisheye magnification, spring physics, and 2-pass Metal Genie/Scale/Suck window minimization without disabling SIP, injecting code into `Dock.app`, or mutating `com.apple.dock`. Settings and first-launch onboarding are written in SwiftUI and bridged cleanly into the C/Objective-C core.
+
+## Highlights
+
+- **Authentic Clear Liquid Glass Floor** — Renders directly through `NSGlassEffectView` with continuous squircle geometry and an isolated tile overlay view so `CABackdropLayer` never refracts or smears application icons.
+- **Exact Dock Geometry & Input** — Implements the 6-stage Apple Dock layout solver, sine-integrated fisheye magnification with multi-slot rigid locking, live separator resize, drag-to-reorder, poof removal, native speech-bubble context menus, and magnification freeze during right-click or two-finger trackpad gestures.
+- **Zero-Duplicate Metal Minimize** — Prefetches traffic-light bounds off the HID event tap (`< 0.2 ms` hit test), suppresses duplicate system minimize events, and renders 2-pass Metal Genie, Scale, and Suck curves at 2x Retina clarity.
+- **Inline Now Playing Mini Player** — Streams system-wide media metadata via `MediaRemoteAdapter` (Apple Music, Spotify, SodaMusic, Safari, Chrome), stays visible across pauses and track transitions with zero flicker, supports scrub-to-seek, and syncs Like state.
+- **Inline Messages Unread Pill** — Watches `~/Library/Messages/chat.db-wal` via `kqueue` in strict `SQLITE_OPEN_READONLY` mode, displays circular contact avatars with sender names and unread dots beside Messages, and falls back to crisp Apple-style contact silhouettes.
+- **Hover Window Preview, Drop Shelf & Smart Stacks** — Live window Exposé strip with click-to-focus and quick-close, transient file Drop Shelf while dragging across Spaces, and QuickLook-powered Fan/Grid folder stacks with direct drag-out.
 
 ## Architecture
 
-| Subsystem | Language | Implementation |
+| Subsystem | Language | Source Files |
 | --- | --- | --- |
 | Layout solver, fisheye warp, bounce physics, Genie mesh | C11 | `DKGeometry.c`, `DKAnimatedProperty.c`, `DKGenieEffect.c` |
 | Liquid Glass floor, tiles, Stacks, tooltips | Objective-C | `DKGlassFloorView.m`, `DKTile.m`, `DKStackController.m`, `DKDockBarController.m` |
 | Metal Genie / Scale / Suck compositor & EventTap | Objective-C + Metal | `DKGenieOverlayController.m`, `DKWindowMinimizeManager.m` |
 | Inline Now Playing Mini Player | Objective-C | `DKNowPlayingMonitor.m`, `DKMiniPlayerLayer.m`, `MediaRemoteAdapter` |
 | Inline Messages unread avatars pill | Objective-C + SQLite3 | `DKMessagesMonitor.m`, `DKMessagesPillLayer.m` |
-| Settings & Guided Onboarding | SwiftUI | `CoveSettingsView.swift`, `CoveOnboardingView.swift` |
-
-## Capabilities
-
-- **Liquid Glass Floor:** Renders directly through `NSGlassEffectView` (`Clear` material, continuous corner curve) with an isolated tile overlay view so `CABackdropLayer` never refracts or smears app icons.
-- **Exact Dock Geometry & Input:** Implements the 6-stage Apple Dock layout solver, sine-integrated fisheye wave, live separator drag-to-resize, drag-to-reorder, poof removal, native speech-bubble context menus, and magnification freeze during right-click or two-finger trackpad gestures.
-- **Zero-Duplicate Metal Minimize:** Prefetches traffic-light bounds asynchronously off the HID event tap (`< 0.2 ms` hit test), swallows paired mouse-up events, and enforces single-owner animation dispatch so Cove and WindowServer never double-animate Genie, Scale, or Suck.
-- **Inline Mini Player:** Streams system-wide playback via `MediaRemoteAdapter`, auto-reveals on play and collapses when idle with a critically-damped spring, supports scrub-to-seek, and syncs Like state with Apple Music, Electron players, and accessibility-enabled media apps.
-- **Inline Messages Pill:** Watches `~/Library/Messages/chat.db-wal` via `kqueue` (read-only), wraps the Messages tile with up to three circular unread contact avatars and red indicators, resolves Contacts photos with Apple-style default silhouettes, and jumps straight to the conversation on click.
-- **Native Liquid Glass Icon:** Authored in Icon Composer (`Icon/AppIcon.icon`), compiled with `actool` into `Assets.car` and `AppIcon.icns`, and audited across Default, Dark, Tinted, Clear, 32pt, and 16pt via `ictool`.
-
-## Requirements
-
-- macOS 26.0+ (Apple Silicon `arm64`)
-- Xcode / Command Line Tools (`clang`, `swiftc`, `actool`, `sqlite3`)
+| Preferences & Guided Onboarding | SwiftUI | `CoveSettingsUI.swift`, `CoveOnboardingUI.swift`, `CoveSwiftBridge.h` |
 
 ## Build & Test
 
+Requires macOS 26.0+ (`arm64`) and Xcode / Command Line Tools (`clang`, `swiftc`, `actool`, `sqlite3`).
+
 ```bash
-# Build Cove.app and run Geometry, Model/Actions, and Glass/Tile tests
+# Build Cove.app and run Geometry, Model/Actions, and Glass/Tile test suites
 ./Scripts/build.sh Release test
 
-# Sanitizer builds
+# Sanitizer verification
 ./Scripts/build.sh Debug test
 ./Scripts/build.sh ASan test
 ./Scripts/build.sh TSan test
 
-# Recompile Liquid Glass icon & render review sheet
+# Recompile Liquid Glass Icon Composer asset & contact sheet
 ./Scripts/make_icon.sh
 ./Scripts/icon_review.sh build/icon_review_sheet.png
 ```
 
-The signed bundle is output to `build/Release/Cove.app` (`com.william.cove`). Copy it to `/Applications/Cove.app` to run.
+The signed bundle is generated at `build/Release/Cove.app` (`com.william.cove`). Install with:
+
+```bash
+ditto build/Release/Cove.app /Applications/Cove.app
+open -a /Applications/Cove.app
+```
 
 ## Permissions & SIP Safety
 
-Cove never modifies `/System` or writes to `com.apple.dock`. Standard macOS TCC permissions unlock optional capabilities:
+Cove runs strictly in user space, makes zero network calls, and never writes to Apple's `com.apple.dock` domain.
 
-| Permission | Purpose | Required |
+| Permission | Purpose | Scope |
 | --- | --- | --- |
-| Accessibility | Intercepts minimize cleanly and syncs Mini Player Like actions | Recommended |
-| Screen Recording | Captures 2x Retina window textures for Metal Genie/Scale/Suck | Recommended |
-| Full Disk Access | Read-only queries to `~/Library/Messages/chat.db` for unread avatars | Optional |
+| Accessibility | Intercepts window minimize cleanly, raises background windows, and syncs Mini Player Like | Recommended |
+| Screen Recording | Captures 2x Retina window textures for Metal Genie and Hover Window Previews | Recommended |
+| Full Disk Access | Read-only queries to `~/Library/Messages/chat.db` for unread contact avatars | Optional |
 | Contacts | Resolves contact photos and display names in the Messages pill | Optional |
 
-## Shortcuts
+## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
@@ -66,4 +81,4 @@ Cove never modifies `/System` or writes to `com.apple.dock`. Standard macOS TCC 
 | `Cmd + M` | Minimize frontmost window into Cove |
 | `Shift + Minimize` | Slow-motion Genie / Scale / Suck |
 | `Option + Empty Trash` | Empty Trash without confirmation |
-| `Cmd + Click` tile | Reveal app or folder in Finder |
+| `Cmd + Click` tile | Reveal application or folder in Finder |
