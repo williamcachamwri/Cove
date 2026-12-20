@@ -24,6 +24,9 @@ NS_ASSUME_NONNULL_BEGIN
 // Renders a crisp dynamic macOS Calendar icon for any given NSDate in the user's locale.
 + (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size;
 
+// Renders a crisp dynamic macOS analog Clock icon with live hour/minute/second hands.
++ (NSImage *)clockIconForDate:(NSDate *)date size:(CGFloat)size darkAppearance:(BOOL)dark;
+
 @end
 
 NS_ASSUME_NONNULL_END

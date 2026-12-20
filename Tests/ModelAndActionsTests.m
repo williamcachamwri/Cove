@@ -258,6 +258,26 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(actDel.restoredPID == 424242);
     actions.delegate = nil;
 
+    // Live Clock icon & Broken (?) tile detection + automatic recovery
+    NSImage *clockImg = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:YES];
+    assert(clockImg != nil && clockImg.size.width >= 256.0 && clockImg.size.height >= 256.0);
+    DKTile *clockTile = [[DKTile alloc] initWithKind:DKTileKindApplication];
+    clockTile.bundleIdentifier = @"com.apple.clock";
+    clockTile.path = @"/System/Applications/Clock.app";
+    [clockTile refreshIconForDarkAppearance:YES trashFull:NO];
+    assert(clockTile.icon != nil && clockTile.broken == NO);
+
+    NSString *ephemeralPath = [tempDir stringByAppendingPathComponent:@"ephemeral_target.txt"];
+    [@"ok" writeToFile:ephemeralPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    DKTile *docTile = [model addFileURL:[NSURL fileURLWithPath:ephemeralPath] atOverallIndex:model.allTiles.count];
+    assert(docTile != nil && docTile.broken == NO);
+    [NSFileManager.defaultManager removeItemAtPath:ephemeralPath error:nil];
+    [model checkBrokenPinnedTiles];
+    assert(docTile.broken == YES);
+    [@"back" writeToFile:ephemeralPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [model checkBrokenPinnedTiles];
+    assert(docTile.broken == NO);
+
     // Verify removable volume guard rejects root, system volumes, and ordinary temp dirs
     assert([DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:@"/"]] == NO);
     assert([DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:@"/System/Volumes/Data"]] == NO);

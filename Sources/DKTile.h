@@ -71,6 +71,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL launching;
 @property (nonatomic, assign) BOOL pinned;
 @property (nonatomic, assign) BOOL isFinder;
+@property (nonatomic, assign) BOOL broken;   // DOCKFileTile convertToBroken/convertFromBroken (? missing target)
 
 // Stack / folder preferences
 @property (nonatomic, assign) DKStackShowAs showAs;
@@ -152,6 +153,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)refreshIconForDarkAppearance:(BOOL)dark trashFull:(BOOL)trashFull;
 + (CGRect)minimizedThumbnailNormalizedRectForSourceSize:(CGSize)srcSize;
 + (NSImage *)renderFestiveFinderIconFromBase:(NSImage *)baseIcon;
++ (NSImage *)renderBrokenTileIconForDarkAppearance:(BOOL)dark;
 + (NSImage *)renderAppGroupIconForItems:(NSArray<DKTileRecord *> *)items darkAppearance:(BOOL)dark;
 + (NSImage *)renderAppGroupIconForItems:(NSArray<DKTileRecord *> *)items
                          darkAppearance:(BOOL)dark

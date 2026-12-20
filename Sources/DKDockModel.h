@@ -51,6 +51,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable DKTile *)addFileURL:(NSURL *)url atOverallIndex:(NSUInteger)targetIndex;
 - (DKTile *)addSpacerSmall:(BOOL)small inOthersSection:(BOOL)inOthers;
 
+// Live Clock / Calendar & Broken (?) pinned-tile recovery helpers
+- (void)setLiveClockPaused:(BOOL)paused;
+- (void)refreshClockAndCalendarIcons;
+- (void)checkBrokenPinnedTiles;
+
 // App Group management (drag-to-group on Dock + Settings CRUD)
 - (NSArray<DKTile *> *)appGroupTiles;
 - (nullable DKTile *)createAppGroupNamed:(NSString *)name

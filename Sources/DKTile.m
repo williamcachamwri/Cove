@@ -1274,6 +1274,8 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
     NSImage *appIcon = nil;
     if ([rec.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
         appIcon = [DKTrashMonitor calendarIconForDate:NSDate.date size:pxSize];
+    } else if ([rec.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
+        appIcon = [DKTrashMonitor clockIconForDate:NSDate.date size:pxSize darkAppearance:YES];
     } else if (rec.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:rec.path]) {
         appIcon = [NSWorkspace.sharedWorkspace iconForFile:rec.path];
     } else if (rec.bundleIdentifier.length > 0) {
@@ -1460,6 +1462,44 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
     return img;
 }
 
++ (NSImage *)renderBrokenTileIconForDarkAppearance:(BOOL)dark {
+    // Mirrors DOCKFileTile convertToBroken (0x10004581c): translucent frosted squircle with bold '?'
+    const CGFloat dim = 256.0;
+    return [NSImage imageWithSize:NSMakeSize(dim, dim) flipped:NO drawingHandler:^BOOL(NSRect dst) {
+        (void)dst;
+        CGFloat pad = dim * 0.11;
+        NSRect card = NSMakeRect(pad, pad, dim - 2.0 * pad, dim - 2.0 * pad);
+        CGFloat r = card.size.width * 0.225;
+        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:card xRadius:r yRadius:r];
+
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *sh = [[NSShadow alloc] init];
+        sh.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.25];
+        sh.shadowOffset = NSMakeSize(0.0, -4.0);
+        sh.shadowBlurRadius = 10.0;
+        [sh set];
+        [(dark ? [NSColor colorWithWhite:0.30 alpha:0.62] : [NSColor colorWithWhite:0.86 alpha:0.74]) setFill];
+        [path fill];
+        [NSGraphicsContext restoreGraphicsState];
+
+        path.lineWidth = 3.0;
+        [(dark ? [NSColor colorWithWhite:1.0 alpha:0.30] : [NSColor colorWithWhite:0.0 alpha:0.18]) setStroke];
+        [path stroke];
+
+        NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+        para.alignment = NSTextAlignmentCenter;
+        NSDictionary *attrs = @{
+            NSFontAttributeName: [NSFont systemFontOfSize:card.size.height * 0.62 weight:NSFontWeightBold],
+            NSForegroundColorAttributeName: dark ? [NSColor colorWithWhite:1.0 alpha:0.88] : [NSColor colorWithWhite:0.16 alpha:0.84],
+            NSParagraphStyleAttributeName: para,
+        };
+        NSString *q = @"?";
+        NSSize sz = [q sizeWithAttributes:attrs];
+        [q drawInRect:NSMakeRect(card.origin.x, NSMidY(card) - sz.height * 0.54, card.size.width, sz.height) withAttributes:attrs];
+        return YES;
+    }];
+}
+
 - (void)refreshIconForDarkAppearance:(BOOL)dark trashFull:(BOOL)trashFull {
     NSImage *img = nil;
     if (self.kind == DKTileKindSeparator || self.kind == DKTileKindRecentSeparator || self.kind == DKTileKindSpacer) {
@@ -1471,15 +1511,23 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
                                   darkAppearance:dark
                             includeGlassBackdrop:!self.usesExternalLiquidGlass];
     } else if (self.kind == DKTileKindApplication || self.kind == DKTileKindRecentApp) {
-        if ([self.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
+        BOOL pathExists = (self.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:self.path]);
+        NSURL *resolvedByBID = (!pathExists && self.bundleIdentifier.length > 0)
+            ? [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:self.bundleIdentifier]
+            : nil;
+        BOOL isBroken = (self.pinned && !self.isFinder && !self.running && self.path.length > 0 && !pathExists && !resolvedByBID);
+        self.broken = isBroken;
+
+        if (isBroken) {
+            img = [DKTile renderBrokenTileIconForDarkAppearance:dark];
+        } else if ([self.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
             img = [DKTrashMonitor calendarIconForDate:NSDate.date size:256.0];
-        } else if (self.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:self.path]) {
+        } else if ([self.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
+            img = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:dark];
+        } else if (pathExists) {
             img = [NSWorkspace.sharedWorkspace iconForFile:self.path];
-        } else if (self.bundleIdentifier.length > 0) {
-            NSURL *appURL = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:self.bundleIdentifier];
-            if (appURL) {
-                img = [NSWorkspace.sharedWorkspace iconForFile:appURL.path];
-            }
+        } else if (resolvedByBID) {
+            img = [NSWorkspace.sharedWorkspace iconForFile:resolvedByBID.path];
         }
         if (img && (self.isFinder || [self.bundleIdentifier isEqualToString:@"com.apple.finder"]) && self.festiveFinderEnabled) {
             NSURL *compiledURL = [NSBundle.mainBundle URLForResource:@"FestiveFinder" withExtension:@"png"];
@@ -1492,16 +1540,25 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
             }
         }
     } else if (self.kind == DKTileKindFolder) {
-        if (self.path.length > 0) {
+        BOOL exists = (self.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:self.path]);
+        self.broken = (self.pinned && self.path.length > 0 && !exists);
+        if (self.broken) {
+            img = [DKTile renderBrokenTileIconForDarkAppearance:dark];
+        } else if (exists) {
             img = (self.displayAs == DKStackDisplayAsStack)
                 ? [self renderStackPreviewForFolder:self.path]
                 : [NSWorkspace.sharedWorkspace iconForFile:self.path];
         }
     } else if (self.kind == DKTileKindFile) {
-        if (self.path.length > 0) {
+        BOOL exists = (self.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:self.path]);
+        self.broken = (self.pinned && self.path.length > 0 && !exists);
+        if (self.broken) {
+            img = [DKTile renderBrokenTileIconForDarkAppearance:dark];
+        } else if (exists) {
             img = [NSWorkspace.sharedWorkspace iconForFile:self.path];
         }
     } else if (self.kind == DKTileKindURL) {
+        self.broken = NO;
         img = [NSImage imageWithSystemSymbolName:@"globe" accessibilityDescription:@"URL"]
             ?: [NSImage imageNamed:NSImageNameNetwork];
     } else if (self.kind == DKTileKindMinimizedWindow) {

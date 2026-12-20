@@ -20,6 +20,9 @@ static const NSUInteger kMaxRecentApps = 3;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *minimizedHiddenPIDs;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *composedTiles;
 @property (nonatomic, strong, nullable) NSTimer *calendarTimer;
+@property (nonatomic, strong, nullable) NSTimer *clockTimer;
+@property (nonatomic, assign) BOOL liveClockPaused;
+@property (nonatomic, assign) NSInteger lastCalendarDay;
 @end
 
 @implementation DKDockModel
@@ -40,6 +43,7 @@ static const NSUInteger kMaxRecentApps = 3;
         _minimizedWindowTiles = [NSMutableArray array];
         _minimizedHiddenPIDs = [NSMutableSet set];
         _composedTiles = [NSMutableArray array];
+        _lastCalendarDay = [NSCalendar.currentCalendar component:NSCalendarUnitDay fromDate:NSDate.date];
 
         // Finder tile (always index 0, non-removable, matching DOCKDesktopTile)
         _finderTile = [[DKTile alloc] initWithKind:DKTileKindApplication];
@@ -96,23 +100,25 @@ static const NSUInteger kMaxRecentApps = 3;
         [wc addObserver:self selector:@selector(workspaceDidHideOrUnhide:) name:NSWorkspaceDidHideApplicationNotification object:nil];
         [wc addObserver:self selector:@selector(workspaceDidHideOrUnhide:) name:NSWorkspaceDidUnhideApplicationNotification object:nil];
         [wc addObserver:self selector:@selector(workspaceDidActivate:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
+        [wc addObserver:self selector:@selector(workspaceVolumesChanged:) name:NSWorkspaceDidMountNotification object:nil];
+        [wc addObserver:self selector:@selector(workspaceVolumesChanged:) name:NSWorkspaceDidUnmountNotification object:nil];
         [self syncRunningApplications];
     }
 
-    // Refresh live Calendar icon every 5 minutes (handles midnight rollover & locale changes)
-    self.calendarTimer = [NSTimer scheduledTimerWithTimeInterval:300.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+    // Refresh live Calendar icon every 60s (immediate midnight rollover & locale changes) + broken tile check
+    self.calendarTimer = [NSTimer scheduledTimerWithTimeInterval:60.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
         (void)timer;
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
-        DKTile *cal = [s tileForBundleIdentifier:@"com.apple.iCal"];
-        if (cal) {
-            [cal refreshIconForDarkAppearance:s.darkAppearance trashFull:s.trashMonitor.isTrashFull];
-            if ([s.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
-                [s.delegate dockModelDidUpdateIcons:s];
-            }
+        NSInteger day = [NSCalendar.currentCalendar component:NSCalendarUnitDay fromDate:NSDate.date];
+        if (day != s.lastCalendarDay) {
+            s.lastCalendarDay = day;
+            [s refreshClockAndCalendarIcons];
         }
+        [s checkBrokenPinnedTiles];
     }];
 
+    [self updateLiveClockTimer];
     [self refreshAllIcons];
 }
 
@@ -120,8 +126,105 @@ static const NSUInteger kMaxRecentApps = 3;
     [self.trashMonitor stop];
     [self.calendarTimer invalidate];
     self.calendarTimer = nil;
+    [self.clockTimer invalidate];
+    self.clockTimer = nil;
     if (self.observeSystem) {
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    }
+}
+
+- (void)workspaceVolumesChanged:(NSNotification *)note {
+    (void)note;
+    [self checkBrokenPinnedTiles];
+}
+
+- (BOOL)hasClockTilePresent {
+    for (DKTile *t in self.composedTiles) {
+        if ([t.bundleIdentifier isEqualToString:@"com.apple.clock"]) return YES;
+        if (t.kind == DKTileKindAppGroup) {
+            for (DKTileRecord *rec in t.groupItems) {
+                if ([rec.bundleIdentifier isEqualToString:@"com.apple.clock"]) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+- (void)setLiveClockPaused:(BOOL)paused {
+    if (_liveClockPaused == paused) return;
+    _liveClockPaused = paused;
+    [self updateLiveClockTimer];
+    if (!paused) {
+        [self refreshClockAndCalendarIcons];
+    }
+}
+
+- (void)updateLiveClockTimer {
+    BOOL shouldRun = !self.liveClockPaused && [self hasClockTilePresent];
+    if (!shouldRun) {
+        [self.clockTimer invalidate];
+        self.clockTimer = nil;
+        return;
+    }
+    if (self.clockTimer && self.clockTimer.isValid) return;
+    __weak typeof(self) weakSelf = self;
+    self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.liveClockPaused) return;
+        BOOL updated = NO;
+        for (DKTile *t in s.composedTiles) {
+            if ([t.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
+                [t refreshIconForDarkAppearance:s.darkAppearance trashFull:s.trashMonitor.isTrashFull];
+                updated = YES;
+            } else if (t.kind == DKTileKindAppGroup) {
+                for (DKTileRecord *rec in t.groupItems) {
+                    if ([rec.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
+                        [t refreshIconForDarkAppearance:s.darkAppearance trashFull:s.trashMonitor.isTrashFull];
+                        updated = YES;
+                        break;
+                    }
+                }
+            }
+        }
+        if (updated && [s.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+            [s.delegate dockModelDidUpdateIcons:s];
+        }
+    }];
+}
+
+- (void)refreshClockAndCalendarIcons {
+    BOOL updated = NO;
+    for (DKTile *t in self.composedTiles) {
+        if ([t.bundleIdentifier isEqualToString:@"com.apple.iCal"] ||
+            [t.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
+            [t refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+            updated = YES;
+        }
+    }
+    if (updated && [self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
+}
+
+- (void)checkBrokenPinnedTiles {
+    BOOL changed = NO;
+    for (DKTile *t in self.composedTiles) {
+        if (!t.pinned || t.isFinder) continue;
+        if (t.kind != DKTileKindApplication && t.kind != DKTileKindFolder && t.kind != DKTileKindFile) continue;
+        if (t.path.length == 0) continue;
+        BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:t.path];
+        if (!exists && t.kind == DKTileKindApplication && t.bundleIdentifier.length > 0) {
+            exists = ([NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:t.bundleIdentifier] != nil);
+        }
+        BOOL shouldBeBroken = (!exists && !t.running);
+        if (t.broken != shouldBeBroken) {
+            [t refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+            changed = YES;
+        }
+    }
+    if (changed && [self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
     }
 }
 
@@ -191,6 +294,8 @@ static const NSUInteger kMaxRecentApps = 3;
         }
         unit += t.scaleAnim.to * t.squeezeAnim.to;
     }
+
+    [self updateLiveClockTimer];
 
     if ([self.delegate respondsToSelector:@selector(dockModelDidChangeTiles:animate:)]) {
         [self.delegate dockModelDidChangeTiles:self animate:animate];

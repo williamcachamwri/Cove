@@ -301,4 +301,116 @@
     return image;
 }
 
++ (NSImage *)clockIconForDate:(NSDate *)date size:(CGFloat)size darkAppearance:(BOOL)dark {
+    (void)dark;
+    CGFloat pt = (size >= 128.0) ? size : 256.0;
+    NSCalendar *cal = NSCalendar.currentCalendar;
+    NSDateComponents *comps = [cal components:(NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitNanosecond)
+                                     fromDate:date ?: NSDate.date];
+    double sec  = (double)comps.second + (double)comps.nanosecond / 1e9;
+    double min  = (double)comps.minute + sec / 60.0;
+    double hour = (double)(comps.hour % 12) + min / 60.0;
+
+    return [NSImage imageWithSize:NSMakeSize(pt, pt) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+        CGFloat w = dstRect.size.width;
+        CGFloat h = dstRect.size.height;
+        CGFloat pad = w * 0.095;
+        NSRect card = NSMakeRect(pad, pad, w - 2.0 * pad, h - 2.0 * pad);
+        CGFloat radius = card.size.width * 0.225;
+        CGFloat cx = NSMidX(card);
+        CGFloat cy = NSMidY(card);
+        CGFloat dialR = card.size.width * 0.43;
+
+        // 1. Dark squircle body (exact macOS Clock.app bezel)
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *shadow = [[NSShadow alloc] init];
+        shadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.28];
+        shadow.shadowOffset = NSMakeSize(0.0, -w * 0.018);
+        shadow.shadowBlurRadius = w * 0.035;
+        [shadow set];
+
+        NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:card xRadius:radius yRadius:radius];
+        NSGradient *bezelGrad = [[NSGradient alloc]
+            initWithStartingColor:[NSColor colorWithSRGBRed:0.17 green:0.175 blue:0.19 alpha:1.0]
+                      endingColor:[NSColor colorWithSRGBRed:0.08 green:0.085 blue:0.10 alpha:1.0]];
+        [bezelGrad drawInBezierPath:cardPath angle:-90.0];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Subtle rim on bezel
+        [[NSColor colorWithWhite:1.0 alpha:0.14] setStroke];
+        cardPath.lineWidth = MAX(1.0, w * 0.008);
+        [cardPath stroke];
+
+        // 2. Crisp white circular clock face
+        NSRect dialRect = NSMakeRect(cx - dialR, cy - dialR, dialR * 2.0, dialR * 2.0);
+        NSBezierPath *dialPath = [NSBezierPath bezierPathWithOvalInRect:dialRect];
+        NSGradient *faceGrad = [[NSGradient alloc]
+            initWithStartingColor:[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0]
+                      endingColor:[NSColor colorWithSRGBRed:0.955 green:0.958 blue:0.97 alpha:1.0]];
+        [faceGrad drawInBezierPath:dialPath angle:-90.0];
+
+        // 3. Hour numerals 1..12 cleanly positioned inside dial
+        NSFont *numFont = [NSFont systemFontOfSize:dialR * 0.265 weight:NSFontWeightMedium];
+        NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+        para.alignment = NSTextAlignmentCenter;
+        NSDictionary *numAttrs = @{
+            NSFontAttributeName: numFont,
+            NSForegroundColorAttributeName: [NSColor colorWithWhite:0.10 alpha:1.0],
+            NSParagraphStyleAttributeName: para,
+        };
+        CGFloat numR = dialR * 0.77;
+        for (int n = 1; n <= 12; ++n) {
+            double ang = M_PI_2 - (double)n * (M_PI / 6.0);
+            NSString *s = [NSString stringWithFormat:@"%d", n];
+            NSSize sz = [s sizeWithAttributes:numAttrs];
+            CGFloat nx = cx + (CGFloat)cos(ang) * numR - sz.width * 0.5;
+            CGFloat ny = cy + (CGFloat)sin(ang) * numR - sz.height * 0.5;
+            [s drawAtPoint:NSMakePoint(nx, ny) withAttributes:numAttrs];
+        }
+
+        // Helper to draw a rounded hand from center at clockwise angle (0 = 12 o'clock)
+        void (^drawHand)(double angleRad, CGFloat length, CGFloat tail, CGFloat width, NSColor *color) =
+            ^(double angleRad, CGFloat length, CGFloat tail, CGFloat width, NSColor *color) {
+                double mathRad = M_PI_2 - angleRad;
+                CGFloat dx = (CGFloat)cos(mathRad);
+                CGFloat dy = (CGFloat)sin(mathRad);
+                NSBezierPath *p = [NSBezierPath bezierPath];
+                [p moveToPoint:NSMakePoint(cx - dx * tail, cy - dy * tail)];
+                [p lineToPoint:NSMakePoint(cx + dx * length, cy + dy * length)];
+                p.lineWidth = width;
+                p.lineCapStyle = NSLineCapStyleRound;
+                [color setStroke];
+                [p stroke];
+            };
+
+        double hourAngle = (hour / 12.0) * 2.0 * M_PI;
+        double minAngle  = (min  / 60.0) * 2.0 * M_PI;
+        double secAngle  = (sec  / 60.0) * 2.0 * M_PI;
+
+        // 4. Hour & minute hands (crisp dark graphite)
+        NSColor *handDark = [NSColor colorWithWhite:0.08 alpha:1.0];
+        drawHand(hourAngle, dialR * 0.50, 0.0, dialR * 0.085, handDark);
+        drawHand(minAngle,  dialR * 0.78, 0.0, dialR * 0.062, handDark);
+
+        // Center black hub
+        CGFloat hubR = dialR * 0.075;
+        [[NSColor colorWithWhite:0.08 alpha:1.0] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - hubR, cy - hubR, hubR * 2.0, hubR * 2.0)] fill];
+
+        // 5. Authentic Apple orange sweeping second hand + center pin
+        NSColor *appleOrange = [NSColor colorWithSRGBRed:1.0 green:0.58 blue:0.0 alpha:1.0];
+        drawHand(secAngle, dialR * 0.86, dialR * 0.19, MAX(1.5, dialR * 0.028), appleOrange);
+
+        CGFloat pinOuterR = dialR * 0.052;
+        [appleOrange setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - pinOuterR, cy - pinOuterR, pinOuterR * 2.0, pinOuterR * 2.0)] fill];
+
+        CGFloat pinInnerR = dialR * 0.022;
+        [NSColor.whiteColor setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - pinInnerR, cy - pinInnerR, pinInnerR * 2.0, pinInnerR * 2.0)] fill];
+
+        return YES;
+    }];
+}
+
 @end

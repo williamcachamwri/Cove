@@ -651,6 +651,17 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
         return menu;
     }
 
+    // Broken tile (? overlay): attempt recovery check before ignoring click
+    if (tile.broken && tile.path.length > 0) {
+        if ([NSFileManager.defaultManager fileExistsAtPath:tile.path]) {
+            tile.broken = NO;
+            [tile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:self.model.trashMonitor.isTrashFull];
+        } else {
+            NSBeep();
+            return;
+        }
+    }
+
     if (tile.kind == DKTileKindFolder) {
         // Exact DockMenus.plist "volume" template when folder points to a removable/ejectable volume:
         // 10000 OPTIONS (1004 REMOVE_FROM_DOCK, 1005 SHOW_IN_FINDER), 1033 EJECT, 2000 sep, 1000 OPEN

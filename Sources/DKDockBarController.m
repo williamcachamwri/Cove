@@ -2032,6 +2032,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
     }
 
+    // Pause live 1-second Clock updates while Dock is completely auto-hidden to keep 0% idle CPU
+    [self.model setLiveClockPaused:(self.autoHideAnim.now >= 0.99f)];
+
     NSArray<DKTile *> *tiles = self.model.allTiles;
     size_t count = tiles.count;
     if (count == 0) return;
