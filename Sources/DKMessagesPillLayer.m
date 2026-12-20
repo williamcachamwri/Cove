@@ -10,11 +10,30 @@ static inline CGFloat DKMsgSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
     return t * t * (3.0 - 2.0 * t);
 }
 
+static NSString *DKShortContactName(NSString *raw) {
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) return @"Message";
+    // For email addresses, keep the local name before '@'
+    NSRange at = [trimmed rangeOfString:@"@"];
+    if (at.location != NSNotFound && at.location > 0) {
+        trimmed = [trimmed substringToIndex:at.location];
+    }
+    // Keep concise first name so the caption fits crisply under the circular avatar
+    NSRange sp = [trimmed rangeOfString:@" "];
+    if (sp.location != NSNotFound && sp.location >= 2 && sp.location <= 12) {
+        return [trimmed substringToIndex:sp.location];
+    }
+    return trimmed;
+}
+
 @interface DKMessagesAvatarSlot : NSObject
-@property (nonatomic, strong) CALayer *containerLayer;
+@property (nonatomic, strong) CALayer *columnLayer;
+@property (nonatomic, strong) CALayer *hoverBackdropLayer;
+@property (nonatomic, strong) CALayer *avatarContainerLayer;
 @property (nonatomic, strong) CALayer *photoLayer;
 @property (nonatomic, strong) CALayer *rimLayer;
 @property (nonatomic, strong) CALayer *unreadDotLayer;
+@property (nonatomic, strong) CATextLayer *nameLayer;
 @property (nonatomic, assign) CGRect hitRectLocal;
 @end
 
@@ -41,7 +60,7 @@ static inline CGFloat DKMsgSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
 
         _capsuleLayer = [CALayer layer];
         _capsuleLayer.cornerCurve = kCACornerCurveContinuous;
-        _capsuleLayer.masksToBounds = NO;
+        _capsuleLayer.masksToBounds = YES;
         _capsuleLayer.borderWidth = 0.75;
         [self addSublayer:_capsuleLayer];
 
@@ -49,13 +68,23 @@ static inline CGFloat DKMsgSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
         for (NSInteger i = 0; i < 3; ++i) {
             DKMessagesAvatarSlot *slot = [[DKMessagesAvatarSlot alloc] init];
 
+            CALayer *col = [CALayer layer];
+            col.masksToBounds = NO;
+            col.hidden = YES;
+
+            CALayer *hoverBg = [CALayer layer];
+            hoverBg.cornerCurve = kCACornerCurveContinuous;
+            hoverBg.cornerRadius = 9.0;
+            hoverBg.opacity = 0.0f;
+            [col addSublayer:hoverBg];
+
             CALayer *cont = [CALayer layer];
             cont.masksToBounds = NO;
             cont.shadowColor = NSColor.blackColor.CGColor;
-            cont.shadowOpacity = 0.24f;
-            cont.shadowRadius = 3.5;
-            cont.shadowOffset = CGSizeMake(0.0, -1.0);
-            cont.hidden = YES;
+            cont.shadowOpacity = 0.22f;
+            cont.shadowRadius = 2.8;
+            cont.shadowOffset = CGSizeMake(0.0, -0.8);
+            [col addSublayer:cont];
 
             CALayer *photo = [CALayer layer];
             photo.masksToBounds = YES;
@@ -68,20 +97,29 @@ static inline CGFloat DKMsgSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
             [cont addSublayer:rim];
 
             CALayer *dot = [CALayer layer];
-            dot.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:0.231 blue:0.188 alpha:1.0].CGColor; // Apple #FF3B30
-            dot.borderWidth = 0.5;
-            dot.borderColor = [NSColor colorWithWhite:1.0 alpha:0.25].CGColor;
+            dot.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:0.231 blue:0.188 alpha:1.0].CGColor;
+            dot.borderWidth = 1.0;
+            dot.borderColor = [NSColor colorWithWhite:0.08 alpha:0.42].CGColor;
             dot.shadowColor = NSColor.blackColor.CGColor;
-            dot.shadowOpacity = 0.32f;
-            dot.shadowRadius = 2.0;
+            dot.shadowOpacity = 0.25f;
+            dot.shadowRadius = 1.5;
             dot.shadowOffset = CGSizeMake(0.0, -0.5);
             [cont addSublayer:dot];
 
-            [_capsuleLayer addSublayer:cont];
-            slot.containerLayer = cont;
+            CATextLayer *nameLbl = [CATextLayer layer];
+            nameLbl.alignmentMode = kCAAlignmentCenter;
+            nameLbl.truncationMode = kCATruncationEnd;
+            nameLbl.wrapped = NO;
+            [col addSublayer:nameLbl];
+
+            [_capsuleLayer addSublayer:col];
+            slot.columnLayer = col;
+            slot.hoverBackdropLayer = hoverBg;
+            slot.avatarContainerLayer = cont;
             slot.photoLayer = photo;
             slot.rimLayer = rim;
             slot.unreadDotLayer = dot;
+            slot.nameLayer = nameLbl;
             [arr addObject:slot];
         }
         _slots = [arr copy];
@@ -95,11 +133,14 @@ static inline CGFloat DKMsgSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
     for (NSUInteger i = 0; i < self.slots.count; ++i) {
         DKMessagesAvatarSlot *slot = self.slots[i];
         if (i < _threads.count) {
-            NSImage *img = _threads[i].avatarImage;
+            DKUnreadMessageThread *th = _threads[i];
+            NSImage *img = th.avatarImage;
             CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
             slot.photoLayer.contents = (__bridge id)cg;
+            slot.nameLayer.string = DKShortContactName(th.displayName);
         } else {
             slot.photoLayer.contents = nil;
+            slot.nameLayer.string = @"";
         }
     }
 }
@@ -118,31 +159,41 @@ static inline CGFloat DKMsgSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
 
 - (void)updateAppearanceColors {
     if (self.darkAppearance) {
-        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.13].CGColor;
-        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
+        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.11].CGColor;
+        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.20].CGColor;
     } else {
-        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.28].CGColor;
-        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.46].CGColor;
+        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.32].CGColor;
+        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.50].CGColor;
     }
     CGColorRef rimC = self.darkAppearance
-        ? [NSColor colorWithWhite:1.0 alpha:0.28].CGColor
-        : [NSColor colorWithWhite:1.0 alpha:0.55].CGColor;
+        ? [NSColor colorWithWhite:1.0 alpha:0.22].CGColor
+        : [NSColor colorWithWhite:1.0 alpha:0.58].CGColor;
+    CGColorRef hoverC = self.darkAppearance
+        ? [NSColor colorWithWhite:1.0 alpha:0.13].CGColor
+        : [NSColor colorWithWhite:0.0 alpha:0.07].CGColor;
+    CGColorRef textC = self.darkAppearance
+        ? [NSColor colorWithWhite:1.0 alpha:0.90].CGColor
+        : [NSColor colorWithWhite:0.08 alpha:0.86].CGColor;
+
     for (DKMessagesAvatarSlot *slot in self.slots) {
         slot.rimLayer.borderColor = rimC;
+        slot.hoverBackdropLayer.backgroundColor = hoverC;
+        slot.nameLayer.foregroundColor = textC;
     }
 }
 
 - (void)updateSlotInteractionVisuals {
     CGFloat p = self.revealProgress;
-    CGFloat baseScale = 0.80 + 0.20 * DKMsgSmoothstep(0.10, 0.90, p);
+    CGFloat baseScale = 0.84 + 0.16 * DKMsgSmoothstep(0.10, 0.90, p);
     [CATransaction begin];
     [CATransaction setAnimationDuration:0.14];
     for (NSUInteger i = 0; i < self.slots.count; ++i) {
         DKMessagesAvatarSlot *slot = self.slots[i];
         BOOL hovered = ((NSInteger)i == self.hoveredAvatarIndex);
         BOOL pressed = ((NSInteger)i == self.pressedAvatarIndex);
-        CGFloat mul = pressed ? 0.92 : (hovered ? 1.07 : 1.0);
-        slot.containerLayer.transform = CATransform3DMakeScale(baseScale * mul, baseScale * mul, 1.0);
+        CGFloat mul = pressed ? 0.94 : (hovered ? 1.05 : 1.0);
+        slot.avatarContainerLayer.transform = CATransform3DMakeScale(baseScale * mul, baseScale * mul, 1.0);
+        slot.hoverBackdropLayer.opacity = (hovered || pressed) ? 1.0f : 0.0f;
         slot.photoLayer.opacity = pressed ? 0.78f : 1.0f;
     }
     [CATransaction commit];
@@ -171,11 +222,10 @@ static inline CGFloat DKMsgSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
     self.opacity = (float)DKMsgSmoothstep(0.02, 0.35, p);
 
     BOOL isHorizontal = (orientation == DKOrientationBottom);
-    CGFloat pad = MAX(2.0, round(inset * 0.55));
-    CGRect box = CGRectInset(pillRect, -pad * 0.4, -pad * 0.15);
-    if (!isHorizontal) {
-        box = CGRectInset(pillRect, -pad * 0.15, -pad * 0.4);
-    }
+    CGFloat pad = MAX(2.0, round(inset * 0.45));
+    CGRect box = isHorizontal
+        ? CGRectInset(pillRect, -pad * 0.35, -pad * 0.10)
+        : CGRectInset(pillRect, -pad * 0.10, -pad * 0.35);
 
     self.bounds = CGRectMake(0, 0, box.size.width, box.size.height);
     self.position = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));
@@ -184,70 +234,138 @@ static inline CGFloat DKMsgSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
     self.capsuleLayer.frame = self.bounds;
     self.capsuleLayer.contentsScale = self.backingScale;
     CGFloat minDim = MIN(box.size.width, box.size.height);
-    self.capsuleLayer.cornerRadius = round(DKMsgClamp(minDim * 0.28, 10.0, 16.0));
+    self.capsuleLayer.cornerRadius = round(DKMsgClamp(minDim * 0.27, 10.0, 15.0));
 
     NSUInteger count = MIN(self.threads.count, self.slots.count);
-    CGFloat iconSide = MAX(20.0, (isHorizontal ? messagesTileRect.size.height : messagesTileRect.size.width) - 2.0 * inset);
-    CGFloat avatarDia = round(DKMsgClamp(iconSide * 0.78, 22.0, 60.0));
-    CGFloat dotDia = round(DKMsgClamp(avatarDia * 0.28, 8.0, 13.0));
-
-    // Avatars region sits right of Messages tile (Bottom) or below Messages tile (Left/Right)
     CGRect localMsg = CGRectOffset(messagesTileRect, -box.origin.x, -box.origin.y);
 
-    for (NSUInteger i = 0; i < self.slots.count; ++i) {
-        DKMessagesAvatarSlot *slot = self.slots[i];
-        if (i >= count) {
-            slot.containerLayer.hidden = YES;
-            slot.hitRectLocal = CGRectZero;
-            continue;
+    CGFloat fontSz = round(DKMsgClamp(minDim * 0.165, 8.5, 10.0) * 2.0) * 0.5;
+    CGFloat nameH = ceil(fontSz * 1.25);
+    NSFont *captionFont = [NSFont systemFontOfSize:fontSz weight:NSFontWeightMedium];
+
+    if (isHorizontal) {
+        CGFloat rightMargin = MAX(6.0, round(inset * 0.85));
+        CGFloat regionStart = CGRectGetMaxX(localMsg) + 3.0;
+        CGFloat regionEnd = box.size.width - rightMargin;
+        CGFloat regionW = MAX(12.0, regionEnd - regionStart);
+        CGFloat colGap = 4.0;
+        CGFloat cellW = MAX(14.0, (regionW - colGap * (CGFloat)(count > 1 ? (count - 1) : 0)) / (CGFloat)count);
+
+        // Strictly bound avatar diameter by BOTH vertical room (leaving space for caption) AND horizontal cell width
+        // so circles NEVER collide or overflow the capsule at any Dock size or magnification level!
+        CGFloat usableH = MAX(20.0, box.size.height - 2.0 * MAX(3.5, inset * 0.55));
+        CGFloat maxDiaFromH = usableH - nameH - 3.0;
+        CGFloat maxDiaFromW = cellW - 8.0;
+        CGFloat avatarDia = floor(DKMsgClamp(MIN(maxDiaFromH, maxDiaFromW), 18.0, 42.0));
+        CGFloat dotDia = round(DKMsgClamp(avatarDia * 0.26, 7.0, 10.5));
+
+        CGFloat stackH = avatarDia + 2.0 + nameH;
+        CGFloat stackBaseY = floor((box.size.height - stackH) * 0.5);
+
+        for (NSUInteger i = 0; i < self.slots.count; ++i) {
+            DKMessagesAvatarSlot *slot = self.slots[i];
+            if (i >= count) {
+                slot.columnLayer.hidden = YES;
+                slot.hitRectLocal = CGRectZero;
+                continue;
+            }
+            CGFloat itemOpacity = DKMsgSmoothstep(0.12 + (CGFloat)i * 0.08, 0.60 + (CGFloat)i * 0.10, p);
+            slot.columnLayer.hidden = (itemOpacity <= 0.01);
+            slot.columnLayer.opacity = (float)itemOpacity;
+
+            CGFloat colX = round(regionStart + (CGFloat)i * (cellW + colGap));
+            CGRect colFrame = CGRectMake(colX, 3.0, cellW, MAX(12.0, box.size.height - 6.0));
+            slot.columnLayer.frame = colFrame;
+            slot.columnLayer.contentsScale = self.backingScale;
+
+            slot.hoverBackdropLayer.frame = slot.columnLayer.bounds;
+            slot.hoverBackdropLayer.contentsScale = self.backingScale;
+
+            CGFloat avY = (stackBaseY - 3.0) + nameH + 2.0;
+            CGFloat avCenterX = colFrame.size.width * 0.5;
+            CGFloat avCenterY = avY + avatarDia * 0.5;
+            CGRect avBounds = CGRectMake(0, 0, avatarDia, avatarDia);
+            slot.avatarContainerLayer.bounds = avBounds;
+            slot.avatarContainerLayer.position = CGPointMake(round(avCenterX), round(avCenterY));
+            slot.avatarContainerLayer.contentsScale = self.backingScale;
+
+            slot.photoLayer.frame = avBounds;
+            slot.photoLayer.cornerRadius = avatarDia * 0.5;
+            slot.photoLayer.contentsScale = self.backingScale;
+
+            slot.rimLayer.frame = avBounds;
+            slot.rimLayer.cornerRadius = avatarDia * 0.5;
+            slot.rimLayer.contentsScale = self.backingScale;
+
+            // Keep unread dot cleanly tucked on top-right rim inside the cell
+            CGFloat dotX = avatarDia - dotDia * 0.88;
+            CGFloat dotY = avatarDia - dotDia * 0.88;
+            slot.unreadDotLayer.frame = CGRectMake(round(dotX), round(dotY), dotDia, dotDia);
+            slot.unreadDotLayer.cornerRadius = dotDia * 0.5;
+            slot.unreadDotLayer.contentsScale = self.backingScale;
+
+            slot.nameLayer.font = (__bridge CFTypeRef)captionFont;
+            slot.nameLayer.fontSize = fontSz;
+            slot.nameLayer.contentsScale = self.backingScale;
+            slot.nameLayer.hidden = (cellW < 26.0 || box.size.height < 36.0);
+            slot.nameLayer.frame = CGRectMake(1.0, floor(stackBaseY - 3.0), MAX(10.0, colFrame.size.width - 2.0), nameH);
+
+            slot.hitRectLocal = colFrame;
         }
+    } else {
+        // Vertical Dock adaptation (Left / Right)
+        CGFloat botMargin = MAX(6.0, round(inset * 0.85));
+        CGFloat regionTop = CGRectGetMinY(localMsg) - 3.0;
+        CGFloat regionH = MAX(12.0, regionTop - botMargin);
+        CGFloat cellH = MAX(14.0, regionH / (CGFloat)count);
+        CGFloat avatarDia = floor(DKMsgClamp(MIN(box.size.width - 14.0, cellH - nameH - 6.0), 18.0, 38.0));
+        CGFloat dotDia = round(DKMsgClamp(avatarDia * 0.26, 7.0, 10.0));
 
-        CGFloat itemOpacity = DKMsgSmoothstep(0.12 + (CGFloat)i * 0.08, 0.62 + (CGFloat)i * 0.10, p);
-        slot.containerLayer.hidden = (itemOpacity <= 0.01);
-        slot.containerLayer.opacity = (float)itemOpacity;
+        for (NSUInteger i = 0; i < self.slots.count; ++i) {
+            DKMessagesAvatarSlot *slot = self.slots[i];
+            if (i >= count) {
+                slot.columnLayer.hidden = YES;
+                slot.hitRectLocal = CGRectZero;
+                continue;
+            }
+            CGFloat itemOpacity = DKMsgSmoothstep(0.12 + (CGFloat)i * 0.08, 0.60 + (CGFloat)i * 0.10, p);
+            slot.columnLayer.hidden = (itemOpacity <= 0.01);
+            slot.columnLayer.opacity = (float)itemOpacity;
 
-        CGPoint center = CGPointZero;
-        if (isHorizontal) {
-            CGFloat regionStart = CGRectGetMaxX(localMsg) + 1.0;
-            CGFloat regionEnd = box.size.width - MAX(5.0, inset * 0.8);
-            CGFloat regionW = MAX(avatarDia, regionEnd - regionStart);
-            CGFloat step = regionW / (CGFloat)count;
-            center = CGPointMake(round(regionStart + step * ((CGFloat)i + 0.5)),
-                                 round(CGRectGetMidY(localMsg)));
-        } else {
-            CGFloat regionTop = CGRectGetMinY(localMsg) - 1.0;
-            CGFloat regionBot = MAX(5.0, inset * 0.8);
-            CGFloat regionH = MAX(avatarDia, regionTop - regionBot);
-            CGFloat step = regionH / (CGFloat)count;
-            center = CGPointMake(round(CGRectGetMidX(localMsg)),
-                                 round(regionTop - step * ((CGFloat)i + 0.5)));
+            CGFloat cellY = round(regionTop - (CGFloat)(i + 1) * cellH);
+            CGRect colFrame = CGRectMake(3.0, cellY, MAX(12.0, box.size.width - 6.0), cellH);
+            slot.columnLayer.frame = colFrame;
+            slot.columnLayer.contentsScale = self.backingScale;
+            slot.hoverBackdropLayer.frame = slot.columnLayer.bounds;
+
+            CGFloat stackH = avatarDia + 2.0 + nameH;
+            CGFloat baseY = floor((cellH - stackH) * 0.5);
+            CGRect avBounds = CGRectMake(0, 0, avatarDia, avatarDia);
+            slot.avatarContainerLayer.bounds = avBounds;
+            slot.avatarContainerLayer.position = CGPointMake(round(colFrame.size.width * 0.5), round(baseY + nameH + 2.0 + avatarDia * 0.5));
+            slot.avatarContainerLayer.contentsScale = self.backingScale;
+
+            slot.photoLayer.frame = avBounds;
+            slot.photoLayer.cornerRadius = avatarDia * 0.5;
+            slot.photoLayer.contentsScale = self.backingScale;
+            slot.rimLayer.frame = avBounds;
+            slot.rimLayer.cornerRadius = avatarDia * 0.5;
+            slot.rimLayer.contentsScale = self.backingScale;
+
+            slot.unreadDotLayer.frame = CGRectMake(round(avatarDia - dotDia * 0.88), round(avatarDia - dotDia * 0.88), dotDia, dotDia);
+            slot.unreadDotLayer.cornerRadius = dotDia * 0.5;
+            slot.unreadDotLayer.contentsScale = self.backingScale;
+
+            slot.nameLayer.font = (__bridge CFTypeRef)captionFont;
+            slot.nameLayer.fontSize = fontSz;
+            slot.nameLayer.contentsScale = self.backingScale;
+            slot.nameLayer.hidden = (cellH < 32.0);
+            slot.nameLayer.frame = CGRectMake(1.0, baseY, MAX(10.0, colFrame.size.width - 2.0), nameH);
+
+            slot.hitRectLocal = colFrame;
         }
-
-        CGRect avBounds = CGRectMake(0, 0, avatarDia, avatarDia);
-        slot.containerLayer.bounds = avBounds;
-        slot.containerLayer.position = center;
-        slot.containerLayer.contentsScale = self.backingScale;
-
-        slot.photoLayer.frame = avBounds;
-        slot.photoLayer.cornerRadius = avatarDia * 0.5;
-        slot.photoLayer.contentsScale = self.backingScale;
-
-        slot.rimLayer.frame = avBounds;
-        slot.rimLayer.cornerRadius = avatarDia * 0.5;
-        slot.rimLayer.contentsScale = self.backingScale;
-
-        // Crisp Apple red dot perched on top-right rim of circular portrait (matching Image 1)
-        CGFloat dotX = avatarDia - dotDia * 0.84;
-        CGFloat dotY = avatarDia - dotDia * 0.84;
-        slot.unreadDotLayer.frame = CGRectMake(round(dotX), round(dotY), dotDia, dotDia);
-        slot.unreadDotLayer.cornerRadius = dotDia * 0.5;
-        slot.unreadDotLayer.contentsScale = self.backingScale;
-
-        slot.hitRectLocal = CGRectMake(center.x - avatarDia * 0.5,
-                                       center.y - avatarDia * 0.5,
-                                       avatarDia,
-                                       avatarDia);
     }
+
     [self updateSlotInteractionVisuals];
 }
 
@@ -256,7 +374,7 @@ static inline CGFloat DKMsgSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat x) {
     NSUInteger count = MIN(self.threads.count, self.slots.count);
     for (NSUInteger i = 0; i < count; ++i) {
         CGRect r = self.slots[i].hitRectLocal;
-        if (!CGRectIsEmpty(r) && CGRectContainsPoint(CGRectInset(r, -3.0, -3.0), localPoint)) {
+        if (!CGRectIsEmpty(r) && CGRectContainsPoint(r, localPoint)) {
             return (NSInteger)i;
         }
     }

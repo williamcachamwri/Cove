@@ -24,27 +24,6 @@ static NSString *DKNormalizePhoneDigits(NSString *raw) {
     return out;
 }
 
-static NSString *DKInitialsForName(NSString *name) {
-    NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (trimmed.length == 0) return @"?";
-    NSArray<NSString *> *parts = [trimmed componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    NSMutableArray<NSString *> *nonEmpty = [NSMutableArray array];
-    for (NSString *p in parts) {
-        if (p.length > 0) [nonEmpty addObject:p];
-    }
-    if (nonEmpty.count == 0) return @"?";
-    NSString *first = nonEmpty.firstObject;
-    NSRange r1 = [first rangeOfComposedCharacterSequenceAtIndex:0];
-    NSString *c1 = [[first substringWithRange:r1] uppercaseString];
-    if (nonEmpty.count >= 2) {
-        NSString *last = nonEmpty.lastObject;
-        NSRange r2 = [last rangeOfComposedCharacterSequenceAtIndex:0];
-        NSString *c2 = [[last substringWithRange:r2] uppercaseString];
-        return [c1 stringByAppendingString:c2];
-    }
-    return c1;
-}
-
 // Extracts readable UTF-8 text from Apple Messages' NSArchiver attributedBody blob (macOS 13-27)
 static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, int length) {
     if (!bytes || length <= 8) return nil;
@@ -484,44 +463,42 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
 }
 
 + (NSImage *)monogramAvatarForName:(NSString *)name seed:(NSUInteger)seed {
-    static const CGFloat kPalettes[][6] = {
-        // Refined Apple Messages contact tones (top RGB -> bottom RGB)
-        { 0.56, 0.62, 0.70,  0.39, 0.45, 0.53 }, // Cool Slate
-        { 0.36, 0.65, 0.85,  0.19, 0.46, 0.72 }, // Coastal Blue
-        { 0.43, 0.72, 0.54,  0.24, 0.54, 0.38 }, // Sage Green
-        { 0.88, 0.56, 0.42,  0.73, 0.36, 0.25 }, // Warm Terracotta
-        { 0.57, 0.54, 0.84,  0.38, 0.35, 0.68 }, // Soft Indigo
-        { 0.83, 0.65, 0.34,  0.66, 0.46, 0.18 }, // Warm Ochre
-    };
-    size_t idx = seed % (sizeof(kPalettes) / sizeof(kPalettes[0]));
-    const CGFloat *c = kPalettes[idx];
-
+    (void)name;
+    (void)seed;
+    // Exact Apple Messages default contact silhouette (matching macOS 27 Messages dark slate-plum disk + white head & lens shoulders)
     NSSize sz = NSMakeSize(128.0, 128.0);
     NSImage *img = [[NSImage alloc] initWithSize:sz];
     [img lockFocus];
-    NSRect rect = NSMakeRect(0, 0, sz.width, sz.height);
-    NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:rect];
-    [circle addClip];
+    NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
 
-    NSGradient *grad = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithSRGBRed:c[0] green:c[1] blue:c[2] alpha:1.0]
-                                                     endingColor:[NSColor colorWithSRGBRed:c[3] green:c[4] blue:c[5] alpha:1.0]];
-    [grad drawInRect:rect angle:270.0];
+    NSRect full = NSMakeRect(0, 0, sz.width, sz.height);
+    NSBezierPath *disk = [NSBezierPath bezierPathWithOvalInRect:full];
+    [disk addClip];
 
-    NSString *initials = DKInitialsForName(name);
-    NSFont *font = [NSFont systemFontOfSize:(initials.length > 1 ? 46.0 : 54.0) weight:NSFontWeightMedium];
-    NSFontDescriptor *rounded = [font.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignRounded];
-    if (rounded) {
-        NSFont *rf = [NSFont fontWithDescriptor:rounded size:font.pointSize];
-        if (rf) font = rf;
-    }
-    NSDictionary *attrs = @{
-        NSFontAttributeName: font,
-        NSForegroundColorAttributeName: [NSColor colorWithWhite:1.0 alpha:0.96],
-    };
-    NSSize ts = [initials sizeWithAttributes:attrs];
-    [initials drawAtPoint:NSMakePoint(floor((sz.width - ts.width) * 0.5),
-                                      floor((sz.height - ts.height) * 0.5) + 1.0)
-           withAttributes:attrs];
+    NSGradient *bg = [[NSGradient alloc]
+        initWithStartingColor:[NSColor colorWithSRGBRed:0.365 green:0.345 blue:0.431 alpha:1.0]
+                  endingColor:[NSColor colorWithSRGBRed:0.278 green:0.263 blue:0.341 alpha:1.0]];
+    [bg drawInRect:full angle:270.0];
+
+    [NSColor.whiteColor setFill];
+
+    // Minimalist circular head centered slightly above midline
+    CGFloat headDia = 45.0;
+    NSRect headR = NSMakeRect((sz.width - headDia) * 0.5, 63.0, headDia, headDia);
+    [[NSBezierPath bezierPathWithOvalInRect:headR] fill];
+
+    // Crisp almond / lens-shaped shoulders matching Apple Messages' exact silhouette
+    NSBezierPath *shoulders = [NSBezierPath bezierPath];
+    [shoulders moveToPoint:NSMakePoint(24.0, 35.0)];
+    [shoulders curveToPoint:NSMakePoint(104.0, 35.0)
+              controlPoint1:NSMakePoint(44.0, 56.5)
+              controlPoint2:NSMakePoint(84.0, 56.5)];
+    [shoulders curveToPoint:NSMakePoint(24.0, 35.0)
+              controlPoint1:NSMakePoint(84.0, 13.5)
+              controlPoint2:NSMakePoint(44.0, 13.5)];
+    [shoulders closePath];
+    [shoulders fill];
+
     [img unlockFocus];
     return img;
 }
