@@ -934,6 +934,107 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.lastLayout = res;
 
     // Position transparent host window if frame changed
+    NSRect winRect = NSMakeRect(
+        floor(res.windowFrame.x0),
+        floor(res.windowFrame.y0),
+        ceil(DKFloatRectWidth(res.windowFrame)),
+        ceil(DKFloatRectHeight(res.windowFrame))
+    );
+    if (!NSEqualRects(self.dockWindow.frame, winRect)) {
+        [self.dockWindow setFrame:winRect display:NO];
+    }
+
+    // Update Liquid Glass floor view in host-local coordinates
+    NSRect localFloor = NSMakeRect(
+        res.floorFrame.x0 - winRect.origin.x,
+        res.floorFrame.y0 - winRect.origin.y,
+        DKFloatRectWidth(res.floorFrame),
+        DKFloatRectHeight(res.floorFrame)
+    );
+
+    BOOL dark = [self isDarkAppearance];
+    CGFloat scale = screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 2.0;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+
+    self.dockWindow.ignoresMouseEvents = (self.autoHideAnim.now > 0.98f);
+    self.floorView.darkAppearance = dark;
+    self.floorView.cornerRadius = res.floorCornerRadius;
+    self.floorView.frame = localFloor;
+    CGFloat hitExtra = MAX(24.0, (CGFloat)res.currentFish + 14.0);
+    NSRect hitRect = NSInsetRect(localFloor, -12.0, -12.0);
+    if (prefs.orientation == DKOrientationBottom) {
+        hitRect.size.height += hitExtra;
+    } else if (prefs.orientation == DKOrientationLeft) {
+        hitRect.size.width += hitExtra;
+    } else {
+        hitRect.origin.x -= hitExtra;
+        hitRect.size.width += hitExtra;
+    }
+    self.hostView.interactiveHitRect = hitRect;
+    self.hostView.tilesOverlayView.frame = self.hostView.bounds;
+
+    size_t outIdx = 0;
+    BOOL laidOutMiniPlayer = NO;
+    for (size_t i = 0; i < count; ++i) {
+        if (includeMiniPlayer && i == mpInsertIdx) {
+            DKFloatRect mfr = outputs[outIdx].frame;
+            CGRect localMpRect = CGRectMake(
+                mfr.x0 - winRect.origin.x,
+                mfr.y0 - winRect.origin.y,
+                DKFloatRectWidth(mfr),
+                DKFloatRectHeight(mfr)
+            );
+            self.miniPlayerCurrentFrame = localMpRect;
+            self.miniPlayerLayer.revealProgress = (CGFloat)self.miniPlayerSpringPos;
+            [self.miniPlayerLayer layoutForCardRect:localMpRect
+                                          tileInset:outputs[outIdx].tileInset
+                                        orientation:prefs.orientation
+                                     darkAppearance:dark
+                                              scale:scale];
+            laidOutMiniPlayer = YES;
+            outIdx++;
+        }
+
+        DKTile *t = tiles[i];
+        DKFloatRect fr = outputs[outIdx].frame;
+        CGRect localTileRect = CGRectMake(
+            fr.x0 - winRect.origin.x,
+            fr.y0 - winRect.origin.y,
+            DKFloatRectWidth(fr),
+            DKFloatRectHeight(fr)
+        );
+        t.currentFrame = localTileRect;
+        t.layer.showsIndicator = prefs.showProcessIndicators && t.running && (t.kind == DKTileKindApplication);
+        t.layer.activeFrontmost = t.activeFrontmost;
+        t.layer.opacity = (t == self.draggedTile) ? 0.18f : t.blendAnim.now;
+
+        [t.layer layoutForTileRect:localTileRect
+                         tileInset:outputs[outIdx].tileInset
+                      baseTileSize:res.tileSize
+                       orientation:prefs.orientation
+                    darkAppearance:dark
+                             scale:scale];
+
+        if (prefs.enablePressScale) {
+            float ps = t.pressScaleAnim.now;
+            float liftFrac = (ps > 1.0f) ? (ps - 1.0f) * 0.4f : 0.0f;
+            [t.layer setPressScale:ps liftFraction:liftFrac orientation:prefs.orientation];
+        } else {
+            [t.layer setPressScale:1.0 liftFraction:0.0 orientation:prefs.orientation];
+        }
+        outIdx++;
+    }
+
+    if (!laidOutMiniPlayer) {
+        self.miniPlayerCurrentFrame = CGRectZero;
+        self.miniPlayerLayer.revealProgress = 0.0;
+        self.miniPlayerLayer.hidden = YES;
+    }
+
+    [CATransaction commit];
+
 
     free(inputs);
     free(outputs);
