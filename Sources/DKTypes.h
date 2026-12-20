@@ -119,6 +119,9 @@ typedef enum DKMenuCommand {
     DKMenuCommandToggleMessagesPill = 20011,
     DKMenuCommandOpenCoveSettings   = 20012,
     DKMenuCommandOpenOnboarding     = 20013,
+    DKMenuCommandToggleWindowPreviews = 20014,
+    DKMenuCommandToggleDropShelf    = 20015,
+    DKMenuCommandToggleStackHover   = 20016,
     DKMenuCommandQuitDockClone      = 20099,
 } DKMenuCommand;
 
@@ -166,6 +169,12 @@ typedef enum DKBounceMode {
 #define DK_INDICATOR_SIZE_THRESHOLD  33.0f   // -[DOCKIndicatorLayer updateIndicatorForSize:] @ 0x10000ab48
 #define DK_FLOOR_EDGE_GAP            5.0f    // -[_TtC8DockCore16ModernFloorLayer ...] @ 0x1000ea28c
 #define DK_FAN_ARC_RADIUS            3000.0  // -[DOCKStackFanLayer layout] @ 0x100072230
+#define DK_FAN_SLOT_HEIGHT           64.0    // -[DOCKStackFanLayer expandedFrameForStage:] @ 0x100071fa0 (1/64)
+#define DK_FAN_ICON_RATIO            0.875   // -[DOCKStackFanItemLayer layoutSublayers] @ 0x100042e4c
+#define DK_FAN_LABEL_GAP             15.0    // -[DOCKStackFanItemLayer layoutSublayers] @ 0x100042ed4
+#define DK_FAN_LABEL_CORNER_RADIUS   13.0    // -[DOCKStackFanItemLayer _setText:] @ 0x100042568
+#define DK_FAN_EXPAND_DURATION       0.25    // -[DOCKStackFanAnimator expand:] @ 0x100063ec8
+#define DK_FAN_COLLAPSE_DURATION     0.20    // -[DOCKStackFanAnimator collapse:] @ 0x100064eb4
 #define DK_GRID_DEFAULT_ICON_SIZE    128.0   // -[DOCKStackGridLayer _sizeForStage:] @ 0x10001b580
 #define DK_GRID_MIN_ICON_SIZE        80.0    // -[DOCKStackGridLayer _sizeForStage:] @ 0x10001b570
 #define DK_GRID_MAX_ICON_SIZE        512.0   // -[DOCKStackGridLayer _sizeForStage:] @ 0x10001b594
