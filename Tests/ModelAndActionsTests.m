@@ -6,7 +6,8 @@
 #import "DKActions.h"
 
 static void testPreferencesAndModel(NSString *tempDir) {
-    NSString *suite = [NSString stringWithFormat:@"com.dockclone.test.%@", NSUUID.UUID.UUIDString];
+    assert([DKPreferencesDomain isEqualToString:@"com.william.cove"]);
+    NSString *suite = [NSString stringWithFormat:@"com.william.cove.test.%@", NSUUID.UUID.UUIDString];
     [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
 
     DKPreferences *prefs = [[DKPreferences alloc] initWithDomain:suite];
@@ -83,6 +84,11 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(reloaded.autohide == YES);
     assert([actions executeCommand:DKMenuCommandTurnMagOff forTile:nil]);
     assert(reloaded.magnification == NO);
+    assert(reloaded.showMessagesPill == YES);
+    assert([actions executeCommand:DKMenuCommandToggleMessagesPill forTile:nil]);
+    assert(reloaded.showMessagesPill == NO);
+    assert([actions executeCommand:DKMenuCommandToggleMessagesPill forTile:nil]);
+    assert(reloaded.showMessagesPill == YES);
 
     // Folder context menu has all exact DockMenus.plist tags
     DKTile *folderTile = model.allTiles[4];

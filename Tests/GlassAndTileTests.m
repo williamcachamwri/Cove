@@ -7,6 +7,8 @@
 #import "DKTrashMonitor.h"
 #import "DKDockBarController.h"
 #import "DKGenieOverlayController.h"
+#import "DKSettingsWindowController.h"
+#import "DKOnboardingWindowController.h"
 
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
@@ -319,6 +321,54 @@ int main(int argc, const char *argv[]) {
             assert(CGRectGetWidth(ctrl.miniPlayerCurrentFrame) < 1.0);
             printf("  MiniPlayer lifecycle test passed: hidden(0pt) -> shown(%.1fpt) -> switched -> collapsed(%.3f)\n",
                    shownWidth, ctrl.miniPlayerRevealProgress);
+
+            // 8. Verify inline Messages unread avatars pill lifecycle (expand, hit-test, collapse)
+            DKTileRecord *msgRec = [[DKTileRecord alloc] init];
+            msgRec.kind = DKTileKindApplication;
+            msgRec.path = @"/System/Applications/Messages.app";
+            msgRec.bundleIdentifier = @"com.apple.MobileSMS";
+            msgRec.label = @"Messages";
+            NSMutableArray<DKTileRecord *> *withMsg = [prefs.persistentApps mutableCopy];
+            [withMsg insertObject:msgRec atIndex:0];
+            prefs.persistentApps = withMsg;
+            [model rebuildFromPreferences];
+            [ctrl relayoutImmediate];
+
+            assert(ctrl.messagesPillRevealProgress < 0.01);
+            [ctrl.messagesMonitor injectTestThreads:[DKMessagesMonitor samplePreviewThreads]];
+            for (int f = 0; f < 50; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                [ctrl relayoutImmediate];
+            }
+            assert(ctrl.messagesPillRevealProgress > 0.90);
+            assert(CGRectGetWidth(ctrl.messagesPillCurrentFrame) > 80.0);
+            CGRect av0 = [ctrl.messagesPillLayer avatarFrameInSuperlayerForIndex:0];
+            assert(!CGRectIsEmpty(av0));
+            CGPoint av0Local = CGPointMake(CGRectGetMidX(av0) - ctrl.messagesPillLayer.frame.origin.x,
+                                           CGRectGetMidY(av0) - ctrl.messagesPillLayer.frame.origin.y);
+            assert([ctrl.messagesPillLayer avatarIndexAtLocalPoint:av0Local] == 0);
+            [ctrl.messagesMonitor injectTestThreads:@[]];
+            for (int f = 0; f < 50; ++f) {
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                [ctrl relayoutImmediate];
+            }
+            assert(ctrl.messagesPillRevealProgress < 0.05);
+            printf("  Messages unread avatars pill test passed\n");
+
+            // 9. Verify Snapzy-style Settings & Atoll-style Onboarding window controllers across all tabs/steps
+            DKSettingsWindowController *settingsWC = [[DKSettingsWindowController alloc] initWithDockController:ctrl];
+            assert(settingsWC.window != nil);
+            for (NSInteger tab = DKSettingsTabAppearance; tab <= DKSettingsTabAbout; ++tab) {
+                [settingsWC selectTab:(DKSettingsTab)tab recordHistory:YES];
+                assert(settingsWC.selectedTab == (DKSettingsTab)tab);
+            }
+            DKOnboardingWindowController *onboardWC = [[DKOnboardingWindowController alloc] initWithDockController:ctrl];
+            assert(onboardWC.window != nil);
+            for (NSInteger step = 0; step < 5; ++step) {
+                [onboardWC goToStep:step animated:NO];
+                assert(onboardWC.currentStep == step);
+            }
+            printf("  Settings (6 tabs) & Onboarding (5 steps) UI test passed\n");
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];
