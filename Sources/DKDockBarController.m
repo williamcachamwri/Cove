@@ -306,6 +306,10 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign) double externalDragGapTarget;
 @property (nonatomic, weak, nullable) DKTile *externalDragHighlightTile;
 
+// Trackpad/mouse scroll-to-open gesture state (App Exposé / Stack / App Group)
+@property (nonatomic, assign) CGFloat scrollToOpenAccumDelta;
+@property (nonatomic, assign) BOOL scrollToOpenTriggered;
+@property (nonatomic, assign) double scrollToOpenLastTriggerSec;
 
 // Autohide delay, hover dwell/dismiss & global mouse tracking
 @property (nonatomic, strong, nullable) NSTimer *autoShowDelayTimer;
@@ -3166,6 +3170,60 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 - (void)dockViewScrollWheel:(NSEvent *)event {
     if (self.contextMenuOpen) return;
     NSEventPhase phase = event.phase;
+    BOOL isTrackpad = (phase != NSEventPhaseNone || event.momentumPhase != NSEventPhaseNone);
+
+    if (phase == NSEventPhaseMayBegin || phase == NSEventPhaseBegan) {
+        self.scrollToOpenAccumDelta = 0.0;
+        self.scrollToOpenTriggered = NO;
+    }
+
+    // 1. Exact Dock.app scroll-to-open gesture: intentional swipe/scroll away from Dock edge
+    //    triggers App Exposé on running apps, opens Folder Stacks, or opens App Groups.
+    if (!self.scrollToOpenTriggered && event.momentumPhase == NSEventPhaseNone) {
+        DKOrientation orient = self.model.preferences.orientation;
+        CGFloat rawDelta = (orient == DKOrientationBottom)
+            ? event.scrollingDeltaY
+            : ((orient == DKOrientationLeft) ? event.scrollingDeltaX : -event.scrollingDeltaX);
+        // Trackpad natural scroll ("directionInvertedFromDevice"): upward finger swipe produces negative Y
+        // (non-inverted produces positive Y); accept strong upward swipe cleanly along open normal.
+        CGFloat openAxisDelta = event.isDirectionInvertedFromDevice ? -rawDelta : rawDelta;
+        if (!event.hasPreciseScrollingDeltas) {
+            openAxisDelta *= 10.0;
+        }
+        if (openAxisDelta > 0.0) {
+            self.scrollToOpenAccumDelta += openAxisDelta;
+        } else if (openAxisDelta < -4.0) {
+            self.scrollToOpenAccumDelta = 0.0;
+        }
+        double nowSec = CACurrentMediaTime();
+        CGFloat threshold = isTrackpad ? 26.0 : 18.0;
+        if (self.scrollToOpenAccumDelta >= threshold && (nowSec - self.scrollToOpenLastTriggerSec) > 0.45) {
+            DKTile *hit = [self tileAtLocalPoint:event.locationInWindow];
+            if (hit) {
+                if (hit.kind == DKTileKindFolder) {
+                    self.scrollToOpenTriggered = YES;
+                    self.scrollToOpenLastTriggerSec = nowSec;
+                    self.scrollToOpenAccumDelta = 0.0;
+                    [self actions:self.actions didRequestShowFolderStack:hit];
+                    return;
+                } else if (hit.kind == DKTileKindAppGroup) {
+                    self.scrollToOpenTriggered = YES;
+                    self.scrollToOpenLastTriggerSec = nowSec;
+                    self.scrollToOpenAccumDelta = 0.0;
+                    [self actions:self.actions didRequestShowAppGroup:hit];
+                    return;
+                } else if (hit.kind == DKTileKindApplication && hit.running && !hit.notResponding) {
+                    self.scrollToOpenTriggered = YES;
+                    self.scrollToOpenLastTriggerSec = nowSec;
+                    self.scrollToOpenAccumDelta = 0.0;
+                    [self.actions executeCommand:DKMenuCommandShowAllWindows forTile:hit];
+                    return;
+                }
+            }
+        }
+    }
+
+    // 2. Preserve 1:1 two-finger touch magnification freeze
     if (phase == NSEventPhaseMayBegin || phase == NSEventPhaseBegan || phase == NSEventPhaseChanged) {
         if (!self.twoFingerTouchActive) {
             NSPoint screenPt = [self.dockWindow convertPointToScreen:event.locationInWindow];
@@ -3189,6 +3247,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             }
         }];
     } else if (phase == NSEventPhaseEnded || phase == NSEventPhaseCancelled) {
+        self.scrollToOpenAccumDelta = 0.0;
+        self.scrollToOpenTriggered = NO;
         [self.twoFingerSafetyTimer invalidate];
         self.twoFingerSafetyTimer = nil;
         if (self.twoFingerTouchActive) {
