@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-20
+
+### Features
+- add Full Disk Access, Calendar permissions, and Calendar settings tab (3166152)
+- add Liquid Glass calendar quick-peek popover and inline dock pill (4ad0e87)
+- add iOS cross-page app group drag and live dock handoff (2bc5f3c)
+- add macOS 26 icon appearance monitor and glass tile rendering (002d9bb)
+
+### Bug Fixes
+- link DKAppMenuProvider in CI AddressSanitizer test (6f0091c)
+
+### Other Changes
+- cover app group drag, calendar widget, and icon appearance (47e94b0)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.5] - 2026-12-20
 
 ### Features
