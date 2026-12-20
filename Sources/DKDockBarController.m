@@ -1239,5 +1239,85 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.tileDragWindow = dw;
 }
 
+- (void)dockViewMouseDragged:(NSEvent *)event {
+    NSPoint screenPt = [self.dockWindow convertPointToScreen:event.locationInWindow];
+    self.lastScreenMouse = screenPt;
+
+    if (self.miniPlayerPressedRegion != DKMiniPlayerHitNone) {
+        NSPoint localPt = event.locationInWindow;
+        CGPoint mpLocal = CGPointMake(localPt.x - self.miniPlayerCurrentFrame.origin.x,
+                                      localPt.y - self.miniPlayerCurrentFrame.origin.y);
+        if (self.miniPlayerPressedRegion == DKMiniPlayerHitProgressBar) {
+            DKNowPlayingSnapshot *snap = self.nowPlayingMonitor.currentSnapshot;
+            if (snap && snap.duration > 0.5) {
+                double frac = [self.miniPlayerLayer progressFractionAtLocalPoint:mpLocal];
+                [self.nowPlayingMonitor seekToSeconds:frac * snap.duration];
+            }
+            return;
+        }
+        if (NSPointInRect(localPt, self.miniPlayerCurrentFrame)) {
+            DKMiniPlayerHitRegion cur = [self.miniPlayerLayer hitRegionAtLocalPoint:mpLocal];
+            self.miniPlayerLayer.pressedRegion = (cur == self.miniPlayerPressedRegion) ? cur : DKMiniPlayerHitNone;
+        } else {
+            self.miniPlayerLayer.pressedRegion = DKMiniPlayerHitNone;
+        }
+        return;
+    }
+
+    // 1. Live separator drag-to-resize (exact Dock behavior)
+    if (self.draggingSeparatorResize) {
+        DKOrientation o = self.model.preferences.orientation;
+        CGFloat delta = 0.0;
+        if (o == DKOrientationBottom) delta = screenPt.y - self.mouseDownScreenPt.y;
+        else if (o == DKOrientationLeft) delta = screenPt.x - self.mouseDownScreenPt.x;
+        else delta = self.mouseDownScreenPt.x - screenPt.x;
+
+        float nextSize = roundf(fminf(DK_TILE_SIZE_MAX, fmaxf(DK_TILE_SIZE_MIN, self.resizeStartTileSize + (float)delta)));
+        if (fabsf(nextSize - self.model.preferences.tileSize) >= 0.5f) {
+            self.model.preferences.tileSize = nextSize;
+            [self relayoutImmediate];
+        }
+        return;
+    }
+
+    // 2. Tile drag-reorder / drag-out-to-remove
+    if (!self.pressedTile || !self.pressedTile.isDraggable) return;
+    CGFloat moveDist = hypot(screenPt.x - self.mouseDownScreenPt.x, screenPt.y - self.mouseDownScreenPt.y);
+    if (!self.draggedTile && moveDist >= 7.0) {
+        [self beginDraggingTile:self.pressedTile atScreenPoint:screenPt];
+    }
+
+    if (self.draggedTile) {
+        NSRect df = self.tileDragWindow.frame;
+        [self.tileDragWindow setFrameOrigin:NSMakePoint(screenPt.x - df.size.width * 0.5, screenPt.y - df.size.height * 0.5)];
+
+        // Determine if cursor is still close to bar -> reorder live
+        DKFloatRect ff = self.lastLayout.floorFrame;
+        NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
+        NSRect reorderZone = NSInsetRect(floorRect, -64.0, -64.0);
+        if (NSPointInRect(screenPt, reorderZone)) {
+            NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
+            NSArray<DKTile *> *tiles = self.model.allTiles;
+            NSUInteger bestIdx = NSNotFound;
+            CGFloat bestDist = CGFLOAT_MAX;
+            for (NSUInteger i = 0; i < tiles.count; ++i) {
+                DKTile *cand = tiles[i];
+                if (cand == self.draggedTile) continue;
+                CGFloat d = (self.model.preferences.orientation == DKOrientationBottom)
+                    ? fabs(localPt.x - NSMidX(cand.currentFrame))
+                    : fabs(localPt.y - NSMidY(cand.currentFrame));
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx != NSNotFound) {
+                [self.model moveTile:self.draggedTile toOverallIndex:bestIdx];
+            }
+        }
+        [self relayoutImmediate];
+    }
+}
+
 
 @end
