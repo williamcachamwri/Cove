@@ -309,5 +309,65 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.displayLink = nil;
 }
 
+- (void)createDockWindow {
+    NSPanel *win = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 600, 120)
+                                              styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+    win.opaque = NO;
+    win.backgroundColor = NSColor.clearColor;
+    win.hasShadow = NO;
+    win.level = kCGDockWindowLevel + 1;
+    win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                             NSWindowCollectionBehaviorStationary |
+                             NSWindowCollectionBehaviorIgnoresCycle;
+
+    DKDockHostView *host = [[DKDockHostView alloc] initWithFrame:NSMakeRect(0, 0, 600, 120)];
+    host.delegate = self;
+    win.contentView = host;
+
+    DKGlassFloorView *floor = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
+    [host addSubview:floor];
+    // Mount tilesOverlayView as a real sibling NSView STRICTLY ABOVE floor so AppKit
+    // never reorders NSGlassEffectView's backing layer on top of the icons!
+    host.tilesOverlayView.frame = host.bounds;
+    [host addSubview:host.tilesOverlayView positioned:NSWindowAbove relativeTo:floor];
+    host.floorHitView = floor;
+
+    self.dockWindow = win;
+    self.hostView = host;
+    self.floorView = floor;
+}
+
+- (void)setupDisplayLink {
+    CADisplayLink *dl = [self.hostView displayLinkWithTarget:self selector:@selector(onDisplayLinkTick:)];
+    dl.paused = YES;
+    [dl addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    self.displayLink = dl;
+}
+
+- (void)wakeupAnimationLoop {
+    if (self.displayLink && self.displayLink.paused) {
+        self.lastFrameTimeSec = CACurrentMediaTime() - (1.0 / 120.0);
+        self.displayLink.paused = NO;
+    }
+}
+
+- (void)sleepAnimationLoopIfIdle {
+    if (self.displayLink && !self.displayLink.paused) {
+        self.displayLink.paused = YES;
+    }
+}
+
+- (NSScreen *)targetScreen {
+    return NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+}
+
+- (BOOL)isDarkAppearance {
+    NSAppearance *app = self.dockWindow.effectiveAppearance ?: NSApp.effectiveAppearance;
+    return [[app bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
+            isEqualToString:NSAppearanceNameDarkAqua];
+}
+
 
 @end
