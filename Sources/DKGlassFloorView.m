@@ -303,8 +303,10 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
             gv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             gv.style = NSGlassEffectViewStyleClear;
             gv.cornerRadius = _cornerRadius;
-            if (@available(macOS 27.0, *)) {
-                gv.effectIsInteractive = NO;
+            // macOS 27+ only; resolved at runtime so the file also compiles on older SDKs (CI runners).
+            SEL interactiveSel = NSSelectorFromString(@"setEffectIsInteractive:");
+            if ([gv respondsToSelector:interactiveSel]) {
+                [gv setValue:@NO forKey:@"effectIsInteractive"];
             }
             [self addSubview:gv];
             _glassView = gv;
