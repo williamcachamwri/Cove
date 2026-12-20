@@ -613,7 +613,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     }
 
     // Fast reject if click is outside top 88pt titlebar/Liquid Glass toolbar zone (0.05ms fast-path)
-    if (pt.y < topBounds.origin.y - 4.0 || pt.y > topBounds.origin.y + 64.0) {
+    if (pt.y < topBounds.origin.y - 4.0 || pt.y > topBounds.origin.y + 88.0) {
         return NO;
     }
 
