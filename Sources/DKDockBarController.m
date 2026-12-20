@@ -1510,5 +1510,62 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+#pragma mark - External Drag and Drop (NSDraggingDestination)
+
+- (NSArray<NSURL *> *)fileURLsFromDraggingInfo:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pb = sender.draggingPasteboard;
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    return urls ?: @[];
+}
+
+- (NSDragOperation)dockViewDraggingUpdated:(id<NSDraggingInfo>)sender {
+    NSPoint screenPt = [self.dockWindow convertPointToScreen:sender.draggingLocation];
+    [self dockViewMouseMovedAtScreenPoint:screenPt];
+
+    NSArray<NSURL *> *urls = [self fileURLsFromDraggingInfo:sender];
+    if (urls.count == 0) return NSDragOperationNone;
+
+    DKTile *hit = [self tileAtLocalPoint:sender.draggingLocation];
+    if (hit && hit.acceptsFileDrop) {
+        return (hit.kind == DKTileKindTrash || hit.kind == DKTileKindFolder) ? NSDragOperationMove : NSDragOperationCopy;
+    }
+    return NSDragOperationCopy; // pin dropped app/folder/file to Dock
+}
+
+- (void)dockViewDraggingExited:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    [self dockViewMouseExited];
+}
+
+- (BOOL)dockViewPerformDragOperation:(id<NSDraggingInfo>)sender {
+    NSArray<NSURL *> *urls = [self fileURLsFromDraggingInfo:sender];
+    if (urls.count == 0) return NO;
+
+    DKTile *hit = [self tileAtLocalPoint:sender.draggingLocation];
+    if (hit && hit.acceptsFileDrop) {
+        BOOL handled = [self.actions handleFileDrop:urls ontoTile:hit confirmTrash:YES];
+        [self dockViewMouseExited];
+        return handled;
+    }
+
+    // Pin dropped URLs into Dock at nearest index
+    NSUInteger insertIdx = self.model.allTiles.count;
+    for (NSUInteger i = 0; i < self.model.allTiles.count; ++i) {
+        if (NSMidX(self.model.allTiles[i].currentFrame) > sender.draggingLocation.x) {
+            insertIdx = i;
+            break;
+        }
+    }
+    BOOL anyAdded = NO;
+    for (NSURL *u in urls) {
+        if ([self.model addFileURL:u atOverallIndex:insertIdx]) {
+            anyAdded = YES;
+            insertIdx++;
+        }
+    }
+    [self dockViewMouseExited];
+    return anyAdded;
+}
+
 
 @end
