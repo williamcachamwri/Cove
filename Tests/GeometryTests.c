@@ -75,6 +75,7 @@ static void testExactInsetsAndCornerRadius(void) {
 static void testExactFisheyeWarpAndZeroGap(void) {
     // 10 tiles (including 1 separator 0.45) on 1512x982 screen
     DKTileLayoutInput tiles[10];
+    memset(tiles, 0, sizeof(tiles));
     float unit = 0.0f;
     for (int i = 0; i < 10; ++i) {
         tiles[i].scale = (i == 7) ? DK_SEPARATOR_SCALE : 1.0f;
@@ -82,6 +83,7 @@ static void testExactFisheyeWarpAndZeroGap(void) {
         tiles[i].positionUnit = unit;
         tiles[i].bounceHeight = 0.0f;
         tiles[i].notifyBounce = false;
+        tiles[i].fixedCrossSize = false;
         unit += tiles[i].scale;
     }
 
@@ -210,6 +212,25 @@ static void testStacksProgressIndicator(void) {
     assertNear(DKFloatRectHeight(mpOuts[2].frame), mpRes.tileSize, 0.05, "rigid Mini Player keeps base tileSize height");
     assertNear(mpOuts[1].frame.x1, mpOuts[2].frame.x0, 0.05, "zero-gap left seam before Mini Player");
     assertNear(mpOuts[2].frame.x1, mpOuts[3].frame.x0, 0.05, "zero-gap right seam after Mini Player");
+
+    // Verify TWO simultaneous rigid slots (Messages pill + Mini Player) NEVER stretch under peak magnification
+    DKTileLayoutInput dualInputs[7] = {
+        { .scale = 1.0f,  .squeeze = 1.0f, .positionUnit = 0.0f,  .fixedCrossSize = false },
+        { .scale = 2.10f, .squeeze = 1.0f, .positionUnit = 1.0f,  .fixedCrossSize = true  }, // Messages pill
+        { .scale = 1.0f,  .squeeze = 1.0f, .positionUnit = 3.10f, .fixedCrossSize = false },
+        { .scale = 1.0f,  .squeeze = 1.0f, .positionUnit = 4.10f, .fixedCrossSize = false },
+        { .scale = DK_MINI_PLAYER_SCALE_H, .squeeze = 1.0f, .positionUnit = 5.10f, .fixedCrossSize = true }, // Mini Player
+        { .scale = 0.45f, .squeeze = 1.0f, .positionUnit = 5.10f + DK_MINI_PLAYER_SCALE_H, .fixedCrossSize = false },
+        { .scale = 1.0f,  .squeeze = 1.0f, .positionUnit = 5.55f + DK_MINI_PLAYER_SCALE_H, .fixedCrossSize = false },
+    };
+    DKTileLayoutOutput dualOuts[7];
+    DKLayoutResult dualRes;
+    DKLayoutSolve(&mpParams, dualInputs, 7, dualOuts, &dualRes);
+    assertNear(DKFloatRectWidth(dualOuts[1].frame), 2.10f * dualRes.tileSize, 0.05, "dual rigid Messages pill locked");
+    assertNear(DKFloatRectWidth(dualOuts[4].frame), DK_MINI_PLAYER_SCALE_H * dualRes.tileSize, 0.05, "dual rigid Mini Player locked");
+    for (int i = 0; i < 6; ++i) {
+        assertNear(dualOuts[i].frame.x1, dualOuts[i + 1].frame.x0, 0.05, "dual rigid seamless neighbors");
+    }
 }
 
 static void testExactGenieScaleAndSuckMeshes(void) {

@@ -140,6 +140,46 @@ float DKUnwarpCoord(float warpedX, float fishCenter, float fishSize, float realS
     return 0.5f * (lo + hi);
 }
 
+typedef struct DKRigidInterval {
+    float x0;
+    float x1;
+    float w;
+} DKRigidInterval;
+
+static float DKCollapseWithRigids(float px, const DKRigidInterval *rigids, size_t count) {
+    float collapsed = px;
+    for (size_t k = 0; k < count; ++k) {
+        if (px >= rigids[k].x1) {
+            collapsed -= rigids[k].w;
+        } else if (px > rigids[k].x0) {
+            collapsed -= (px - rigids[k].x0);
+        }
+    }
+    return collapsed;
+}
+
+static float DKWarpWithRigids(float px,
+                              float collapsedFishCenter,
+                              float fishSize,
+                              float realScale,
+                              const DKRigidInterval *rigids,
+                              size_t count) {
+    if (count == 0) {
+        return DKWarpCoord(px, collapsedFishCenter, fishSize, realScale);
+    }
+    float collapsedX = DKCollapseWithRigids(px, rigids, count);
+    float warped = DKWarpCoord(collapsedX, collapsedFishCenter, fishSize, realScale);
+    // Re-insert exact unwarped rigid spans passed so far (0.0px seams, 0% stretching)
+    for (size_t k = 0; k < count; ++k) {
+        if (px >= rigids[k].x1) {
+            warped += rigids[k].w;
+        } else if (px > rigids[k].x0) {
+            warped += (px - rigids[k].x0);
+        }
+    }
+    return warped;
+}
+
 void DKLayoutSolve(
     const DKLayoutParams *params,
     const DKTileLayoutInput *tiles,
@@ -215,11 +255,11 @@ void DKLayoutSolve(
     float autoHideOffset = DKAutoHideOffset(&insets, tileSize, autoHideNow);
 
     // 5. Floor rect & warped bar boundaries (from 0x100012770..0x100012a60 & ModernFloorLayer 0x1000ea27c)
-    // Preserve rigid width for any fixedCrossSize card (inline Mini Player) by collapsing its interior
-    // out of the fisheye domain so it NEVER stretches/distorts on hover while maintaining 0.0px seams.
-    bool hasRigid = false;
-    float rigidX0 = 0.0f, rigidX1 = 0.0f, rigidW = 0.0f;
-    for (size_t i = 0; i < tileCount; ++i) {
+    // Preserve rigid width for EVERY fixedCrossSize card (Messages pill + inline Mini Player) by collapsing
+    // all rigid intervals out of the fisheye domain so NONE ever stretch on hover while keeping 0.0px seams.
+    DKRigidInterval rigids[8];
+    size_t rigidCount = 0;
+    for (size_t i = 0; i < tileCount && rigidCount < 8; ++i) {
         if (tiles[i].fixedCrossSize) {
             float uw = tiles[i].scale * tiles[i].squeeze;
             if (uw > 0.0f) {
@@ -229,29 +269,24 @@ void DKLayoutSolve(
                 } else {
                     orig = barLeft + tiles[i].positionUnit * tileSize;
                 }
-                rigidX0 = orig;
-                rigidW = uw * tileSize;
-                rigidX1 = orig + rigidW;
-                hasRigid = true;
-                break;
+                float w = uw * tileSize;
+                rigids[rigidCount++] = (DKRigidInterval){ orig, orig + w, w };
             }
         }
     }
-    float collapsedFishCenter = fishCenter;
-    if (hasRigid) {
-        if (fishCenter > rigidX1) {
-            collapsedFishCenter = fishCenter - rigidW;
-        } else if (fishCenter > rigidX0) {
-            collapsedFishCenter = rigidX0;
+    // Sort ascending by x0 (tiny N <= 8 insertion sort)
+    for (size_t i = 1; i < rigidCount; ++i) {
+        DKRigidInterval key = rigids[i];
+        size_t j = i;
+        while (j > 0 && rigids[j - 1].x0 > key.x0) {
+            rigids[j] = rigids[j - 1];
+            --j;
         }
+        rigids[j] = key;
     }
+    float collapsedFishCenter = DKCollapseWithRigids(fishCenter, rigids, rigidCount);
 
-    #define DK_WARP_RIGID(px) ( \
-        (!hasRigid) ? DKWarpCoord((px), fishCenter, fishSize, realScale) : \
-        (((px) <= rigidX0) ? DKWarpCoord((px), collapsedFishCenter, fishSize, realScale) : \
-         (((px) >= rigidX1) ? (DKWarpCoord((px) - rigidW, collapsedFishCenter, fishSize, realScale) + rigidW) : \
-          (DKWarpCoord(rigidX0, collapsedFishCenter, fishSize, realScale) + ((px) - rigidX0)))) \
-    )
+    #define DK_WARP_RIGID(px) DKWarpWithRigids((px), collapsedFishCenter, fishSize, realScale, rigids, rigidCount)
 
     float warpedBarLeft = DK_WARP_RIGID(barLeft) - insets.distanceSides;
     float warpedBarRight = DK_WARP_RIGID(barRight) + insets.distanceSides;
