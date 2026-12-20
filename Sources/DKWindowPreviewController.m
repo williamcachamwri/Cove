@@ -491,6 +491,15 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
         CFRelease(appEl);
     }
 
+    // Skip windows currently minimized/parked in Cove so they render with their cached pre-minimize
+    // Retina snapshot + minimized badge and restore via Cove's Reverse Metal Genie on click!
+    NSMutableSet<NSNumber *> *coveMinimizedWIDs = [NSMutableSet set];
+    if (minimizeManager) {
+        for (DKMinimizedWindowEntry *e in [minimizeManager entriesForPID:pid]) {
+            [coveMinimizedWIDs addObject:@(e.windowID)];
+        }
+    }
+
     CFArrayRef cgList = CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID
@@ -508,7 +517,7 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
             if (r.size.width < 110.0 || r.size.height < 70.0) continue;
 
             CGWindowID wid = [w[(id)kCGWindowNumber] unsignedIntValue];
-            if (wid == kCGNullWindowID || [seenWIDs containsObject:@(wid)]) continue;
+            if (wid == kCGNullWindowID || [seenWIDs containsObject:@(wid)] || [coveMinimizedWIDs containsObject:@(wid)]) continue;
             [seenWIDs addObject:@(wid)];
 
             NSString *cgName = w[(id)kCGWindowName];

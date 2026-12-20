@@ -13,7 +13,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) CGRect originalQuartzRect;
 @property (nonatomic, strong, nullable) NSImage *thumbnailImage;
 @property (nonatomic, strong, nullable) NSImage *appIcon;
-@property (nonatomic, assign) BOOL hiddenByAppHide; // YES when hidden via [app hide] (0 system Dock animation!)
+@property (nonatomic, assign) BOOL hiddenByAppHide;       // YES when hidden via [app hide] (0 system Dock animation!)
+@property (nonatomic, assign) BOOL hiddenByOffscreenPark; // YES when single window of multi-window app is corner-parked (0 system Dock animation!)
+@property (nonatomic, assign) CGPoint parkedQuartzPoint;
+@property (nonatomic, assign) CFTimeInterval parkedAt;
 @property (nonatomic, assign) BOOL animating;
 @end
 
@@ -75,6 +78,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (NSArray<DKMinimizedWindowEntry *> *)entriesForPID:(pid_t)pid;
 - (nullable DKMinimizedWindowEntry *)entryForWindowID:(CGWindowID)windowID;
+- (BOOL)hasVisibleUnminimizedWindowForPID:(pid_t)pid;
+
+// Pure geometry helper for safe outer-corner off-screen parking (multi-monitor aware, unit-testable)
++ (CGPoint)computeOffscreenParkPointForWindowRect:(CGRect)winRect
+                                    screensQuartz:(NSArray<NSValue *> *)screensQuartz;
 
 // Exposed for headless verification / testing
 @property (nonatomic, strong, readonly) id overlayController;
