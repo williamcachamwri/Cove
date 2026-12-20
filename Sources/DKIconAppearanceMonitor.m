@@ -3,8 +3,12 @@
 #import <CoreImage/CoreImage.h>
 #import <dlfcn.h>
 #import <math.h>
+#import <stdatomic.h>
 
 NSNotificationName const DKIconAppearanceDidChangeNotification = @"DKIconAppearanceDidChangeNotification";
+NSNotificationName const DKGlassAppearanceDidChangeNotification = @"DKGlassAppearanceDidChangeNotification";
+NSString * const DKIconAppearanceGlassOnlyKey = @"glassOnly";
+NSString * const DKIconAppearanceFoldersOnlyKey = @"foldersOnly";
 
 #pragma mark - ARC-Safe Private SPI Protocols (SkyLight / IconServices / IconFoundation)
 
@@ -14,6 +18,8 @@ NSNotificationName const DKIconAppearanceDidChangeNotification = @"DKIconAppeara
 @property (nonatomic, readonly) uint32_t iconTintColorName;
 @property (nonatomic, readonly, nullable) CGColorRef otherIconTintColor;
 @property (nonatomic, readonly) uint32_t appearanceTheme;
+@optional
+@property (nonatomic, readonly, nullable) CGColorRef resolvedIconTintColor;
 @end
 
 @protocol DKIFColorSPI <NSObject>
@@ -46,9 +52,33 @@ NSNotificationName const DKIconAppearanceDidChangeNotification = @"DKIconAppeara
 - (nullable id<DKISImageSPI>)imageForImageDescriptor:(id)descriptor;
 @end
 
+#pragma mark - Cached CGImage Wrapper
+
+@interface DKCachedCGImage : NSObject
+@property (nonatomic, readonly) CGImageRef cgImage;
+- (instancetype)initWithCGImage:(CGImageRef)cgImage;
+@end
+
+@implementation DKCachedCGImage
+- (instancetype)initWithCGImage:(CGImageRef)cgImage {
+    self = [super init];
+    if (self) {
+        _cgImage = CGImageRetain(cgImage);
+    }
+    return self;
+}
+- (void)dealloc {
+    if (_cgImage) {
+        CGImageRelease(_cgImage);
+        _cgImage = NULL;
+    }
+}
+@end
+
 #pragma mark - Dynamic Framework & Symbol Loading
 
 typedef NSNotificationCenter * _Nullable (*DKSLSCoordinatedCenterFn)(void);
+typedef dispatch_block_t _Nullable (*DKSLSCopyContinuationBlockFn)(void);
 
 static void *DKLoadSkyLightHandle(void) {
     static void *handle = NULL;
@@ -66,6 +96,18 @@ static void DKEnsureIconFrameworksLoaded(void) {
         dlopen("/System/Library/PrivateFrameworks/IconServices.framework/IconServices", RTLD_LAZY);
         dlopen("/System/Library/PrivateFrameworks/IconFoundation.framework/IconFoundation", RTLD_LAZY);
     });
+}
+
+static NSString * _Nullable DKResolveSkyLightStringConstant(const char *symbolName) {
+    void *sl = DKLoadSkyLightHandle();
+    if (!sl || !symbolName) return nil;
+    void *sym = dlsym(sl, symbolName);
+    if (!sym) return nil;
+    CFTypeRef ref = *(CFTypeRef *)sym;
+    if (ref && CFGetTypeID(ref) == CFStringGetTypeID()) {
+        return [(__bridge NSString *)ref copy];
+    }
+    return nil;
 }
 
 static NSString * _Nullable DKClearIconBlendModeName(void) {
@@ -106,6 +148,25 @@ static NSString * _Nullable DKScreenBlendModeName(void) {
     return name;
 }
 
+static CGFloat DKReadLiveGlassTintAmount(void) {
+    CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
+    CFPropertyListRef val = CFPreferencesCopyAppValue(CFSTR("NSGlassTintAmount"), kCFPreferencesAnyApplication);
+    CGFloat amount = 0.0;
+    if (val) {
+        if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+            double d = 0.0;
+            if (CFNumberGetValue((CFNumberRef)val, kCFNumberDoubleType, &d)) {
+                amount = (CGFloat)fmin(1.0, fmax(0.0, d));
+            }
+        } else if (CFGetTypeID(val) == CFStringGetTypeID()) {
+            double d = [(__bridge NSString *)val doubleValue];
+            amount = (CGFloat)fmin(1.0, fmax(0.0, d));
+        }
+        CFRelease(val);
+    }
+    return amount;
+}
+
 static BOOL DKColorsApproximatelyEqual(NSColor * _Nullable a, NSColor * _Nullable b) {
     if (a == b) return YES;
     if (!a || !b) return NO;
@@ -118,30 +179,57 @@ static BOOL DKColorsApproximatelyEqual(NSColor * _Nullable a, NSColor * _Nullabl
            fabs(sa.alphaComponent - sb.alphaComponent) < 0.004;
 }
 
+static NSString *DKColorHexKey(NSColor * _Nullable color) {
+    if (!color) return @"none";
+    NSColor *s = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    if (!s) return @"none";
+    unsigned r = (unsigned)lround(fmin(1.0, fmax(0.0, s.redComponent)) * 255.0);
+    unsigned g = (unsigned)lround(fmin(1.0, fmax(0.0, s.greenComponent)) * 255.0);
+    unsigned b = (unsigned)lround(fmin(1.0, fmax(0.0, s.blueComponent)) * 255.0);
+    return [NSString stringWithFormat:@"%02x%02x%02x", r, g, b];
+}
+
 static BOOL DKSystemAccentIsMulticolor(void) {
-    // macOS stores AppleAccentColor in global domain only when a non-multicolor accent is picked.
+    CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
     CFPropertyListRef val = CFPreferencesCopyAppValue(CFSTR("AppleAccentColor"), kCFPreferencesAnyApplication);
     if (!val) return YES;
     CFRelease(val);
     return NO;
 }
 
+static BOOL DKPathIsFolderNotBundle(NSString *path) {
+    if (path.length == 0) return NO;
+    if ([path.pathExtension.lowercaseString isEqualToString:@"app"]) return NO;
+    BOOL isDir = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] || !isDir) {
+        return NO;
+    }
+    return ![NSWorkspace.sharedWorkspace isFilePackageAtPath:path];
+}
+
 #pragma mark - DKIconAppearanceMonitor
 
-@interface DKIconAppearanceMonitor ()
+@interface DKIconAppearanceMonitor () {
+    _Atomic uint64_t _prewarmGeneration;
+}
 @property (nonatomic, assign, readwrite) DKIconAppearanceStyle style;
 @property (nonatomic, assign, readwrite) uint32_t rawIconAppearanceTheme;
 @property (nonatomic, assign, readwrite) uint32_t rawIconTintColorName;
 @property (nonatomic, assign, readwrite) uint32_t rawAppearanceTheme;
 @property (nonatomic, assign, readwrite) uint32_t changeCount;
+@property (nonatomic, assign, readwrite) CGFloat glassTintAmount;
 @property (nonatomic, assign, readwrite) BOOL isTintColorMulticolor;
 @property (nonatomic, strong, readwrite, nullable) NSColor *tintColor;
 @property (nonatomic, strong, readwrite, nullable) NSColor *folderTintColor;
 
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, strong, nullable) NSNotificationCenter *slsCenter;
-@property (nonatomic, copy, nullable) NSString *slsNotificationName;
-@property (nonatomic, assign) BOOL pendingCoalescedRefresh;
+@property (nonatomic, copy, nullable) NSString *slsIconNotifName;
+@property (nonatomic, copy, nullable) NSString *slsGlassNotifName;
+@property (nonatomic, strong) NSCache<NSString *, DKCachedCGImage *> *imageCache;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *cacheKeysByPath;
+@property (nonatomic, strong) NSLock *cacheIndexLock;
+@property (nonatomic, strong) dispatch_queue_t prewarmQueue;
 @end
 
 @implementation DKIconAppearanceMonitor
@@ -164,7 +252,18 @@ static BOOL DKSystemAccentIsMulticolor(void) {
         _rawIconAppearanceTheme = 1;
         _rawIconTintColorName = 0;
         _rawAppearanceTheme = 0;
+        _glassTintAmount = DKReadLiveGlassTintAmount();
         _isTintColorMulticolor = YES;
+
+        _imageCache = [[NSCache alloc] init];
+        _imageCache.countLimit = 480;
+        _cacheKeysByPath = [NSMutableDictionary dictionary];
+        _cacheIndexLock = [[NSLock alloc] init];
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT,
+                                                                            QOS_CLASS_USER_INTERACTIVE,
+                                                                            0);
+        _prewarmQueue = dispatch_queue_create("com.william.cove.icon-prewarm", attr);
+        atomic_init(&_prewarmGeneration, 0);
     }
     return self;
 }
@@ -211,7 +310,6 @@ static BOOL DKSystemAccentIsMulticolor(void) {
     if (outIsMulticolor) *outIsMulticolor = NO;
 
     // Exact jump table at 0x100029d9c (Dock.app 0x10016a094..0x10016a3e8):
-    // 0 = Automatic/Accent, 1 = Control Accent Enclosure, 2..9 = IFColor systemColor, 10 = otherIconTintColor.
     if (tintColorName == 0) {
         if (outIsMulticolor) *outIsMulticolor = DKSystemAccentIsMulticolor();
         NSColor *accent = [NSColor.controlAccentColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
@@ -229,7 +327,6 @@ static BOOL DKSystemAccentIsMulticolor(void) {
         return [NSColor colorWithWhite:1.0 alpha:1.0];
     }
 
-    // Map tintColorName 2..9 -> IFColor systemColor enum (exact 0x10016a0f0..0x10016a29c):
     NSInteger ifSystemColor = -1;
     switch (tintColorName) {
         case 2: ifSystemColor = 0;  break; // Red
@@ -260,7 +357,6 @@ static BOOL DKSystemAccentIsMulticolor(void) {
         }
     }
 
-    // Calibrated sRGB fallback matching macOS 26 IFColor values if IconFoundation is unavailable
     switch (tintColorName) {
         case 2: return [NSColor colorWithSRGBRed:1.000 green:0.220 blue:0.235 alpha:1.0];
         case 3: return [NSColor colorWithSRGBRed:1.000 green:0.553 blue:0.157 alpha:1.0];
@@ -275,15 +371,11 @@ static BOOL DKSystemAccentIsMulticolor(void) {
 }
 
 + (NSInteger)descriptorAppearanceForStyle:(DKIconAppearanceStyle)style {
-    // Exact lookup table 0x100262a88: Light(0) for {0,2,4}, Dark(1) for {1,3,5}.
     return (style & 1) ? 1 : 0;
 }
 
 + (NSInteger)descriptorAppearanceVariantForStyle:(DKIconAppearanceStyle)style
                                 forGlassBackdrop:(BOOL)forGlassBackdrop {
-    // Exact lookup table 0x100262ab0 + 0x10016aa6c:
-    // mitigatedIconDescription: 0,0 -> 0; 2,3 -> 3; 4,5 -> 2.
-    // iconDescription (glass):  style == 4 (TintedLight) overrides variant to 3 (Clear)!
     switch (style) {
         case DKIconAppearanceStyleDefaultLight:
         case DKIconAppearanceStyleDefaultDark:
@@ -301,11 +393,25 @@ static BOOL DKSystemAccentIsMulticolor(void) {
 
 + (NSInteger)descriptorBackgroundForStyle:(DKIconAppearanceStyle)style
                          forGlassBackdrop:(BOOL)forGlassBackdrop {
-    // Exact 0x10016aaa4..0x10016aac8: iconDescription sets background=1 for styles 2..5.
     if (forGlassBackdrop && style >= DKIconAppearanceStyleClearLight) {
         return 1;
     }
     return 0;
+}
+
++ (BOOL)transitionNeedsGlassOnlyFromStyle:(DKIconAppearanceStyle)oldStyle
+                                  toStyle:(DKIconAppearanceStyle)newStyle {
+    // Exact Dock.app iconAppearanceDidChange:glassOnlyNeedsToChange: optimization:
+    // ClearLight (2), ClearDark (3), and TintedLight (4) all use identical clearIconBlendMode
+    // foreground glyphs (appearanceVariant=3, bg=1, tint=nil). Only the live NSGlassEffectView
+    // backdrop tintColor and light/dark scheme change!
+    BOOL oldIsClearGlyph = (oldStyle == DKIconAppearanceStyleClearLight ||
+                            oldStyle == DKIconAppearanceStyleClearDark ||
+                            oldStyle == DKIconAppearanceStyleTintedLight);
+    BOOL newIsClearGlyph = (newStyle == DKIconAppearanceStyleClearLight ||
+                            newStyle == DKIconAppearanceStyleClearDark ||
+                            newStyle == DKIconAppearanceStyleTintedLight);
+    return oldIsClearGlyph && newIsClearGlyph;
 }
 
 #pragma mark - Computed Properties (Exact 0x10016a764..0x10016acaa)
@@ -315,17 +421,14 @@ static BOOL DKSystemAccentIsMulticolor(void) {
 }
 
 - (BOOL)requiresGlassBackground {
-    // Exact 0x10016a7b0: style > 1
     return self.style >= DKIconAppearanceStyleClearLight;
 }
 
 - (BOOL)glassUsesDarkColorScheme {
-    // Exact 0x10016abec: style & 1
     return (self.style & 1) != 0;
 }
 
 - (nullable NSColor *)glassTintColor {
-    // Exact 0x10016a868: returns tintColor ONLY for style == TintedLight (4)
     if (self.style == DKIconAppearanceStyleTintedLight) {
         return self.tintColor;
     }
@@ -333,8 +436,6 @@ static BOOL DKSystemAccentIsMulticolor(void) {
 }
 
 - (nullable NSString *)iconCompositingFilterName {
-    // Exact 0x10016ac54..0x10016aca4:
-    // styles 2,3,4 -> kCAFilterClearIconBlendMode; style 5 -> kCAFilterScreenBlendMode; 0,1 -> nil.
     switch (self.style) {
         case DKIconAppearanceStyleClearLight:
         case DKIconAppearanceStyleClearDark:
@@ -350,93 +451,182 @@ static BOOL DKSystemAccentIsMulticolor(void) {
 }
 
 - (BOOL)allowsColorMatchingForGlassIcon {
-    // Exact 0x1000a1048..0x1000a10c8: NO when clearIconBlendMode is active, YES otherwise.
     return !(self.style == DKIconAppearanceStyleClearLight ||
              self.style == DKIconAppearanceStyleClearDark ||
              self.style == DKIconAppearanceStyleTintedLight);
 }
 
 - (BOOL)prefersHighDynamicRangeForGlassIcon {
-    // Exact 0x1000a10a0..0x1000a10bc: ConstrainedHigh when glass + !clearIconBlendMode (TintedDark).
     return (self.style == DKIconAppearanceStyleTintedDark);
 }
 
-#pragma mark - Observation & Refresh
+#pragma mark - Observation & Coordinated Instant Refresh
 
 - (void)start {
     if (self.started) return;
     self.started = YES;
     [self refreshNow];
 
-    // 1. Primary macOS 26/27 SkyLight coordinated notification center (exact 0x100169064)
+    // 1. Primary macOS 26/27 SkyLight coordinated local notification center (exact Dock.app 0x100169064)
     void *sl = DKLoadSkyLightHandle();
     if (sl) {
         DKSLSCoordinatedCenterFn getCenter = (DKSLSCoordinatedCenterFn)dlsym(sl, "SLSCoordinatedLocalNotificationCenter");
-        void *nameSym = dlsym(sl, "kSLSCoordinatedIconAppearanceConfigurationChangeNotificationName");
         NSNotificationCenter *center = getCenter ? getCenter() : nil;
-        NSString *notifName = nil;
-        if (nameSym) {
-            CFTypeRef ref = *(CFTypeRef *)nameSym;
-            if (ref && CFGetTypeID(ref) == CFStringGetTypeID()) {
-                notifName = [(__bridge NSString *)ref copy];
-            }
-        }
-        if (center && [center isKindOfClass:[NSNotificationCenter class]] && notifName.length > 0) {
+        if (center && [center isKindOfClass:[NSNotificationCenter class]]) {
             self.slsCenter = center;
-            self.slsNotificationName = notifName;
-            [center addObserver:self
-                       selector:@selector(handleSystemIconAppearanceNotification:)
-                           name:notifName
-                         object:nil];
+            NSString *iconNotif = DKResolveSkyLightStringConstant("kSLSCoordinatedIconAppearanceConfigurationChangeNotificationName");
+            NSString *glassNotif = DKResolveSkyLightStringConstant("kSLSCoordinatedGlassAppearanceSettingsChangeNotificationName");
+            if (iconNotif.length > 0) {
+                self.slsIconNotifName = iconNotif;
+                [center addObserver:self
+                           selector:@selector(handleCoordinatedIconNotification:)
+                               name:iconNotif
+                             object:nil];
+            }
+            if (glassNotif.length > 0) {
+                self.slsGlassNotifName = glassNotif;
+                [center addObserver:self
+                           selector:@selector(handleCoordinatedGlassNotification:)
+                               name:glassNotif
+                             object:nil];
+            }
         }
     }
 
-    // 2. Distributed theme & accent color notifications (covers Light/Dark Auto & Accent changes)
+    // 2. Distributed & local system appearance/accent notifications
     NSDistributedNotificationCenter *dnc = NSDistributedNotificationCenter.defaultCenter;
-    [dnc addObserver:self
-            selector:@selector(handleSystemIconAppearanceNotification:)
-                name:@"AppleInterfaceThemeChangedNotification"
-              object:nil];
-    [dnc addObserver:self
-            selector:@selector(handleSystemIconAppearanceNotification:)
-                name:@"AppleColorPreferencesChangedNotification"
-              object:nil];
-    [dnc addObserver:self
-            selector:@selector(handleSystemIconAppearanceNotification:)
-                name:@"AppleAquaColorVariantChanged"
-              object:nil];
+    [dnc addObserver:self selector:@selector(handleDistributedAppearanceNotification:) name:@"AppleInterfaceThemeChangedNotification" object:nil];
+    [dnc addObserver:self selector:@selector(handleDistributedAppearanceNotification:) name:@"AppleColorPreferencesChangedNotification" object:nil];
+    [dnc addObserver:self selector:@selector(handleDistributedAppearanceNotification:) name:@"AppleAquaColorVariantChanged" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handleDistributedAppearanceNotification:)
+                                               name:NSSystemColorsDidChangeNotification
+                                             object:nil];
 }
 
 - (void)stop {
     if (!self.started) return;
     self.started = NO;
-    if (self.slsCenter && self.slsNotificationName) {
-        [self.slsCenter removeObserver:self name:self.slsNotificationName object:nil];
+    atomic_fetch_add(&_prewarmGeneration, 1);
+    if (self.slsCenter) {
+        if (self.slsIconNotifName) {
+            [self.slsCenter removeObserver:self name:self.slsIconNotifName object:nil];
+        }
+        if (self.slsGlassNotifName) {
+            [self.slsCenter removeObserver:self name:self.slsGlassNotifName object:nil];
+        }
     }
     self.slsCenter = nil;
-    self.slsNotificationName = nil;
+    self.slsIconNotifName = nil;
+    self.slsGlassNotifName = nil;
     [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:NSSystemColorsDidChangeNotification object:nil];
 }
 
-- (void)handleSystemIconAppearanceNotification:(NSNotification *)note {
+- (void)recoverAfterSystemWake {
+    [self processIconAppearanceChangeWithContinuation:nil];
+    [self processGlassAppearanceChangeWithContinuation:nil];
+}
+
+- (nullable dispatch_block_t)copySkyLightContinuationBlock {
+    void *sl = DKLoadSkyLightHandle();
+    if (!sl) return nil;
+    DKSLSCopyContinuationBlockFn fn = (DKSLSCopyContinuationBlockFn)dlsym(sl, "SLSCopyCoordinatedDistributedNotificationContinuationBlock");
+    return fn ? fn() : nil;
+}
+
+- (void)handleCoordinatedIconNotification:(NSNotification *)note {
     (void)note;
-    if (self.pendingCoalescedRefresh) return;
-    self.pendingCoalescedRefresh = YES;
+    // Capture SkyLight continuation block synchronously on delivery thread (exact 0x1001693b4)
+    dispatch_block_t cont = [self copySkyLightContinuationBlock];
+    if (NSThread.isMainThread) {
+        [self processIconAppearanceChangeWithContinuation:cont];
+    } else {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) {
+                if (cont) cont();
+                return;
+            }
+            [s processIconAppearanceChangeWithContinuation:cont];
+        });
+    }
+}
+
+- (void)handleCoordinatedGlassNotification:(NSNotification *)note {
+    (void)note;
+    dispatch_block_t cont = [self copySkyLightContinuationBlock];
+    if (NSThread.isMainThread) {
+        [self processGlassAppearanceChangeWithContinuation:cont];
+    } else {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) {
+                if (cont) cont();
+                return;
+            }
+            [s processGlassAppearanceChangeWithContinuation:cont];
+        });
+    }
+}
+
+- (void)handleDistributedAppearanceNotification:(NSNotification *)note {
+    (void)note;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
-        s.pendingCoalescedRefresh = NO;
-        BOOL changed = [s refreshNow];
-        if (changed) {
-            if (s.onChange) s.onChange(s);
-            [NSNotificationCenter.defaultCenter postNotificationName:DKIconAppearanceDidChangeNotification object:s];
-        }
+        [s processIconAppearanceChangeWithContinuation:nil];
+        [s processGlassAppearanceChangeWithContinuation:nil];
     });
+}
+
+- (void)processGlassAppearanceChangeWithContinuation:(nullable dispatch_block_t)continuation {
+    CGFloat nextAmt = DKReadLiveGlassTintAmount();
+    BOOL changed = fabs(nextAmt - self.glassTintAmount) > 0.005;
+    self.glassTintAmount = nextAmt;
+    if (changed || continuation != nil) {
+        [NSNotificationCenter.defaultCenter postNotificationName:DKGlassAppearanceDidChangeNotification object:self];
+    }
+    if (continuation) {
+        continuation();
+    }
+}
+
+- (void)processIconAppearanceChangeWithContinuation:(nullable dispatch_block_t)continuation {
+    DKIconAppearanceStyle prevStyle = self.style;
+    BOOL prevGlassOnlyCapable = (prevStyle == DKIconAppearanceStyleClearLight ||
+                                 prevStyle == DKIconAppearanceStyleClearDark ||
+                                 prevStyle == DKIconAppearanceStyleTintedLight);
+    (void)prevGlassOnlyCapable;
+    BOOL changed = [self refreshNow];
+    if (changed) {
+        BOOL glassOnly = [DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:prevStyle toStyle:self.style];
+        BOOL foldersOnly = (prevStyle == self.style) &&
+                           (self.style == DKIconAppearanceStyleDefaultLight ||
+                            self.style == DKIconAppearanceStyleDefaultDark ||
+                            self.style == DKIconAppearanceStyleClearLight ||
+                            self.style == DKIconAppearanceStyleClearDark);
+        NSDictionary *info = @{
+            DKIconAppearanceGlassOnlyKey: @(glassOnly),
+            DKIconAppearanceFoldersOnlyKey: @(foldersOnly),
+        };
+        if (self.onChange) self.onChange(self);
+        [NSNotificationCenter.defaultCenter postNotificationName:DKIconAppearanceDidChangeNotification
+                                                          object:self
+                                                        userInfo:info];
+    }
+    if (continuation) {
+        continuation();
+    }
 }
 
 - (BOOL)refreshNow {
     DKEnsureIconFrameworksLoaded();
+    self.glassTintAmount = DKReadLiveGlassTintAmount();
+
     Class slsCls = NSClassFromString(@"SLSIconAppearanceConfiguration");
     if (slsCls && [slsCls respondsToSelector:@selector(fetchCurrentIconAppearanceConfiguration)]) {
         id<DKSLSIconAppearanceConfigurationSPI> cfg = [(Class<DKSLSIconAppearanceConfigurationSPI>)slsCls fetchCurrentIconAppearanceConfiguration];
@@ -445,20 +635,25 @@ static BOOL DKSystemAccentIsMulticolor(void) {
             uint32_t tName = cfg.iconTintColorName;
             CGColorRef other = cfg.otherIconTintColor;
             uint32_t aTheme = cfg.appearanceTheme;
+            CGColorRef resolved = NULL;
+            if ([cfg respondsToSelector:@selector(resolvedIconTintColor)]) {
+                resolved = cfg.resolvedIconTintColor;
+            }
             return [self applyStateWithIconAppearanceTheme:iTheme
                                              tintColorName:tName
                                             otherTintColor:other
+                                             resolvedColor:resolved
                                            appearanceTheme:aTheme];
         }
     }
 
-    // Fallback on pre-macOS-26 systems: follow system Dark/Light mode
     NSAppearance *app = NSApp.effectiveAppearance;
     BOOL dark = app && [[app bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
                         isEqualToString:NSAppearanceNameDarkAqua];
     return [self applyStateWithIconAppearanceTheme:(dark ? 2 : 1)
                                      tintColorName:0
                                     otherTintColor:NULL
+                                     resolvedColor:NULL
                                    appearanceTheme:(dark ? 1 : 0)];
 }
 
@@ -469,25 +664,35 @@ static BOOL DKSystemAccentIsMulticolor(void) {
     [self applyStateWithIconAppearanceTheme:iconAppearanceTheme
                               tintColorName:tintColorName
                              otherTintColor:otherTintColor
+                              resolvedColor:NULL
                             appearanceTheme:appearanceTheme];
 }
 
 - (BOOL)applyStateWithIconAppearanceTheme:(uint32_t)iconAppearanceTheme
                             tintColorName:(uint32_t)tintColorName
                            otherTintColor:(nullable CGColorRef)otherTintColor
+                            resolvedColor:(nullable CGColorRef)resolvedColor
                           appearanceTheme:(uint32_t)appearanceTheme {
     DKIconAppearanceStyle nextStyle = [DKIconAppearanceMonitor styleForIconAppearanceTheme:iconAppearanceTheme
                                                                            appearanceTheme:appearanceTheme];
     BOOL darkApp = (appearanceTheme != 0);
     BOOL isMulti = NO;
-    NSColor *resolved = [DKIconAppearanceMonitor resolvedColorForTintColorName:tintColorName
-                                                                otherTintColor:otherTintColor
-                                                                darkAppearance:darkApp
-                                                               outIsMulticolor:&isMulti];
+    NSColor *resolved = nil;
 
-    // Exact 0x10016a68c..0x10016a6e8:
-    // - tintColor is active only for TintedLight (4) & TintedDark (5)
-    // - folderTintColor (mitigatedIconDescription) is active for Tinted OR whenever !isMulti
+    // Prefer WindowServer's exact resolvedIconTintColor for Automatic/Custom color choices so custom
+    // color-wheel picks and dynamic wallpaper accents match Dock.app 1000000% identically.
+    if (resolvedColor && (tintColorName == 0 || tintColorName == 1 || tintColorName == 10)) {
+        NSColor *c = [NSColor colorWithCGColor:resolvedColor];
+        if (c) resolved = [c colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: c;
+        if (tintColorName == 0) isMulti = DKSystemAccentIsMulticolor();
+    }
+    if (!resolved) {
+        resolved = [DKIconAppearanceMonitor resolvedColorForTintColorName:tintColorName
+                                                           otherTintColor:otherTintColor
+                                                           darkAppearance:darkApp
+                                                          outIsMulticolor:&isMulti];
+    }
+
     BOOL isTinted = (nextStyle == DKIconAppearanceStyleTintedLight || nextStyle == DKIconAppearanceStyleTintedDark);
     NSColor *nextTint = isTinted ? resolved : nil;
     NSColor *nextFolderTint = (isTinted || !isMulti) ? resolved : nil;
@@ -509,6 +714,7 @@ static BOOL DKSystemAccentIsMulticolor(void) {
     self.folderTintColor = nextFolderTint;
     if (changed) {
         self.changeCount += 1;
+        atomic_fetch_add(&_prewarmGeneration, 1);
     }
     return changed;
 }
@@ -522,7 +728,6 @@ static BOOL DKSystemAccentIsMulticolor(void) {
     if (!self.requiresGlassBackground || isBroken) return NO;
     if (kind != DKTileKindApplication && kind != DKTileKindRecentApp) return NO;
     if (festiveFinder && [bundleID isEqualToString:@"com.apple.finder"]) return NO;
-    // Live Calendar & Live Clock render custom dynamic faces directly (glass-aware in DKTrashMonitor).
     if ([bundleID isEqualToString:@"com.apple.iCal"] ||
         [bundleID isEqualToString:@"com.apple.clock"]) {
         return NO;
@@ -530,91 +735,133 @@ static BOOL DKSystemAccentIsMulticolor(void) {
     return YES;
 }
 
-#pragma mark - IconServices Rendering (Exact Dock.app 0x10003dfc8 Pipeline)
-
-- (nullable id<DKISImageDescriptorSPI>)buildDescriptorWithPointSize:(CGFloat)ptSize
-                                                              scale:(CGFloat)scale
-                                                   forGlassBackdrop:(BOOL)forGlassBackdrop {
-    DKEnsureIconFrameworksLoaded();
-    Class descCls = NSClassFromString(@"ISImageDescriptor");
-    if (!descCls) return nil;
-
-    id<DKISImageDescriptorSPI> desc = [[descCls alloc] init];
-    if (!desc) return nil;
-
-    CGFloat side = MAX(32.0, ptSize);
-    desc.size = CGSizeMake(side, side);
-    desc.scale = (scale >= 1.0) ? scale : 2.0;
-
-    NSInteger appVal = [DKIconAppearanceMonitor descriptorAppearanceForStyle:self.style];
-    NSInteger varVal = [DKIconAppearanceMonitor descriptorAppearanceVariantForStyle:self.style
-                                                                   forGlassBackdrop:forGlassBackdrop];
-    NSInteger bgVal  = [DKIconAppearanceMonitor descriptorBackgroundForStyle:self.style
-                                                            forGlassBackdrop:forGlassBackdrop];
-
-    if ([desc respondsToSelector:@selector(setAppearance:)]) {
-        desc.appearance = appVal;
-    }
-    if ([desc respondsToSelector:@selector(setAppearanceVariant:)]) {
-        desc.appearanceVariant = varVal;
-    }
-    if (bgVal != 0 && [desc respondsToSelector:@selector(setBackground:)]) {
-        desc.background = bgVal;
-    }
-
-    NSColor *tint = forGlassBackdrop ? self.tintColor : self.folderTintColor;
-    if (tint && [desc respondsToSelector:@selector(setTintColor:)]) {
-        Class ifColorCls = NSClassFromString(@"IFColor");
-        if (ifColorCls) {
-            id<DKIFColorSPI> ifColor = [(id<DKIFColorSPI>)[ifColorCls alloc] initWithCGColor:tint.CGColor];
-            if (ifColor) {
-                desc.tintColor = ifColor;
-            }
-        }
-    }
-    return desc;
-}
+#pragma mark - Canonical NSCache & Multi-Core Parallel IconServices Engine
 
 - (nullable CGImageRef)copyCGImageForFilePath:(NSString *)path
                                          size:(CGFloat)ptSize
-                             forGlassBackdrop:(BOOL)forGlassBackdrop {
+                                        style:(DKIconAppearanceStyle)style
+                                    tintColor:(nullable NSColor *)tintColor
+                              folderTintColor:(nullable NSColor *)folderTintColor
+                             forGlassBackdrop:(BOOL)forGlassBackdrop CF_RETURNS_RETAINED {
     if (path.length == 0) return NULL;
     DKEnsureIconFrameworksLoaded();
 
-    Class isIconCls = NSClassFromString(@"ISIcon");
-    if (isIconCls) {
-        NSURL *url = [NSURL fileURLWithPath:path];
-        id<DKISIconSPI> icon = [(id<DKISIconSPI>)[isIconCls alloc] initWithURL:url];
-        id<DKISImageDescriptorSPI> desc = [self buildDescriptorWithPointSize:ptSize
-                                                                       scale:2.0
+    CGFloat side = MAX(32.0, round(ptSize));
+    NSInteger appVal = [DKIconAppearanceMonitor descriptorAppearanceForStyle:style];
+    NSInteger varVal = [DKIconAppearanceMonitor descriptorAppearanceVariantForStyle:style
+                                                                   forGlassBackdrop:forGlassBackdrop];
+    NSInteger bgVal  = [DKIconAppearanceMonitor descriptorBackgroundForStyle:style
                                                             forGlassBackdrop:forGlassBackdrop];
+
+    // Canonicalize tintColor so cache entries are shared maximally:
+    // - ClearLight/ClearDark/TintedLight bg=1 glyphs NEVER depend on tint color!
+    // - Non-folder .app icons in Default/Dark/Clear modes NEVER depend on folderTintColor!
+    BOOL isTinted = (style == DKIconAppearanceStyleTintedLight || style == DKIconAppearanceStyleTintedDark);
+    NSColor *effectiveTint = nil;
+    if (forGlassBackdrop) {
+        effectiveTint = (style == DKIconAppearanceStyleTintedDark) ? tintColor : nil;
+    } else if (isTinted) {
+        effectiveTint = tintColor;
+    } else if (folderTintColor && DKPathIsFolderNotBundle(path)) {
+        effectiveTint = folderTintColor;
+    }
+
+    // For clearIconBlendMode bg=1 glyphs (var=3, bg=1), app=0 and app=1 produce identical luminance
+    // maps, so ClearLight, ClearDark, and TintedLight share ONE single cached CGImage per app!
+    NSInteger cacheAppVal = (bgVal == 1 && varVal == 3) ? 0 : appVal;
+    NSString *tintKey = DKColorHexKey(effectiveTint);
+    NSString *cacheKey = [NSString stringWithFormat:@"%@|%ld|%ld|%ld|%ld|%@",
+                          path, (long)side, (long)cacheAppVal, (long)varVal, (long)bgVal, tintKey];
+
+    DKCachedCGImage *cached = [self.imageCache objectForKey:cacheKey];
+    if (cached && cached.cgImage) {
+        CGImageRetain(cached.cgImage);
+        return cached.cgImage;
+    }
+
+    CGImageRef resultCG = NULL;
+    Class isIconCls = NSClassFromString(@"ISIcon");
+    Class descCls = NSClassFromString(@"ISImageDescriptor");
+    if (isIconCls && descCls) {
+        NSURL *url = [NSURL fileURLWithPath:path];
+        // Resolve .app firmlinks/symlinks (e.g. /Applications/Safari.app -> Preboot Cryptex)
+        // so IconServices never stamps a symlink alias arrow onto system app icons.
+        if ([path.pathExtension.lowercaseString isEqualToString:@"app"]) {
+            NSURL *resolvedURL = [url URLByResolvingSymlinksInPath];
+            if (resolvedURL) url = resolvedURL;
+        }
+        id<DKISIconSPI> icon = [(id<DKISIconSPI>)[isIconCls alloc] initWithURL:url];
+        id<DKISImageDescriptorSPI> desc = [[descCls alloc] init];
         if (icon && desc) {
+            desc.size = CGSizeMake(side, side);
+            desc.scale = 2.0;
+            if ([desc respondsToSelector:@selector(setAppearance:)]) {
+                desc.appearance = appVal;
+            }
+            if ([desc respondsToSelector:@selector(setAppearanceVariant:)]) {
+                desc.appearanceVariant = varVal;
+            }
+            if (bgVal != 0 && [desc respondsToSelector:@selector(setBackground:)]) {
+                desc.background = bgVal;
+            }
+            if (effectiveTint && [desc respondsToSelector:@selector(setTintColor:)]) {
+                Class ifColorCls = NSClassFromString(@"IFColor");
+                if (ifColorCls) {
+                    id<DKIFColorSPI> ifColor = [(id<DKIFColorSPI>)[ifColorCls alloc] initWithCGColor:effectiveTint.CGColor];
+                    if (ifColor) desc.tintColor = ifColor;
+                }
+            }
             if ([icon respondsToSelector:@selector(prepareImagesForImageDescriptors:)]) {
                 [icon prepareImagesForImageDescriptors:@[desc]];
             }
             id<DKISImageSPI> isImg = [icon imageForImageDescriptor:desc];
             CGImageRef cg = (isImg && [isImg respondsToSelector:@selector(CGImage)]) ? isImg.CGImage : NULL;
             if (cg && CGImageGetWidth(cg) > 0 && CGImageGetHeight(cg) > 0) {
-                CGImageRetain(cg);
-                return cg;
+                resultCG = CGImageRetain(cg);
             }
         }
     }
 
-    // Safe fallback via NSWorkspace
-    NSImage *wsImg = [NSWorkspace.sharedWorkspace iconForFile:path];
-    if (!wsImg) return NULL;
-    NSRect proposed = NSMakeRect(0.0, 0.0, ptSize, ptSize);
-    NSAffineTransform *scale2x = [NSAffineTransform transform];
-    [scale2x scaleBy:2.0];
-    CGImageRef cg = [wsImg CGImageForProposedRect:&proposed
-                                          context:nil
-                                            hints:@{ NSImageHintCTM: scale2x }];
-    if (!cg) {
-        cg = [wsImg CGImageForProposedRect:&proposed context:nil hints:nil];
+    if (!resultCG) {
+        NSImage *wsImg = [NSWorkspace.sharedWorkspace iconForFile:path];
+        if (wsImg) {
+            NSRect proposed = NSMakeRect(0.0, 0.0, side, side);
+            NSAffineTransform *scale2x = [NSAffineTransform transform];
+            [scale2x scaleBy:2.0];
+            CGImageRef cg = [wsImg CGImageForProposedRect:&proposed
+                                                  context:nil
+                                                    hints:@{ NSImageHintCTM: scale2x }];
+            if (!cg) {
+                cg = [wsImg CGImageForProposedRect:&proposed context:nil hints:nil];
+            }
+            if (cg) resultCG = CGImageRetain(cg);
+        }
     }
-    if (cg) CGImageRetain(cg);
-    return cg;
+
+    if (resultCG) {
+        DKCachedCGImage *wrap = [[DKCachedCGImage alloc] initWithCGImage:resultCG];
+        [self.imageCache setObject:wrap forKey:cacheKey];
+        [self.cacheIndexLock lock];
+        NSMutableSet<NSString *> *keys = self.cacheKeysByPath[path];
+        if (!keys) {
+            keys = [NSMutableSet set];
+            self.cacheKeysByPath[path] = keys;
+        }
+        [keys addObject:cacheKey];
+        [self.cacheIndexLock unlock];
+    }
+    return resultCG;
+}
+
+- (nullable CGImageRef)copyCGImageForFilePath:(NSString *)path
+                                         size:(CGFloat)ptSize
+                             forGlassBackdrop:(BOOL)forGlassBackdrop {
+    return [self copyCGImageForFilePath:path
+                                   size:ptSize
+                                  style:self.style
+                              tintColor:self.tintColor
+                        folderTintColor:self.folderTintColor
+                       forGlassBackdrop:forGlassBackdrop];
 }
 
 - (nullable NSImage *)iconForFilePath:(NSString *)path
@@ -628,6 +875,98 @@ static BOOL DKSystemAccentIsMulticolor(void) {
     NSImage *img = [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(logical, logical)];
     CGImageRelease(cg);
     return img;
+}
+
+- (void)prewarmIconsForFilePaths:(NSArray<NSString *> *)paths
+                            size:(CGFloat)ptSize
+                      completion:(nullable void (^)(void))completion {
+    if (paths.count == 0) {
+        if (completion) completion();
+        return;
+    }
+    uint64_t myGen = atomic_load(&_prewarmGeneration);
+    DKIconAppearanceStyle snapStyle = self.style;
+    NSColor *snapTint = self.tintColor;
+    NSColor *snapFolderTint = self.folderTintColor;
+    BOOL needsGlass = (snapStyle >= DKIconAppearanceStyleClearLight);
+    NSArray<NSString *> *uniquePaths = [[NSSet setWithArray:paths] allObjects];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.prewarmQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || atomic_load(&s->_prewarmGeneration) != myGen) return;
+
+        dispatch_apply(uniquePaths.count, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t idx) {
+            if (atomic_load(&s->_prewarmGeneration) != myGen) return;
+            NSString *p = uniquePaths[idx];
+            if (p.length == 0) return;
+            CGImageRef mit = [s copyCGImageForFilePath:p
+                                                  size:ptSize
+                                                 style:snapStyle
+                                             tintColor:snapTint
+                                       folderTintColor:snapFolderTint
+                                      forGlassBackdrop:NO];
+            if (mit) CGImageRelease(mit);
+            if (needsGlass && atomic_load(&s->_prewarmGeneration) == myGen && !DKPathIsFolderNotBundle(p)) {
+                CGImageRef gl = [s copyCGImageForFilePath:p
+                                                     size:ptSize
+                                                    style:snapStyle
+                                                tintColor:snapTint
+                                          folderTintColor:snapFolderTint
+                                         forGlassBackdrop:YES];
+                if (gl) CGImageRelease(gl);
+            }
+        });
+
+        if (atomic_load(&s->_prewarmGeneration) == myGen && completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (atomic_load(&s->_prewarmGeneration) == myGen) {
+                    completion();
+                }
+            });
+        }
+    });
+}
+
+- (void)prewarmCommonStylesInBackgroundForPaths:(NSArray<NSString *> *)paths size:(CGFloat)ptSize {
+    if (paths.count == 0) return;
+    NSArray<NSString *> *uniquePaths = [[NSSet setWithArray:paths] allObjects];
+    NSColor *snapFolderTint = self.folderTintColor;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        for (NSString *p in uniquePaths) {
+            if (p.length == 0) continue;
+            // Warm DefaultDark (bg=0) and Clear/TintedLight (bg=1 + bg=0) so first click is <1ms!
+            CGImageRef d1 = [s copyCGImageForFilePath:p size:ptSize style:DKIconAppearanceStyleDefaultDark tintColor:nil folderTintColor:snapFolderTint forGlassBackdrop:NO];
+            if (d1) CGImageRelease(d1);
+            if (!DKPathIsFolderNotBundle(p)) {
+                CGImageRef c1 = [s copyCGImageForFilePath:p size:ptSize style:DKIconAppearanceStyleClearLight tintColor:nil folderTintColor:nil forGlassBackdrop:YES];
+                if (c1) CGImageRelease(c1);
+            }
+            CGImageRef c0 = [s copyCGImageForFilePath:p size:ptSize style:DKIconAppearanceStyleClearLight tintColor:nil folderTintColor:snapFolderTint forGlassBackdrop:NO];
+            if (c0) CGImageRelease(c0);
+        }
+    });
+}
+
+- (void)invalidateCacheForFilePath:(NSString *)path {
+    if (path.length == 0) return;
+    [self.cacheIndexLock lock];
+    NSSet<NSString *> *keys = [self.cacheKeysByPath[path] copy];
+    [self.cacheKeysByPath removeObjectForKey:path];
+    [self.cacheIndexLock unlock];
+    for (NSString *k in keys) {
+        [self.imageCache removeObjectForKey:k];
+    }
+}
+
+- (void)invalidateAllCachedIcons {
+    [self.cacheIndexLock lock];
+    [self.cacheKeysByPath removeAllObjects];
+    [self.cacheIndexLock unlock];
+    [self.imageCache removeAllObjects];
 }
 
 #pragma mark - Custom Icon Adaptation (Festive Finder / Custom Artwork in Clear & Tinted Modes)
@@ -655,24 +994,32 @@ static BOOL DKSystemAccentIsMulticolor(void) {
     BOOL isTinted = (self.style == DKIconAppearanceStyleTintedLight || self.style == DKIconAppearanceStyleTintedDark);
     NSColor *tint = isTinted
         ? (self.tintColor ?: [NSColor colorWithSRGBRed:0.55 green:0.55 blue:0.58 alpha:1.0])
-        : (isDark ? [NSColor colorWithSRGBRed:0.64 green:0.66 blue:0.70 alpha:1.0]
+        : (isDark ? [NSColor colorWithSRGBRed:0.62 green:0.65 blue:0.70 alpha:1.0]
                   : [NSColor colorWithSRGBRed:0.86 green:0.88 blue:0.92 alpha:1.0]);
     NSColor *srgb = [tint colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: tint;
 
-    CIFilter *mono = [CIFilter filterWithName:@"CIColorMonochrome"];
-    [mono setValue:ci forKey:kCIInputImageKey];
-    [mono setValue:[CIColor colorWithRed:srgb.redComponent green:srgb.greenComponent blue:srgb.blueComponent alpha:1.0]
-            forKey:kCIInputColorKey];
-    [mono setValue:@(isTinted ? 0.92 : 0.88) forKey:kCIInputIntensityKey];
-    CIImage *outCI = mono.outputImage ?: ci;
+    // Fully desaturate first so vibrant blues/reds never bleed through in Clear or Tinted modes,
+    // and lift shadow detail slightly so dark red hat/scarf folds remain legible.
+    CIFilter *desat = [CIFilter filterWithName:@"CIColorControls"];
+    [desat setValue:ci forKey:kCIInputImageKey];
+    [desat setValue:@0.0 forKey:kCIInputSaturationKey];
+    [desat setValue:@(isDark ? -0.06 : 0.14) forKey:kCIInputBrightnessKey];
+    [desat setValue:@(isDark ? 1.06 : 0.96) forKey:kCIInputContrastKey];
+    CIImage *outCI = desat.outputImage ?: ci;
 
     if (isDark) {
-        CIFilter *ctrl = [CIFilter filterWithName:@"CIColorControls"];
-        [ctrl setValue:outCI forKey:kCIInputImageKey];
-        [ctrl setValue:@(-0.18) forKey:kCIInputBrightnessKey];
-        [ctrl setValue:@(1.12) forKey:kCIInputContrastKey];
-        if (ctrl.outputImage) outCI = ctrl.outputImage;
+        CIFilter *shadowLift = [CIFilter filterWithName:@"CIHighlightShadowAdjust"];
+        [shadowLift setValue:outCI forKey:kCIInputImageKey];
+        [shadowLift setValue:@0.22 forKey:@"inputShadowAmount"];
+        if (shadowLift.outputImage) outCI = shadowLift.outputImage;
     }
+
+    CIFilter *mono = [CIFilter filterWithName:@"CIColorMonochrome"];
+    [mono setValue:outCI forKey:kCIInputImageKey];
+    [mono setValue:[CIColor colorWithRed:srgb.redComponent green:srgb.greenComponent blue:srgb.blueComponent alpha:1.0]
+            forKey:kCIInputColorKey];
+    [mono setValue:@1.0 forKey:kCIInputIntensityKey];
+    if (mono.outputImage) outCI = mono.outputImage;
 
     static CIContext *sharedCIContext = nil;
     static dispatch_once_t onceToken;

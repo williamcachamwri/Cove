@@ -1577,11 +1577,10 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
     if (self.kind == DKTileKindSeparator || self.kind == DKTileKindRecentSeparator || self.kind == DKTileKindSpacer) {
         return;
     } else if (self.kind == DKTileKindTrash) {
+        // Native macOS Dock never tints the Trash basket with icon tint colors;
+        // it only switches between light and dark basket assets.
         BOOL darkTrash = dark || iconMon.isDarkIconAppearance;
         img = [DKTrashMonitor trashIconForFull:trashFull darkAppearance:darkTrash];
-        if (img && (iconMon.style == DKIconAppearanceStyleTintedLight || iconMon.style == DKIconAppearanceStyleTintedDark)) {
-            img = [iconMon styledCustomIconFromImage:img size:256.0];
-        }
     } else if (self.kind == DKTileKindAppGroup) {
         img = [DKTile renderAppGroupIconForItems:self.groupItems
                                   darkAppearance:dark

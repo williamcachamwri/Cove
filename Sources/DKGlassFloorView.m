@@ -23,15 +23,27 @@ static NSString *DKAppIconMinificationFilter(void) {
 
 #pragma mark - Safe CABackdropLayer glassBackground & CASDFKeyFillHighlightEffect Optics Tuning
 
-// Reads macOS 27's global Liquid Glass diffusion preference (mirrors Dock.app @ 0x1001e561c..0x1001e56dc:
-// defaults to 0.5 if unset; 0.0 when "Clear" Liquid Glass is active in System Settings).
+// Reads macOS 27's global Liquid Glass diffusion preference directly via CFPreferences
+// (mirrors Dock.app @ 0x1001e561c..0x1001e56dc: 0.0 for Clear, 0.5..1.0 for Tinted)
+// with immediate synchronization so live System Settings toggles apply on the very next frame!
 static CGFloat DKSystemGlassTintAmount(void) {
-    id val = [NSUserDefaults.standardUserDefaults objectForKey:@"NSGlassTintAmount"];
-    if ([val respondsToSelector:@selector(doubleValue)]) {
-        double d = [val doubleValue];
-        if (d < 0.0) d = 0.0;
-        if (d > 1.0) d = 1.0;
-        return (CGFloat)d;
+    CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
+    CFPropertyListRef val = CFPreferencesCopyAppValue(CFSTR("NSGlassTintAmount"), kCFPreferencesAnyApplication);
+    if (val) {
+        double d = 0.0;
+        BOOL ok = NO;
+        if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+            ok = CFNumberGetValue((CFNumberRef)val, kCFNumberDoubleType, &d);
+        } else if (CFGetTypeID(val) == CFStringGetTypeID()) {
+            d = [(__bridge NSString *)val doubleValue];
+            ok = YES;
+        }
+        CFRelease(val);
+        if (ok) {
+            if (d < 0.0) d = 0.0;
+            if (d > 1.0) d = 1.0;
+            return (CGFloat)d;
+        }
     }
     return 0.0;
 }
@@ -263,6 +275,24 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     return tuned;
 }
 
+#pragma mark - DKAppIconForegroundView (Always Ordered Above NSGlassEffectView)
+
+@interface DKAppIconForegroundView : NSView
+@end
+
+@implementation DKAppIconForegroundView
+
+- (BOOL)isOpaque {
+    return NO;
+}
+
+- (nullable NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
+}
+
+@end
+
 #pragma mark - DKGlassFloorView
 
 @interface DKGlassFloorView ()
@@ -270,7 +300,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 @property (nonatomic, strong, nullable) NSVisualEffectView *fallbackView;
 @property (nonatomic, strong) CAGradientLayer *rimGradientLayer;
 @property (nonatomic, strong) CAShapeLayer *rimMaskLayer;
-@property (nonatomic, strong, nullable) CALayer *appIconForegroundLayer;
+@property (nonatomic, strong, nullable) DKAppIconForegroundView *appIconForegroundView;
 @property (nonatomic, assign) CGFloat appIconPadding;
 @property (nonatomic, assign, readwrite) BOOL usesNativeGlassEffectView;
 @property (nonatomic, assign, readwrite) BOOL opticsTuned;
@@ -406,14 +436,27 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 - (void)syncAppIconGlassAppearance {
     if (!self.glassView) return;
     if (self.glassStyle == DKGlassStyleAppIcon) {
+        self.glassView.style = NSGlassEffectViewStyleClear;
         NSAppearance *app = [NSAppearance appearanceNamed:(self.darkAppearance ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
         self.glassView.appearance = app;
         if ([self.glassView respondsToSelector:@selector(setTintColor:)]) {
-            self.glassView.tintColor = self.glassTintColor;
+            // Public NSGlassEffectViewStyleClear (without private _variant overrides) honors tintColor:
+            // - ClearLight: nil (crystal-clear luminous glass)
+            // - TintedLight: user's exact tint color (vibrant colored translucent glass)
+            // - ClearDark / TintedDark: deep translucent obsidian glass behind white/colored glyphs
+            NSColor *effectiveTint = self.glassTintColor;
+            if (!effectiveTint && self.darkAppearance) {
+                effectiveTint = [NSColor colorWithSRGBRed:0.055 green:0.062 blue:0.080 alpha:0.60];
+            }
+            self.glassView.tintColor = effectiveTint;
         }
-        SEL varSel = sel_registerName("set_variant:");
-        if ([self.glassView respondsToSelector:varSel]) {
-            ((void (*)(id, SEL, NSInteger))objc_msgSend)(self.glassView, varSel, 3);
+    } else if (self.glassStyle == DKGlassStyleLiquidSquircle) {
+        // App Group tiles & pills harmonize seamlessly with Tinted Light icon glassTintColor when set!
+        self.glassView.appearance = self.glassTintColor
+            ? [NSAppearance appearanceNamed:(self.darkAppearance ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)]
+            : nil;
+        if ([self.glassView respondsToSelector:@selector(setTintColor:)]) {
+            self.glassView.tintColor = self.glassTintColor;
         }
     } else {
         if (self.glassView.appearance != nil) {
@@ -432,29 +475,41 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
                       iconPadding:(CGFloat)iconPadding {
     self.appIconPadding = MAX(0.0, iconPadding);
     if (!cgImage) {
-        self.appIconForegroundLayer.hidden = YES;
-        self.appIconForegroundLayer.contents = nil;
+        self.appIconForegroundView.hidden = YES;
+        self.appIconForegroundView.layer.contents = nil;
         return;
     }
-    if (!self.appIconForegroundLayer) {
-        CALayer *fg = [CALayer layer];
-        fg.contentsGravity = kCAGravityResizeAspect;
-        fg.minificationFilter = DKAppIconMinificationFilter();
-        fg.magnificationFilter = kCAFilterLinear;
-        fg.contentsScale = 2.0;
-        fg.actions = @{
+    if (!self.appIconForegroundView) {
+        DKAppIconForegroundView *fgv = [[DKAppIconForegroundView alloc] initWithFrame:NSInsetRect(self.bounds, -self.appIconPadding, -self.appIconPadding)];
+        fgv.wantsLayer = YES;
+        fgv.layer.masksToBounds = NO;
+        fgv.layer.contentsGravity = kCAGravityResizeAspect;
+        fgv.layer.minificationFilter = DKAppIconMinificationFilter();
+        fgv.layer.magnificationFilter = kCAFilterLinear;
+        fgv.layer.contentsScale = 2.0;
+        fgv.layer.actions = @{
             @"bounds": NSNull.null,
             @"position": NSNull.null,
             @"frame": NSNull.null,
             @"contents": NSNull.null,
+            @"contentsScale": NSNull.null,
             @"opacity": NSNull.null,
+            @"hidden": NSNull.null,
             @"compositingFilter": NSNull.null,
         };
-        [self.layer addSublayer:fg];
-        self.appIconForegroundLayer = fg;
+        NSView *anchor = self.glassView ?: (NSView *)self.fallbackView;
+        if (anchor) {
+            [self addSubview:fgv positioned:NSWindowAbove relativeTo:anchor];
+        } else {
+            [self addSubview:fgv];
+        }
+        self.appIconForegroundView = fgv;
     }
-    CALayer *fg = self.appIconForegroundLayer;
-    fg.hidden = NO;
+    DKAppIconForegroundView *fgv = self.appIconForegroundView;
+    fgv.hidden = NO;
+    fgv.frame = NSInsetRect(self.bounds, -self.appIconPadding, -self.appIconPadding);
+
+    CALayer *fg = fgv.layer;
     fg.contents = (__bridge id)cgImage;
     fg.compositingFilter = filterName;
     if ([fg respondsToSelector:sel_registerName("setAllowsColorMatching:")]) {
@@ -467,7 +522,6 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     }
     CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
     fg.contentsScale = scale;
-    fg.frame = CGRectInset(self.bounds, -self.appIconPadding, -self.appIconPadding);
 }
 
 - (void)updateRimColors {
@@ -520,10 +574,10 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     } else if (self.fallbackView) {
         self.fallbackView.frame = self.bounds;
     }
-    if (self.appIconForegroundLayer && !self.appIconForegroundLayer.hidden) {
+    if (self.appIconForegroundView && !self.appIconForegroundView.hidden) {
         CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
-        self.appIconForegroundLayer.contentsScale = scale;
-        self.appIconForegroundLayer.frame = CGRectInset(self.bounds, -self.appIconPadding, -self.appIconPadding);
+        self.appIconForegroundView.frame = NSInsetRect(self.bounds, -self.appIconPadding, -self.appIconPadding);
+        self.appIconForegroundView.layer.contentsScale = scale;
     }
     [self updateRimGeometry];
     [self scheduleOpticsRefresh];
@@ -543,6 +597,10 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 
 - (void)viewDidChangeEffectiveAppearance {
     [super viewDidChangeEffectiveAppearance];
+    if (self.glassStyle == DKGlassStyleAppIcon) {
+        [self syncAppIconGlassAppearance];
+        return;
+    }
     BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
                  isEqualToString:NSAppearanceNameDarkAqua];
     self.darkAppearance = dark;

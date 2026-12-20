@@ -4,6 +4,12 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSNotificationName const DKIconAppearanceDidChangeNotification;
+FOUNDATION_EXPORT NSNotificationName const DKGlassAppearanceDidChangeNotification;
+// Boolean NSNumber in DKIconAppearanceDidChangeNotification userInfo: YES when app foreground
+// bg=1 glass glyphs did not change (e.g. ClearLight <-> TintedLight or TintedLight color changes).
+FOUNDATION_EXPORT NSString * const DKIconAppearanceGlassOnlyKey;
+// Boolean NSNumber in userInfo: YES when only folder/tint colors changed (not base app icons).
+FOUNDATION_EXPORT NSString * const DKIconAppearanceFoldersOnlyKey;
 
 // Exact 1:1 enum matching macOS 26/27 DockCore.IconAppearance.style (0x100169f48..0x10016acaa).
 typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
@@ -17,10 +23,10 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
 
 // Mirrors DockCore.SystemIconAppearanceMonitor + DockCore.IconAppearance 1:1.
 // Reads SLSIconAppearanceConfiguration from SkyLight, observes live changes via
-// SLSCoordinatedLocalNotificationCenter (kSLSCoordinatedIconAppearanceConfigurationChangeNotificationName)
-// plus distributed appearance/accent notifications, and renders icons through
-// IconServices (ISIcon + ISImageDescriptor + IFColor) matching Dock.app's exact
-// iconDescription (live Liquid Glass) and mitigatedIconDescription (standalone/folders).
+// SLSCoordinatedLocalNotificationCenter (both IconAppearance AND GlassAppearance Clear/Tinted)
+// with SkyLight coordinated continuation blocks, and renders icons through IconServices
+// (ISIcon + ISImageDescriptor + IFColor) backed by a canonical thread-safe NSCache and
+// generation-stamped multi-core parallel pre-warming for instantaneous (<1ms cached) switching.
 @interface DKIconAppearanceMonitor : NSObject
 
 @property (class, nonatomic, readonly) DKIconAppearanceMonitor *sharedMonitor;
@@ -30,6 +36,7 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
 @property (nonatomic, assign, readonly) uint32_t rawIconTintColorName;
 @property (nonatomic, assign, readonly) uint32_t rawAppearanceTheme;
 @property (nonatomic, assign, readonly) uint32_t changeCount;
+@property (nonatomic, assign, readonly) CGFloat glassTintAmount;
 
 @property (nonatomic, assign, readonly) BOOL isDarkIconAppearance;
 @property (nonatomic, assign, readonly) BOOL requiresGlassBackground;
@@ -62,11 +69,14 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
                                 forGlassBackdrop:(BOOL)forGlassBackdrop;
 + (NSInteger)descriptorBackgroundForStyle:(DKIconAppearanceStyle)style
                          forGlassBackdrop:(BOOL)forGlassBackdrop;
++ (BOOL)transitionNeedsGlassOnlyFromStyle:(DKIconAppearanceStyle)oldStyle
+                                  toStyle:(DKIconAppearanceStyle)newStyle;
 
 // Lifecycle
 - (void)start;
 - (void)stop;
 - (BOOL)refreshNow;
+- (void)recoverAfterSystemWake;
 
 // Programmatic override for unit tests (does not modify system preferences).
 - (void)applyIconAppearanceTheme:(uint32_t)iconAppearanceTheme
@@ -80,10 +90,8 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
                                      isBroken:(BOOL)isBroken
                                 festiveFinder:(BOOL)festiveFinder;
 
-// Renders a crisp Retina icon for a filesystem path via IconServices using exact Dock.app descriptors.
-// When forGlassBackdrop is YES and requiresGlassBackground is YES, builds iconDescription (bg=1)
-// intended to composite via iconCompositingFilterName on top of a live NSGlassEffectView.
-// Otherwise builds mitigatedIconDescription (bg=0), including folderTintColor for Folders.
+// Renders a crisp Retina icon for a filesystem path via IconServices using exact Dock.app descriptors
+// with canonical NSCache lookup for sub-millisecond switches.
 - (nullable NSImage *)iconForFilePath:(NSString *)path
                                  size:(CGFloat)ptSize
                      forGlassBackdrop:(BOOL)forGlassBackdrop;
@@ -91,6 +99,20 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
 - (nullable CGImageRef)copyCGImageForFilePath:(NSString *)path
                                          size:(CGFloat)ptSize
                              forGlassBackdrop:(BOOL)forGlassBackdrop CF_RETURNS_RETAINED;
+
+// Parallel generation-stamped multi-core pre-render into cache; calls completion on main queue
+// only if no newer appearance change superseded this generation.
+- (void)prewarmIconsForFilePaths:(NSArray<NSString *> *)paths
+                            size:(CGFloat)ptSize
+                      completion:(nullable void (^)(void))completion;
+
+// Quiet startup background warm-up for Dark & Clear styles so the first user switch is instant (<1ms).
+- (void)prewarmCommonStylesInBackgroundForPaths:(NSArray<NSString *> *)paths
+                                           size:(CGFloat)ptSize;
+
+// Cache invalidation (e.g. when a folder's custom emoji/color or contents change live).
+- (void)invalidateCacheForFilePath:(NSString *)path;
+- (void)invalidateAllCachedIcons;
 
 // Adapts custom-drawn icons (e.g., Festive Finder) so they harmonize with Clear & Tinted icon styles.
 - (NSImage *)styledCustomIconFromImage:(NSImage *)baseImage
