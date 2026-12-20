@@ -1146,7 +1146,223 @@ int main(int argc, const char *argv[]) {
                 }
                 [iconMon refreshNow];
                 [model refreshAllIcons];
-                printf("  App Group cross-page drag, Inline Calendar Pill & macOS 26 Glass App Icons tests passed\n");
+
+                // 25. Verify #1 Sleep/Wake recovery, #4 App Group aggregated badges + per-cell badges, & #7 responsive pill compression
+                // 25a. Feature #7: Responsive 3-pill compression (uncrowded wide vs compact 13" MacBook)
+                float wideMP = 0.0f, wideMsg = 0.0f, wideCal = 0.0f;
+                [DKDockBarController computeResponsivePillScalesForScreenPrimary:2560.0
+                                                                 desiredTileSize:56.0f
+                                                                   baseTileUnits:14.0f
+                                                                     orientation:DKOrientationBottom
+                                                               includeMiniPlayer:YES
+                                                             includeMessagesPill:YES
+                                                                  msgAvatarCount:2
+                                                             includeCalendarPill:YES
+                                                          calendarPillStandalone:NO
+                                                                      outMPScale:&wideMP
+                                                                     outMsgScale:&wideMsg
+                                                                     outCalScale:&wideCal];
+                assert(fabsf(wideMP - DK_MINI_PLAYER_SCALE_H) < 0.01f);
+                assert(fabsf(wideCal - DK_CALENDAR_PILL_SCALE_H) < 0.01f);
+
+                float tightMP = 0.0f, tightMsg = 0.0f, tightCal = 0.0f;
+                [DKDockBarController computeResponsivePillScalesForScreenPrimary:1280.0
+                                                                 desiredTileSize:56.0f
+                                                                   baseTileUnits:24.0f
+                                                                     orientation:DKOrientationBottom
+                                                               includeMiniPlayer:YES
+                                                             includeMessagesPill:YES
+                                                                  msgAvatarCount:3
+                                                             includeCalendarPill:YES
+                                                          calendarPillStandalone:NO
+                                                                      outMPScale:&tightMP
+                                                                     outMsgScale:&tightMsg
+                                                                     outCalScale:&tightCal];
+                assert(tightMP < wideMP && tightMP >= 2.24f);
+                assert(tightCal < wideCal && tightCal >= 1.57f);
+                assert(tightMsg < wideMsg + 1.0f);
+
+                // 25b. Feature #4: App Group iOS-style aggregated red badge + Messages fallback + per-cell badge provider + group progress
+                DKTileRecord *bgMail = [[DKTileRecord alloc] init];
+                bgMail.kind = DKTileKindApplication; bgMail.bundleIdentifier = @"com.test.badge.mail"; bgMail.label = @"MailMock"; bgMail.pinned = YES;
+                DKTileRecord *bgSlack = [[DKTileRecord alloc] init];
+                bgSlack.kind = DKTileKindApplication; bgSlack.bundleIdentifier = @"com.test.badge.slack"; bgSlack.label = @"SlackMock"; bgSlack.pinned = YES;
+                DKTileRecord *bgMsg = [[DKTileRecord alloc] init];
+                bgMsg.kind = DKTileKindApplication; bgMsg.bundleIdentifier = @"com.apple.MobileSMS"; bgMsg.label = @"Messages"; bgMsg.pinned = YES;
+                DKTile *badgeGrp = [model createAppGroupNamed:@"Social"
+                                                     withApps:@[bgMail, bgSlack, bgMsg]
+                                                atPinnedIndex:0
+                                                        style:DKAppGroupOpenStyleGlassGrid];
+                assert(badgeGrp != nil);
+
+                DKUnreadMessageThread *uTh = [[DKUnreadMessageThread alloc] init];
+                uTh.chatGUID = @"iMessage;-;+15550001111";
+                uTh.handleID = @"+15550001111";
+                uTh.displayName = @"Alex";
+                uTh.unreadCount = 2;
+                [ctrl.messagesMonitor injectTestThreads:@[uTh]];
+                [ctrl systemObserver:ctrl.systemObserver
+            didUpdateBadgesByBundleID:@{ @"com.test.badge.mail": @"4", @"com.test.badge.slack": @"12" }
+                              byTitle:@{}];
+                // 4 + 12 + 2 (Messages direct fallback) == 18!
+                assert([badgeGrp.statusLabel isEqualToString:@"18"]);
+                assert(ctrl.appGroupController.badgeProvider != nil);
+                assert([ctrl.appGroupController.badgeProvider(bgMail) isEqualToString:@"4"]);
+                assert([ctrl.appGroupController.badgeProvider(bgMsg) isEqualToString:@"2"]);
+
+                // >99 cap -> "99+" and App Group aggregate progress (0.4 + 0.8) / 2 = 0.6
+                [ctrl systemObserver:ctrl.systemObserver
+            didUpdateBadgesByBundleID:@{ @"com.test.badge.mail": @"80", @"com.test.badge.slack": @"35" }
+                              byTitle:@{}];
+                assert([badgeGrp.statusLabel isEqualToString:@"99+"]);
+                [ctrl systemObserver:ctrl.systemObserver
+          didUpdateProgressByBundleID:@{ @"com.test.badge.mail": @(0.4f), @"com.test.badge.slack": @(0.8f) }
+                              byTitle:@{}];
+                assert(fabsf(badgeGrp.progress - 0.6f) < 0.01f);
+
+                // Clean up test badges/group
+                [ctrl systemObserver:ctrl.systemObserver didUpdateBadgesByBundleID:@{} byTitle:@{}];
+                [ctrl systemObserver:ctrl.systemObserver didUpdateProgressByBundleID:@{} byTitle:@{}];
+                [ctrl.messagesMonitor injectTestThreads:@[]];
+                assert([model removeTile:badgeGrp] == YES);
+
+                // 25c. Feature #1: Sleep / Wake / Lock-Screen recovery lifecycle
+                [ctrl handleSystemWillSleep:nil];
+                assert(ctrl.isSystemAsleepOrLocked == YES);
+                [ctrl handleSystemDidWake:nil];
+                assert(ctrl.isSystemAsleepOrLocked == NO);
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+
+                // 26. Regression: DKGlassStyleAppIcon foreground subview MUST sit strictly ABOVE NSGlassEffectView
+                //     (never behind CABackdropLayer), honor tintColor across Clear/Tinted Light/Dark without
+                //     effectiveAppearance clobbering, keep Trash untinted, and eliminate blue bleed on custom icons.
+                {
+                    CGColorSpaceRef rcs = CGColorSpaceCreateDeviceRGB();
+                    CGContextRef rctx = CGBitmapContextCreate(NULL, 64, 64, 8, 64 * 4, rcs,
+                                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                    CGContextSetRGBFillColor(rctx, 0.05, 0.45, 0.98, 1.0);
+                    CGContextFillRect(rctx, CGRectMake(0, 0, 32, 64));
+                    CGContextSetRGBFillColor(rctx, 0.92, 0.14, 0.16, 1.0);
+                    CGContextFillRect(rctx, CGRectMake(32, 0, 32, 64));
+                    CGImageRef sampleIconCG = CGBitmapContextCreateImage(rctx);
+                    CGContextRelease(rctx);
+                    CGColorSpaceRelease(rcs);
+                    assert(sampleIconCG != NULL);
+
+                    DKGlassFloorView *igv = [[DKGlassFloorView alloc] initWithFrame:NSMakeRect(0, 0, 48, 48)];
+                    igv.glassStyle = DKGlassStyleAppIcon;
+                    igv.darkAppearance = NO;
+                    NSColor *blueTint = [NSColor colorWithSRGBRed:0.0 green:0.533 blue:1.0 alpha:1.0];
+                    igv.glassTintColor = blueTint;
+                    [igv setAppIconForegroundImage:sampleIconCG
+                                 compositingFilter:@"clearIconBlendMode"
+                               allowsColorMatching:NO
+                                prefersHighDynamic:NO
+                                       iconPadding:5.0];
+                    [igv layout];
+
+                    assert(igv.subviews.count >= 2);
+                    NSInteger glassIdx = -1;
+                    NSInteger fgIdx = -1;
+                    NSView *glassSub = nil;
+                    NSView *fgSub = nil;
+                    for (NSUInteger si = 0; si < igv.subviews.count; ++si) {
+                        NSView *sv = igv.subviews[si];
+                        if ([NSStringFromClass(sv.class) containsString:@"GlassEffect"] ||
+                            [sv isKindOfClass:[NSVisualEffectView class]]) {
+                            glassIdx = (NSInteger)si;
+                            glassSub = sv;
+                        } else if (sv.layer.contents != nil) {
+                            fgIdx = (NSInteger)si;
+                            fgSub = sv;
+                        }
+                    }
+                    assert(glassIdx >= 0 && fgIdx > glassIdx);
+                    assert(fgSub != nil && fgSub.hidden == NO);
+                    assert(NSEqualRects(fgSub.frame, NSMakeRect(-5.0, -5.0, 58.0, 58.0)));
+                    assert([fgSub hitTest:NSMakePoint(12.0, 12.0)] == nil);
+
+                    if (igv.usesNativeGlassEffectView && [glassSub respondsToSelector:@selector(tintColor)]) {
+                        NSColor *tLit = [glassSub valueForKey:@"tintColor"];
+                        assert(tLit != nil);
+                        // ClearDark -> automatic obsidian tint when glassTintColor is nil
+                        igv.glassTintColor = nil;
+                        igv.darkAppearance = YES;
+                        NSColor *tObs = [glassSub valueForKey:@"tintColor"];
+                        assert(tObs != nil);
+                        // ClearLight -> clear untinted glass, and effectiveAppearance must NOT clobber darkAppearance=NO
+                        igv.darkAppearance = NO;
+                        assert([glassSub valueForKey:@"tintColor"] == nil);
+                        igv.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+                        [igv viewDidChangeEffectiveAppearance];
+                        assert(igv.darkAppearance == NO);
+                        assert([glassSub valueForKey:@"tintColor"] == nil);
+                    }
+
+                    // Clearing foreground image hides the foreground view cleanly
+                    [igv setAppIconForegroundImage:NULL compositingFilter:nil allowsColorMatching:YES prefersHighDynamic:NO iconPadding:0.0];
+                    assert(fgSub.hidden == YES && fgSub.layer.contents == nil);
+
+                    // Festive Finder / custom artwork in ClearLight & ClearDark must have ZERO blue/red hue bleed
+                    NSImage *biColorImg = [[NSImage alloc] initWithCGImage:sampleIconCG size:NSMakeSize(128, 128)];
+                    [iconMon applyIconAppearanceTheme:4 tintColorName:6 otherTintColor:NULL appearanceTheme:0]; // Clear Light
+                    NSImage *clearCustom = [iconMon styledCustomIconFromImage:biColorImg size:128.0];
+                    NSRect cp = NSMakeRect(0, 0, 128, 128);
+                    CGImageRef clearCG = [clearCustom CGImageForProposedRect:&cp context:nil hints:nil];
+                    assert(clearCG != NULL);
+                    size_t cw = CGImageGetWidth(clearCG), ch = CGImageGetHeight(clearCG);
+                    unsigned char *px = calloc(cw * ch * 4, 1);
+                    CGColorSpaceRef srgbCS = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                    CGContextRef sctx = CGBitmapContextCreate(px, cw, ch, 8, cw * 4, srgbCS,
+                                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                    CGContextDrawImage(sctx, CGRectMake(0, 0, cw, ch), clearCG);
+                    CGContextRelease(sctx);
+                    CGColorSpaceRelease(srgbCS);
+                    size_t leftOff = ((ch / 2) * cw + (cw / 4)) * 4;
+                    int deltaRB = abs((int)px[leftOff] - (int)px[leftOff + 2]);
+                    assert(deltaRB < 26); // Neutral silver/grey, ZERO bright blue bleed!
+                    free(px);
+
+                    // Trash icon must NEVER be tinted in TintedLight / TintedDark modes
+                    [iconMon applyIconAppearanceTheme:7 tintColorName:8 otherTintColor:NULL appearanceTheme:0]; // Tinted Light Pink
+                    [model.trashTile refreshIconForDarkAppearance:NO trashFull:NO];
+                    assert(model.trashTile.icon != nil);
+                    CGImageRef trashCG = [model.trashTile.icon CGImageForProposedRect:&cp context:nil hints:nil];
+                    assert(trashCG != NULL);
+                    size_t tw = CGImageGetWidth(trashCG), th = CGImageGetHeight(trashCG);
+                    unsigned char *tpx = calloc(tw * th * 4, 1);
+                    CGColorSpaceRef tCS = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                    CGContextRef tctx = CGBitmapContextCreate(tpx, tw, th, 8, tw * 4, tCS,
+                                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                    CGContextDrawImage(tctx, CGRectMake(0, 0, tw, th), trashCG);
+                    CGContextRelease(tctx);
+                    CGColorSpaceRelease(tCS);
+                    double sumR = 0.0, sumG = 0.0;
+                    size_t opaqueCnt = 0;
+                    for (size_t k = 0; k < tw * th; ++k) {
+                        if (tpx[k * 4 + 3] > 200) {
+                            sumR += tpx[k * 4];
+                            sumG += tpx[k * 4 + 1];
+                            opaqueCnt++;
+                        }
+                    }
+                    free(tpx);
+                    assert(opaqueCnt > 0);
+                    assert(fabs((sumR - sumG) / (double)opaqueCnt) < 20.0); // Untinted neutral basket, NOT pink!
+
+                    // Safari symlink resolution must not crash or fail
+                    if ([NSFileManager.defaultManager fileExistsAtPath:@"/Applications/Safari.app"]) {
+                        CGImageRef safCG = [iconMon copyCGImageForFilePath:@"/Applications/Safari.app" size:128.0 forGlassBackdrop:YES];
+                        assert(safCG != NULL);
+                        CGImageRelease(safCG);
+                    }
+
+                    [iconMon refreshNow];
+                    [model refreshAllIcons];
+                    CGImageRelease(sampleIconCG);
+                }
+
+                printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");
             }
         }
         [ctrl stop];

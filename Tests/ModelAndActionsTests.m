@@ -573,6 +573,38 @@ static void testPreferencesAndModel(NSString *tempDir) {
     NSImage *clkTintedDark = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:YES];
     assert(calTintedDark != nil && calTintedDark.size.width >= 250.0);
     assert(clkTintedDark != nil && clkTintedDark.size.width >= 250.0);
+
+    // Feature #6: glassOnlyNeedsToChange fast path, canonical NSCache hit/invalidation & parallel prewarm
+    assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleClearLight toStyle:DKIconAppearanceStyleTintedLight] == YES);
+    assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleTintedLight toStyle:DKIconAppearanceStyleTintedLight] == YES);
+    assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleClearLight toStyle:DKIconAppearanceStyleClearDark] == YES);
+    assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleDefaultLight toStyle:DKIconAppearanceStyleClearLight] == NO);
+    assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleTintedLight toStyle:DKIconAppearanceStyleTintedDark] == NO);
+
+    CGImageRef cgA = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:YES];
+    CGImageRef cgB = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:YES];
+    assert(cgA != NULL && cgB != NULL && cgA == cgB); // Canonical NSCache hit!
+    CGImageRelease(cgA);
+    CGImageRelease(cgB);
+    [testIconMon invalidateCacheForFilePath:@"/System/Applications/Notes.app"];
+
+    // Feature #3: Live pinned folder vnode watcher ignores partial downloads & bounces on completed file
+    NSString *watchDir = [tempDir stringByAppendingPathComponent:@"watch-downloads"];
+    [NSFileManager.defaultManager createDirectoryAtPath:watchDir withIntermediateDirectories:YES attributes:nil error:nil];
+    DKTile *watchFolderTile = [model addFileURL:[NSURL fileURLWithPath:watchDir] atOverallIndex:model.allTiles.count - 1];
+    assert(watchFolderTile != nil && watchFolderTile.kind == DKTileKindFolder);
+    [model start];
+    // Partial browser download (.crdownload) must NOT trigger completion bounce
+    NSString *partialPath = [watchDir stringByAppendingPathComponent:@"archive.zip.crdownload"];
+    [@"partial" writeToFile:partialPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    assert([model checkFolderTileForUpdates:watchFolderTile] == NO);
+    assert(watchFolderTile.bounceMode == DKBounceModeNone);
+    // Completed file triggers 1-hop completion bounce & icon refresh
+    NSString *donePath = [watchDir stringByAppendingPathComponent:@"report.pdf"];
+    [@"done" writeToFile:donePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    assert([model checkFolderTileForUpdates:watchFolderTile] == YES);
+    assert(watchFolderTile.bounceMode == DKBounceModeInformational);
+    [model stop];
     [sharedMon refreshNow];
 
     [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
