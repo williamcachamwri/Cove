@@ -2,6 +2,7 @@
 #import <Contacts/Contacts.h>
 #import <fcntl.h>
 #import <sqlite3.h>
+#import <stdatomic.h>
 #import <unistd.h>
 
 static NSUInteger DKHashString(NSString *s) {
@@ -24,37 +25,79 @@ static NSString *DKNormalizePhoneDigits(NSString *raw) {
     return out;
 }
 
-// Extracts readable UTF-8 text from Apple Messages' NSArchiver attributedBody blob (macOS 13-27)
+static const int kDKMaxAttributedBodyBytes = 1024 * 1024;
+static const NSUInteger kDKMaxExtractedStringBytes = 4096;
+
+static BOOL DKTableHasColumn(sqlite3 *db, const char *tableName, const char *colName) {
+    if (!db || !tableName || !colName) return NO;
+    char pragma[64];
+    int len = snprintf(pragma, sizeof(pragma), "PRAGMA table_info(%s);", tableName);
+    if (len <= 0 || len >= (int)sizeof(pragma)) return NO;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, pragma, -1, &stmt, NULL) != SQLITE_OK || !stmt) {
+        return NO;
+    }
+    BOOL found = NO;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char *name = sqlite3_column_text(stmt, 1);
+        if (name && strcmp((const char *)name, colName) == 0) {
+            found = YES;
+            break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+static NSString *DKColumnUTF8String(sqlite3_stmt *stmt, int col) {
+    const unsigned char *txt = sqlite3_column_text(stmt, col);
+    int len = sqlite3_column_bytes(stmt, col);
+    if (!txt || len <= 0) return @"";
+    NSString *s = [[NSString alloc] initWithBytes:txt length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+    return s ?: @"";
+}
+
+static BOOL DKIsGroupConversation(NSString *chatGUID, int chatStyle) {
+    if (chatStyle == 43) return YES;
+    return [chatGUID containsString:@";+;"];
+}
+
+// Extracts readable UTF-8 text from Apple Messages' NSArchiver attributedBody blob (macOS 13-27).
+// Zero-copy bounds-checked scan using subtraction guards to prevent overflow on malformed input.
 static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, int length) {
-    if (!bytes || length <= 8) return nil;
-    NSData *data = [NSData dataWithBytes:bytes length:(NSUInteger)length];
-    // Fast scan for Apple's typedstream "NSString" marker: ... "NSString" + 0x01 0x94 0x84 0x01 '+' <len> <utf8>
-    const uint8_t *buf = (const uint8_t *)data.bytes;
-    NSUInteger n = data.length;
+    if (!bytes || length <= 8 || length > kDKMaxAttributedBodyBytes) return nil;
+    const uint8_t *buf = (const uint8_t *)bytes;
+    const NSUInteger n = (NSUInteger)length;
     const char *needle = "NSString";
-    size_t needleLen = 8;
-    for (NSUInteger i = 0; i + needleLen + 8 < n; ++i) {
+    const NSUInteger needleLen = 8;
+    if (n <= needleLen + 3) return nil;
+    for (NSUInteger i = 0; n - i > needleLen + 2; ++i) {
         if (memcmp(buf + i, needle, needleLen) != 0) continue;
         // Look ahead up to 16 bytes for '+' (0x2B) length prefix
-        for (NSUInteger j = i + needleLen; j < MIN(n - 2, i + needleLen + 16); ++j) {
+        NSUInteger maxJ = MIN(n - 2, i + needleLen + 16);
+        for (NSUInteger j = i + needleLen; j < maxJ; ++j) {
             if (buf[j] != '+') continue;
             NSUInteger pos = j + 1;
+            if (pos >= n) break;
             NSUInteger strLen = 0;
             uint8_t b0 = buf[pos++];
             if (b0 < 0x80) {
                 strLen = b0;
-            } else if (b0 == 0x81 && pos + 2 <= n) {
+            } else if (b0 == 0x81) {
+                if (n - pos < 2) continue;
                 strLen = (NSUInteger)buf[pos] | ((NSUInteger)buf[pos + 1] << 8);
                 pos += 2;
-            } else if (b0 == 0x82 && pos + 4 <= n) {
+            } else if (b0 == 0x82) {
+                if (n - pos < 4) continue;
                 strLen = (NSUInteger)buf[pos] | ((NSUInteger)buf[pos + 1] << 8) |
                          ((NSUInteger)buf[pos + 2] << 16) | ((NSUInteger)buf[pos + 3] << 24);
                 pos += 4;
             } else {
                 continue;
             }
-            if (strLen > 0 && strLen <= 4096 && pos + strLen <= n) {
+            if (strLen > 0 && strLen <= kDKMaxExtractedStringBytes && strLen <= n - pos) {
                 NSString *s = [[NSString alloc] initWithBytes:buf + pos length:strLen encoding:NSUTF8StringEncoding];
+                if (!s) continue;
                 NSString *clean = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
                 if (clean.length > 0) {
                     // Replace object replacement character (attachment) with friendly label
@@ -97,7 +140,10 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
 
 @end
 
-@interface DKMessagesMonitor ()
+@interface DKMessagesMonitor () {
+    _Atomic(BOOL) _monitoringActive;
+    _Atomic(uint64_t) _monitoringGeneration;
+}
 @property (nonatomic, copy, readwrite) NSArray<DKUnreadMessageThread *> *unreadThreads;
 @property (nonatomic, assign, readwrite) BOOL isMonitoring;
 @property (nonatomic, strong) dispatch_queue_t workerQueue;
@@ -118,6 +164,8 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
         _watchedFD = -1;
         _workerQueue = dispatch_queue_create("com.william.cove.messages", DISPATCH_QUEUE_SERIAL);
         _contactCache = [NSMutableDictionary dictionary];
+        atomic_init(&_monitoringActive, NO);
+        atomic_init(&_monitoringGeneration, 0);
     }
     return self;
 }
@@ -150,14 +198,20 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     return [CNContactStore authorizationStatusForEntityType:CNEntityTypeContacts] == CNAuthorizationStatusAuthorized;
 }
 
+- (uint64_t)monitoringGeneration {
+    return atomic_load(&_monitoringGeneration);
+}
+
 - (void)startMonitoring {
     if (self.isMonitoring) return;
     self.isMonitoring = YES;
+    atomic_store(&_monitoringActive, YES);
 
+    uint64_t gen = atomic_load(&_monitoringGeneration);
     __weak typeof(self) weakSelf = self;
     dispatch_async(self.workerQueue, ^{
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s || !s.isMonitoring) return;
+        if (!s || !atomic_load(&s->_monitoringActive) || atomic_load(&s->_monitoringGeneration) != gen) return;
         [s installWALWatcherOnWorker];
         [s refreshOnWorker];
     });
@@ -169,7 +223,7 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
                               (uint64_t)(400 * NSEC_PER_MSEC));
     dispatch_source_set_event_handler(timer, ^{
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s || !s.isMonitoring || s.testOverrideActive) return;
+        if (!s || !atomic_load(&s->_monitoringActive) || s.testOverrideActive) return;
         if (!s.walWatcher && s.hasFullDiskAccess) {
             [s installWALWatcherOnWorker];
         }
@@ -182,21 +236,24 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
 - (void)stopMonitoring {
     if (!self.isMonitoring) return;
     self.isMonitoring = NO;
+    atomic_store(&_monitoringActive, NO);
     if (self.pollTimer) {
         dispatch_source_cancel(self.pollTimer);
         self.pollTimer = nil;
     }
     dispatch_sync(self.workerQueue, ^{
+        atomic_fetch_add(&_monitoringGeneration, 1);
         [self tearDownWALWatcherOnWorker];
     });
 }
 
 - (void)refreshNow {
     if (self.testOverrideActive) return;
+    uint64_t gen = atomic_load(&_monitoringGeneration);
     __weak typeof(self) weakSelf = self;
     dispatch_async(self.workerQueue, ^{
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s) return;
+        if (!s || atomic_load(&s->_monitoringGeneration) != gen) return;
         [s refreshOnWorker];
     });
 }
@@ -205,8 +262,9 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     if (self.walWatcher) {
         dispatch_source_cancel(self.walWatcher);
         self.walWatcher = nil;
-    }
-    if (self.watchedFD >= 0) {
+        // File descriptor is closed asynchronously by the source cancel handler
+        self.watchedFD = -1;
+    } else if (self.watchedFD >= 0) {
         close(self.watchedFD);
         self.watchedFD = -1;
     }
@@ -221,19 +279,23 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     }
     if (fd < 0) return;
 
-    self.watchedFD = fd;
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE,
                                                    (uintptr_t)fd,
                                                    DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_RENAME,
                                                    self.workerQueue);
+    if (!src) {
+        close(fd);
+        return;
+    }
+    self.watchedFD = fd;
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(src, ^{
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s || !s.isMonitoring || s.testOverrideActive) return;
+        if (!s || !atomic_load(&s->_monitoringActive) || s.testOverrideActive) return;
         [s refreshOnWorker];
     });
     dispatch_source_set_cancel_handler(src, ^{
-        // fd closed in tearDownWALWatcherOnWorker
+        close(fd);
     });
     self.walWatcher = src;
     dispatch_resume(src);
@@ -329,92 +391,145 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
 
 - (void)refreshOnWorker {
     if (self.testOverrideActive) return;
+    uint64_t gen = self.monitoringGeneration;
 
     NSMutableArray<DKUnreadMessageThread *> *results = [NSMutableArray array];
+    BOOL querySucceeded = NO;
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(self.chatDatabasePath.fileSystemRepresentation,
                              &db,
                              SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX,
                              NULL);
-    if (rc == SQLITE_OK && db) {
-        sqlite3_busy_timeout(db, 200);
-        const char *sql =
-            "SELECT c.guid, "
-            "       COALESCE(NULLIF(c.display_name, ''), h.id, c.chat_identifier, ''), "
-            "       COALESCE(h.id, c.chat_identifier, ''), "
-            "       m.text, "
-            "       m.attributedBody, "
-            "       COUNT(m.ROWID) AS unread_cnt, "
-            "       MAX(m.date) AS latest_date "
-            "FROM chat c "
-            "JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID "
-            "JOIN message m ON m.ROWID = cmj.message_id "
-            "LEFT JOIN handle h ON h.ROWID = m.handle_id "
-            "WHERE m.is_read = 0 AND m.is_from_me = 0 AND m.item_type = 0 "
-            "  AND m.is_finished = 1 AND m.is_empty = 0 AND m.date_read = 0 "
-            "GROUP BY c.ROWID "
-            "ORDER BY latest_date DESC "
-            "LIMIT ?;";
-
-        sqlite3_stmt *stmt = NULL;
-        if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK && stmt) {
-            sqlite3_bind_int(stmt, 1, (int)self.maxThreads);
-            while (sqlite3_step(stmt) == SQLITE_ROW) {
-                const unsigned char *guidCStr = sqlite3_column_text(stmt, 0);
-                const unsigned char *nameCStr = sqlite3_column_text(stmt, 1);
-                const unsigned char *handleCStr = sqlite3_column_text(stmt, 2);
-                const unsigned char *textCStr = sqlite3_column_text(stmt, 3);
-                const void *bodyBlob = sqlite3_column_blob(stmt, 4);
-                int bodyLen = sqlite3_column_bytes(stmt, 4);
-                int unreadCnt = sqlite3_column_int(stmt, 5);
-                int64_t rawDate = sqlite3_column_int64(stmt, 6);
-
-                NSString *guid = guidCStr ? [NSString stringWithUTF8String:(const char *)guidCStr] : @"";
-                NSString *displayName = nameCStr ? [NSString stringWithUTF8String:(const char *)nameCStr] : @"";
-                NSString *handleID = handleCStr ? [NSString stringWithUTF8String:(const char *)handleCStr] : @"";
-                NSString *preview = textCStr ? [NSString stringWithUTF8String:(const char *)textCStr] : @"";
-                preview = [preview stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                if (preview.length == 0 && bodyBlob && bodyLen > 0) {
-                    preview = DKExtractTextFromAttributedBody(bodyBlob, bodyLen) ?: @"";
-                }
-                if (preview.length == 0) {
-                    preview = NSLocalizedString(@"New message", nil);
-                }
-
-                NSImage *photo = nil;
-                [self resolveContactInfoForHandle:handleID displayName:&displayName avatarImage:&photo];
-                if (displayName.length == 0) {
-                    displayName = (handleID.length > 0) ? handleID : NSLocalizedString(@"Messages", nil);
-                }
-
-                DKUnreadMessageThread *t = [[DKUnreadMessageThread alloc] init];
-                t.chatGUID = guid;
-                t.handleID = handleID;
-                t.displayName = displayName;
-                t.previewText = preview;
-                t.unreadCount = MAX(1, unreadCnt);
-                t.avatarSeed = DKHashString(handleID.length > 0 ? handleID : displayName);
-                t.avatarImage = photo ?: [DKMessagesMonitor monogramAvatarForName:displayName seed:t.avatarSeed];
-                // Apple Messages timestamps are nanoseconds since 2001-01-01 on macOS 10.13+
-                t.lastMessageDate = (rawDate > 1000000000000LL) ? ((double)rawDate / 1e9) : (double)rawDate;
-                [results addObject:t];
-            }
-            sqlite3_finalize(stmt);
+    if (rc != SQLITE_OK || !db) {
+        if (self.hasFullDiskAccess) {
+            NSLog(@"[DKMessagesMonitor] Failed to open chat.db (rc=%d: %s)", rc, db ? sqlite3_errmsg(db) : "unavailable");
         }
-    }
-    if (db) {
-        sqlite3_close(db);
+        if (db) sqlite3_close(db);
+        return;
     }
 
-    [self publishThreadsFromWorker:results];
+    sqlite3_busy_timeout(db, 200);
+    BOOL hasStyle = DKTableHasColumn(db, "chat", "style");
+    BOOL hasDateRetracted = DKTableHasColumn(db, "message", "date_retracted");
+    const char *styleExpr = hasStyle ? "COALESCE(c.style, 0)" : "0";
+    const char *retractedClause = hasDateRetracted ? "  AND COALESCE(m.date_retracted, 0) = 0 " : "";
+
+    NSString *sqlStr = [NSString stringWithFormat:
+        @"WITH unread AS ("
+         "  SELECT c.ROWID AS chat_rowid, "
+         "         c.guid AS chat_guid, "
+         "         c.display_name AS display_name, "
+         "         c.chat_identifier AS chat_identifier, "
+         "         %s AS chat_style, "
+         "         h.id AS handle_id, "
+         "         m.text AS msg_text, "
+         "         m.attributedBody AS msg_body, "
+         "         m.date AS msg_date, "
+         "         m.ROWID AS msg_rowid, "
+         "         COUNT(*) OVER (PARTITION BY c.ROWID) AS unread_cnt, "
+         "         ROW_NUMBER() OVER (PARTITION BY c.ROWID ORDER BY m.date DESC, m.ROWID DESC) AS rn "
+         "  FROM chat c "
+         "  JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID "
+         "  JOIN message m ON m.ROWID = cmj.message_id "
+         "  LEFT JOIN handle h ON h.ROWID = m.handle_id "
+         "  WHERE m.is_read = 0 AND m.is_from_me = 0 AND m.item_type = 0 "
+         "    AND m.is_finished = 1 AND m.is_empty = 0 AND m.date_read = 0 "
+         "    %s"
+         ") "
+         "SELECT chat_guid, display_name, chat_identifier, chat_style, "
+         "       handle_id, msg_text, msg_body, unread_cnt, msg_date "
+         "FROM unread "
+         "WHERE rn = 1 "
+         "ORDER BY msg_date DESC, msg_rowid DESC "
+         "LIMIT ?;",
+        styleExpr, retractedClause];
+
+    sqlite3_stmt *stmt = NULL;
+    int prepRC = sqlite3_prepare_v2(db, sqlStr.UTF8String, -1, &stmt, NULL);
+    if (prepRC != SQLITE_OK || !stmt) {
+        NSLog(@"[DKMessagesMonitor] Failed to prepare unread query (rc=%d: %s)", prepRC, sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return;
+    }
+
+    sqlite3_bind_int(stmt, 1, (int)self.maxThreads);
+    int stepRC = SQLITE_OK;
+    while ((stepRC = sqlite3_step(stmt)) == SQLITE_ROW) {
+        NSString *guid = DKColumnUTF8String(stmt, 0);
+        NSString *chatDisplayName = DKColumnUTF8String(stmt, 1);
+        NSString *chatIdentifier = DKColumnUTF8String(stmt, 2);
+        int chatStyle = sqlite3_column_int(stmt, 3);
+        NSString *senderHandle = DKColumnUTF8String(stmt, 4);
+        NSString *preview = DKColumnUTF8String(stmt, 5);
+        const void *bodyBlob = sqlite3_column_blob(stmt, 6);
+        int bodyLen = sqlite3_column_bytes(stmt, 6);
+        int unreadCnt = sqlite3_column_int(stmt, 7);
+        int64_t rawDate = sqlite3_column_int64(stmt, 8);
+
+        preview = [preview stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (preview.length == 0 && bodyBlob && bodyLen > 0) {
+            preview = DKExtractTextFromAttributedBody(bodyBlob, bodyLen) ?: @"";
+        }
+        if (preview.length == 0) {
+            preview = NSLocalizedString(@"New message", nil);
+        }
+
+        BOOL isGroup = DKIsGroupConversation(guid, chatStyle);
+        NSString *handleID = @"";
+        NSString *displayName = @"";
+        NSImage *photo = nil;
+
+        if (isGroup) {
+            // Preserve group conversation identity (never substitute last sender as the conversation handle/name)
+            handleID = (chatIdentifier.length > 0) ? chatIdentifier : guid;
+            if (chatDisplayName.length > 0) {
+                displayName = chatDisplayName;
+            } else {
+                displayName = @"Group Chat";
+            }
+        } else {
+            handleID = (senderHandle.length > 0) ? senderHandle : chatIdentifier;
+            displayName = (chatDisplayName.length > 0) ? chatDisplayName : handleID;
+            [self resolveContactInfoForHandle:handleID displayName:&displayName avatarImage:&photo];
+            if (displayName.length == 0) {
+                displayName = (handleID.length > 0) ? handleID : NSLocalizedString(@"Messages", nil);
+            }
+        }
+
+        DKUnreadMessageThread *t = [[DKUnreadMessageThread alloc] init];
+        t.chatGUID = guid;
+        t.handleID = handleID;
+        t.displayName = displayName;
+        t.previewText = preview;
+        t.unreadCount = MAX(1, unreadCnt);
+        NSString *seedKey = isGroup ? (guid.length > 0 ? guid : handleID) : (handleID.length > 0 ? handleID : displayName);
+        t.avatarSeed = DKHashString(seedKey);
+        t.avatarImage = photo ?: [DKMessagesMonitor monogramAvatarForName:displayName seed:t.avatarSeed];
+        // Apple Messages timestamps are nanoseconds since 2001-01-01 on macOS 10.13+
+        t.lastMessageDate = (rawDate > 1000000000000LL) ? ((double)rawDate / 1e9) : (double)rawDate;
+        [results addObject:t];
+    }
+
+    if (stepRC == SQLITE_DONE) {
+        querySucceeded = YES;
+    } else {
+        NSLog(@"[DKMessagesMonitor] SQLite query failed mid-step (rc=%d: %s)", stepRC, sqlite3_errmsg(db));
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+
+    if (querySucceeded && self.monitoringGeneration == gen && !self.testOverrideActive) {
+        [self publishThreadsFromWorker:results];
+    }
 }
 
 - (void)publishThreadsFromWorker:(NSArray<DKUnreadMessageThread *> *)threads {
+    uint64_t gen = self.monitoringGeneration;
     NSArray<DKUnreadMessageThread *> *copy = [[NSArray alloc] initWithArray:threads copyItems:YES];
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s || s.testOverrideActive) return;
+        if (!s || s.testOverrideActive || s.monitoringGeneration != gen) return;
         BOOL same = (s.unreadThreads.count == copy.count);
         if (same) {
             for (NSUInteger i = 0; i < copy.count; ++i) {
@@ -438,16 +553,34 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     });
 }
 
+static NSURL * _Nullable DKBuildConversationURL(NSString *scheme, NSString *queryName, NSString *value) {
+    if (scheme.length == 0 || queryName.length == 0 || value.length == 0) return nil;
+    NSURLComponents *comps = [[NSURLComponents alloc] init];
+    comps.scheme = scheme;
+    comps.host = @"open";
+    comps.queryItems = @[[NSURLQueryItem queryItemWithName:queryName value:value]];
+    // RFC 3986 leaves '+' unencoded in query items; encode it explicitly so phone numbers like +1415... never decode as spaces.
+    if (comps.percentEncodedQuery.length > 0) {
+        comps.percentEncodedQuery = [comps.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
+    }
+    return comps.URL;
+}
+
 - (BOOL)openConversationForThread:(DKUnreadMessageThread *)thread {
     if (!thread) return NO;
     NSString *handle = thread.handleID;
-    if (handle.length > 0) {
-        NSString *encoded = [handle stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
-        NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"imessage://open?addresses=%@", encoded]];
+    BOOL isGroup = DKIsGroupConversation(thread.chatGUID ?: @"", 0);
+    if (isGroup && handle.length > 0) {
+        NSURL *groupURL = DKBuildConversationURL(@"sms", @"groupid", handle);
+        if (groupURL && [NSWorkspace.sharedWorkspace openURL:groupURL]) {
+            return YES;
+        }
+    } else if (handle.length > 0) {
+        NSURL *url = DKBuildConversationURL(@"imessage", @"addresses", handle);
         if (url && [NSWorkspace.sharedWorkspace openURL:url]) {
             return YES;
         }
-        NSURL *smsURL = [NSURL URLWithString:[NSString stringWithFormat:@"sms://%@", encoded]];
+        NSURL *smsURL = DKBuildConversationURL(@"sms", @"addresses", handle);
         if (smsURL && [NSWorkspace.sharedWorkspace openURL:smsURL]) {
             return YES;
         }

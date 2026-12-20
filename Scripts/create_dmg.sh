@@ -16,6 +16,10 @@ fi
 if [[ -z "${VERSION}" ]]; then
   VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${APP_PATH}/Contents/Info.plist" 2>/dev/null || echo "1.0.0")
 fi
+if [[ "${VERSION}" == *$'\n'* || "${VERSION}" == *$'\r'* || ! "${VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$ ]]; then
+  echo "Invalid SemVer version: ${VERSION}" >&2
+  exit 1
+fi
 if [[ -z "${OUT_DMG}" ]]; then
   OUT_DMG="build/Cove-v${VERSION}-arm64.dmg"
 fi

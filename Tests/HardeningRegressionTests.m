@@ -1,0 +1,514 @@
+#import <AppKit/AppKit.h>
+#import <assert.h>
+#import <math.h>
+#import <sqlite3.h>
+#import <stdio.h>
+#import <unistd.h>
+#import "DKWindowMinimizeManager.h"
+#import "DKNowPlayingMonitor.h"
+#import "DKMessagesMonitor.h"
+
+// Private white-box declarations for focused regression testing without changing any public headers.
+@interface DKWindowMinimizeManager (HardeningTest)
+@property (nonatomic, strong) NSMutableArray<DKMinimizedWindowEntry *> *entries;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *parkedWindowIDs;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *pendingRecoveryByWID;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *hiddenAppsRecoveryByPID;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *restoreRetryCountByWID;
+@property (nonatomic, strong) dispatch_queue_t syncQueue;
+- (void)recordPendingRecoveryForWindowID:(CGWindowID)wid
+                                     pid:(pid_t)pid
+                        bundleIdentifier:(nullable NSString *)bid
+                            originalRect:(CGRect)origRect
+                             parkedPoint:(CGPoint)parkPt
+                                 retries:(NSInteger)retries;
+- (void)recordHiddenAppRecoveryForPID:(pid_t)pid bundleIdentifier:(nullable NSString *)bid;
+- (void)clearHiddenAppRecoveryForPID:(pid_t)pid;
+- (void)persistParkedWindowsRecovery;
+- (void)recoverOrphanedParkedWindowsOnQueue;
+- (void)workspaceDidUnhideApp:(NSNotification *)note;
+- (void)workspaceDidTerminateApp:(NSNotification *)note;
+- (void)revealRealWindowForEntry:(DKMinimizedWindowEntry *)entry app:(NSRunningApplication *)app;
+@end
+
+@interface DKNowPlayingSnapshot (HardeningTest)
+@property (nonatomic, assign) BOOL favoriteWasExplicit;
+@property (nonatomic, assign) NSInteger favoriteState;
+@end
+
+@interface DKNowPlayingMonitor (HardeningTest)
+@property (nonatomic, strong) dispatch_queue_t workerQueue;
+@property (nonatomic, strong) NSMutableData *lineBuffer;
+@property (nonatomic, assign) BOOL discardingOversizedLine;
+@property (nonatomic, assign) BOOL workerMonitoring;
+@property (nonatomic, assign) uint64_t streamGeneration;
+@property (nonatomic, assign) NSUInteger streamRestartAttempts;
+@property (nonatomic, strong, nullable) dispatch_source_t restartTimer;
+@property (nonatomic, strong, nullable) DKNowPlayingSnapshot *internalSnapshot;
+@property (nonatomic, assign) CFTimeInterval optimisticFavLockUntil;
+@property (nonatomic, assign) BOOL optimisticFavoriteValue;
+@property (nonatomic, copy, nullable) NSString *optimisticFavTrackKey;
+@property (nonatomic, copy, nullable) NSString *lastFavoriteRefreshTrackKey;
+- (BOOL)runAdapterSubprocessWithArguments:(NSArray<NSString *> *)args timeoutSeconds:(double)timeoutSec;
+- (void)consumeOutputChunkOnWorker:(NSData *)chunk;
+- (void)processAdapterLineOnWorker:(NSString *)line;
+- (void)scheduleStreamRestartOnWorker;
+- (void)tearDownStreamHelperOnWorker;
+@end
+
+@interface DKMessagesMonitor (HardeningTest)
+@property (nonatomic, strong) dispatch_queue_t workerQueue;
+@property (nonatomic, assign, readonly) uint64_t monitoringGeneration;
+- (NSString *)chatDatabasePath;
+- (void)refreshOnWorker;
+@end
+
+@interface DKTestMessagesMonitor : DKMessagesMonitor
+@property (nonatomic, copy) NSString *customDBPath;
+@end
+
+@implementation DKTestMessagesMonitor
+- (NSString *)chatDatabasePath {
+    return self.customDBPath;
+}
+@end
+
+static void drainMainAndQueue(dispatch_queue_t q) {
+    dispatch_sync(q, ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+}
+
+#pragma mark - Window Recovery Tests
+
+static void testWindowRecoverySafety(void) {
+    NSString *parkedKey = @"dk.parked-windows-recovery";
+    NSString *hiddenKey = @"dk.hidden-apps-recovery";
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    id savedParkedOrig = [ud objectForKey:parkedKey];
+    id savedHiddenOrig = [ud objectForKey:hiddenKey];
+    [ud removeObjectForKey:parkedKey];
+    [ud removeObjectForKey:hiddenKey];
+
+    DKWindowMinimizeManager *mgr = [[DKWindowMinimizeManager alloc] init];
+
+    // 1. Live non-terminated PID (current process) with bogus windowID that fails AX lookup
+    //    must preserve recovery metadata if AX is unavailable, or clear conclusively if gone when AX trusted.
+    //    Test bundleID mismatch (PID reuse) MUST discard stale record without touching current process!
+    pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
+    [mgr recordHiddenAppRecoveryForPID:selfPID bundleIdentifier:@"com.example.stale-reused-pid"];
+    assert([ud arrayForKey:hiddenKey].count == 1);
+    dispatch_sync(mgr.syncQueue, ^{
+        [mgr recoverOrphanedParkedWindowsOnQueue];
+    });
+    assert([ud arrayForKey:hiddenKey].count == 0);
+
+    // 2. Terminated PID recovery record MUST be discarded cleanly on recovery
+    [mgr recordHiddenAppRecoveryForPID:999999 bundleIdentifier:@"com.example.dead"];
+    [mgr recordPendingRecoveryForWindowID:888888
+                                      pid:999999
+                         bundleIdentifier:@"com.example.dead"
+                             originalRect:CGRectMake(100, 100, 800, 600)
+                              parkedPoint:CGPointMake(1679, 1049)
+                                  retries:0];
+    [mgr persistParkedWindowsRecovery];
+    assert([ud arrayForKey:parkedKey].count == 1);
+    assert([ud arrayForKey:hiddenKey].count == 1);
+    dispatch_sync(mgr.syncQueue, ^{
+        [mgr recoverOrphanedParkedWindowsOnQueue];
+    });
+    assert([ud arrayForKey:parkedKey].count == 0);
+    assert([ud arrayForKey:hiddenKey].count == 0);
+
+    // 3. Clearing hidden-app recovery on unhide prevents unhiding later manual Cmd+H
+    [mgr recordHiddenAppRecoveryForPID:selfPID bundleIdentifier:@""];
+    assert([ud arrayForKey:hiddenKey].count == 1);
+    NSRunningApplication *selfApp = NSRunningApplication.currentApplication;
+    NSNotification *unhideNote = [NSNotification notificationWithName:NSWorkspaceDidUnhideApplicationNotification
+                                                               object:NSWorkspace.sharedWorkspace
+                                                             userInfo:@{ NSWorkspaceApplicationKey: selfApp }];
+    [mgr workspaceDidUnhideApp:unhideNote];
+    assert([ud arrayForKey:hiddenKey].count == 0);
+
+    // 4. Terminating an app clears both its pending parked recovery and hidden recovery
+    [mgr recordHiddenAppRecoveryForPID:selfPID bundleIdentifier:@""];
+    [mgr recordPendingRecoveryForWindowID:777771
+                                      pid:selfPID
+                         bundleIdentifier:@""
+                             originalRect:CGRectMake(50, 50, 400, 300)
+                              parkedPoint:CGPointMake(1439, 899)
+                                  retries:0];
+    [mgr persistParkedWindowsRecovery];
+    assert([ud arrayForKey:parkedKey].count == 1);
+    NSNotification *termNote = [NSNotification notificationWithName:NSWorkspaceDidTerminateApplicationNotification
+                                                             object:NSWorkspace.sharedWorkspace
+                                                           userInfo:@{ NSWorkspaceApplicationKey: selfApp }];
+    [mgr workspaceDidTerminateApp:termNote];
+    assert([ud arrayForKey:parkedKey].count == 0);
+    assert([ud arrayForKey:hiddenKey].count == 0);
+
+    // 5. Failed restore (when AX is untrusted or window cannot be verified restored) must NOT delete record
+    //    and stop must preserve pending records rather than wiping NSUserDefaults unconditionally.
+    [mgr recordPendingRecoveryForWindowID:777772
+                                      pid:selfPID
+                         bundleIdentifier:@""
+                             originalRect:CGRectMake(50, 50, 400, 300)
+                              parkedPoint:CGPointMake(1439, 899)
+                                  retries:0];
+    [mgr persistParkedWindowsRecovery];
+    if (!AXIsProcessTrusted()) {
+        // Without AX permission, recovery MUST retain the record and bump bounded retry count
+        dispatch_sync(mgr.syncQueue, ^{
+            [mgr recoverOrphanedParkedWindowsOnQueue];
+        });
+        NSArray<NSDictionary *> *kept = [ud arrayForKey:parkedKey];
+        assert(kept.count == 1);
+        assert([kept.firstObject[@"retries"] integerValue] == 1);
+    }
+    [mgr stop];
+    if (!AXIsProcessTrusted()) {
+        assert([ud arrayForKey:parkedKey].count == 1);
+    }
+
+    // 6. Multi-display offscreen parking geometry remains accurate
+    NSArray<NSValue *> *dual = @[
+        [NSValue valueWithRect:NSMakeRect(0, 0, 1440, 900)],
+        [NSValue valueWithRect:NSMakeRect(1440, 0, 1920, 1080)],
+    ];
+    CGPoint pt = [DKWindowMinimizeManager computeOffscreenParkPointForWindowRect:CGRectMake(200, 200, 800, 600)
+                                                                   screensQuartz:dual];
+    assert(fabs(pt.x - 3359.0) < 0.5 && fabs(pt.y - 1079.0) < 0.5);
+
+    // Restore original defaults keys
+    if (savedParkedOrig) [ud setObject:savedParkedOrig forKey:parkedKey];
+    else [ud removeObjectForKey:parkedKey];
+    if (savedHiddenOrig) [ud setObject:savedHiddenOrig forKey:hiddenKey];
+    else [ud removeObjectForKey:hiddenKey];
+
+    printf("  Window recovery hardening tests passed (AXTrusted=%d)\n", AXIsProcessTrusted());
+}
+
+#pragma mark - Now Playing Reliability & Favorite-State Tests
+
+static void testNowPlayingHardening(void) {
+    DKNowPlayingMonitor *mon = [[DKNowPlayingMonitor alloc] initWithAdapterDirectory:@"/nonexistent"];
+
+    // 1. Subprocess timeout kills hung process promptly instead of wedging commandQueue
+    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+    BOOL okTimeout = [mon runAdapterSubprocessWithArguments:@[@"-e", @"sleep 10"] timeoutSeconds:0.3];
+    double elapsed = CFAbsoluteTimeGetCurrent() - t0;
+    assert(okTimeout == NO);
+    assert(elapsed < 2.0);
+
+    // 2. Heavy stdout/stderr output (>256KB) drains concurrently without pipe deadlock
+    BOOL okDrain = [mon runAdapterSubprocessWithArguments:@[
+        @"-e", @"print 'A' x 300000; print STDERR 'B' x 300000; exit 0;"
+    ] timeoutSeconds:3.0];
+    assert(okDrain == YES);
+
+    // 3. Non-zero exit returns NO cleanly
+    BOOL okFail = [mon runAdapterSubprocessWithArguments:@[@"-e", @"exit 42"] timeoutSeconds:2.0];
+    assert(okFail == NO);
+
+    // 4. Streaming buffer: partial reads, multiple lines in one chunk, CRLF, malformed JSON
+    mon.workerMonitoring = YES;
+    NSString *lineA = @"{\"type\":\"data\",\"payload\":{\"title\":\"Alpha\",\"artist\":\"One\",\"bundleIdentifier\":\"com.spotify.client\",\"playing\":true,\"isLiked\":true}}";
+    NSString *lineB = @"{\"type\":\"data\",\"payload\":{\"title\":\"Beta\",\"artist\":\"Two\",\"bundleIdentifier\":\"com.spotify.client\",\"playing\":false,\"isLiked\":false}}";
+    NSString *badLine = @"{not-valid-json";
+    NSString *split1 = [lineA substringToIndex:25];
+    NSString *split2 = [[lineA substringFromIndex:25] stringByAppendingFormat:@"\r\n%@\n%@\n", badLine, lineB];
+
+    dispatch_sync(mon.workerQueue, ^{
+        [mon consumeOutputChunkOnWorker:[split1 dataUsingEncoding:NSUTF8StringEncoding]];
+        assert(mon.lineBuffer.length == 25);
+        [mon consumeOutputChunkOnWorker:[split2 dataUsingEncoding:NSUTF8StringEncoding]];
+        assert(mon.lineBuffer.length == 0);
+        assert([mon.internalSnapshot.title isEqualToString:@"Beta"]);
+        assert(mon.internalSnapshot.favorite == NO);
+        assert(mon.internalSnapshot.favoriteState == 0);
+        assert(mon.internalSnapshot.playing == NO);
+    });
+
+    // 5. Oversized un-terminated line (>8MB) caps buffer memory and discards tail until next newline
+    dispatch_sync(mon.workerQueue, ^{
+        NSMutableData *giant = [NSMutableData dataWithLength:(9 * 1024 * 1024)];
+        memset(giant.mutableBytes, 'x', giant.length);
+        [mon consumeOutputChunkOnWorker:giant];
+        assert(mon.discardingOversizedLine == YES);
+        assert(mon.lineBuffer.length == 0);
+
+        NSString *tailAndNext = @"ignored-tail-fragment\n{\"type\":\"data\",\"payload\":{\"title\":\"Recovered\",\"artist\":\"Three\",\"bundleIdentifier\":\"com.spotify.client\",\"playing\":true}}\n";
+        [mon consumeOutputChunkOnWorker:[tailAndNext dataUsingEncoding:NSUTF8StringEncoding]];
+        assert(mon.discardingOversizedLine == NO);
+        assert([mon.internalSnapshot.title isEqualToString:@"Recovered"]);
+        // Omitted isLiked on a new track must NOT inherit Beta's state
+        assert(mon.internalSnapshot.favoriteState == -1);
+    });
+
+    // 6. Track switch clears stale optimistic favorite lock so Track A cannot pollute Track B
+    dispatch_sync(mon.workerQueue, ^{
+        mon.optimisticFavLockUntil = CACurrentMediaTime() + 5.0;
+        mon.optimisticFavoriteValue = YES;
+        mon.optimisticFavTrackKey = mon.internalSnapshot.trackIdentityKey;
+        [mon processAdapterLineOnWorker:@"{\"type\":\"data\",\"payload\":{\"title\":\"Gamma\",\"artist\":\"Four\",\"bundleIdentifier\":\"com.apple.Music\",\"playing\":true,\"isLiked\":false}}"];
+        assert(mon.optimisticFavLockUntil == 0.0);
+        assert(mon.optimisticFavTrackKey == nil);
+        // Second incremental update for Gamma with explicit isLiked:false must stay NO
+        [mon processAdapterLineOnWorker:@"{\"type\":\"data\",\"payload\":{\"title\":\"Gamma\",\"artist\":\"Four\",\"bundleIdentifier\":\"com.apple.Music\",\"playing\":false,\"isLiked\":false}}"];
+        assert(mon.internalSnapshot.favorite == NO);
+        assert(mon.internalSnapshot.favoriteState == 0);
+    });
+
+    // 7. copyWithZone preserves favoriteWasExplicit & favoriteState
+    DKNowPlayingSnapshot *likedSnap = [DKNowPlayingMonitor snapshotFromAdapterJSONLine:
+        @"{\"type\":\"data\",\"payload\":{\"title\":\"Liked\",\"artist\":\"Art\",\"isLiked\":true}}"];
+    assert(likedSnap.favoriteWasExplicit == YES);
+    assert(likedSnap.favoriteState == 1);
+    DKNowPlayingSnapshot *likedCopy = [likedSnap copy];
+    assert(likedCopy.favoriteWasExplicit == YES);
+    assert(likedCopy.favoriteState == 1);
+
+    // 8. Oversized artworkData base64 (>8MB) is ignored safely
+    NSMutableString *hugeB64 = [NSMutableString stringWithCapacity:(8 * 1024 * 1024 + 64)];
+    NSString *chunk1k = [@"" stringByPaddingToLength:1024 withString:@"A" startingAtIndex:0];
+    for (int i = 0; i < (8 * 1024 + 1); ++i) {
+        [hugeB64 appendString:chunk1k];
+    }
+    NSString *artJSON = [NSString stringWithFormat:@"{\"type\":\"data\",\"payload\":{\"title\":\"BigArt\",\"artworkData\":\"%@\"}}", hugeB64];
+    DKNowPlayingSnapshot *bigArtSnap = [DKNowPlayingMonitor snapshotFromAdapterJSONLine:artJSON];
+    assert(bigArtSnap != nil);
+    assert(bigArtSnap.artworkData == nil);
+
+    // 9. Bounded exponential backoff + shutdown cancellation
+    dispatch_sync(mon.workerQueue, ^{
+        mon.streamRestartAttempts = 0;
+        [mon scheduleStreamRestartOnWorker];
+        assert(mon.restartTimer != nil);
+        assert(mon.streamRestartAttempts == 1);
+        [mon scheduleStreamRestartOnWorker];
+        assert(mon.streamRestartAttempts == 2);
+        uint64_t prevGen = mon.streamGeneration;
+        [mon tearDownStreamHelperOnWorker];
+        assert(mon.restartTimer == nil);
+        assert(mon.streamGeneration > prevGen);
+    });
+
+    drainMainAndQueue(mon.workerQueue);
+    printf("  Now Playing subprocess, buffer, backoff & favorite-state tests passed\n");
+}
+
+#pragma mark - Messages SQLite, WAL, Group Identity & Typedstream Tests
+
+static NSData *makeTypedstreamBlob(NSString *text) {
+    NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *d = [NSMutableData data];
+    const uint8_t header[] = { 0x04, 0x0B, 's', 't', 'r', 'e', 'a', 'm', 't', 'y', 'p', 'e', 'd', 0x81, 0xE8, 0x03 };
+    [d appendBytes:header length:sizeof(header)];
+    const char *cls = "NSString";
+    [d appendBytes:cls length:strlen(cls)];
+    const uint8_t meta[] = { 0x01, 0x94, 0x84, 0x01, '+' };
+    [d appendBytes:meta length:sizeof(meta)];
+    NSUInteger len = utf8.length;
+    if (len < 0x80) {
+        uint8_t b = (uint8_t)len;
+        [d appendBytes:&b length:1];
+    } else {
+        uint8_t tag = 0x81;
+        uint8_t lo = (uint8_t)(len & 0xFF);
+        uint8_t hi = (uint8_t)((len >> 8) & 0xFF);
+        [d appendBytes:&tag length:1];
+        [d appendBytes:&lo length:1];
+        [d appendBytes:&hi length:1];
+    }
+    [d appendData:utf8];
+    return d;
+}
+
+static void execSQL(sqlite3 *db, const char *sql) {
+    char *err = NULL;
+    int rc = sqlite3_exec(db, sql, NULL, NULL, &err);
+    if (rc != SQLITE_OK) {
+        fprintf(stderr, "SQL error (%d): %s\nSQL: %s\n", rc, err ? err : "unknown", sql);
+        sqlite3_free(err);
+        assert(0);
+    }
+}
+
+static void insertBlobMessage(sqlite3 *db, int rowid, int handleID, const char *text, NSData *blob, int64_t date, int isRead, int dateRetracted, int chatID) {
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db,
+        "INSERT INTO message (ROWID, handle_id, text, attributedBody, date, is_read, is_from_me, item_type, is_finished, is_empty, date_read, date_retracted) "
+        "VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, 0, 0, ?);", -1, &stmt, NULL);
+    assert(rc == SQLITE_OK && stmt != NULL);
+    sqlite3_bind_int(stmt, 1, rowid);
+    sqlite3_bind_int(stmt, 2, handleID);
+    if (text) sqlite3_bind_text(stmt, 3, text, -1, SQLITE_STATIC);
+    else sqlite3_bind_null(stmt, 3);
+    if (blob) sqlite3_bind_blob(stmt, 4, blob.bytes, (int)blob.length, SQLITE_STATIC);
+    else sqlite3_bind_null(stmt, 4);
+    sqlite3_bind_int64(stmt, 5, date);
+    sqlite3_bind_int(stmt, 6, isRead);
+    sqlite3_bind_int(stmt, 7, dateRetracted);
+    assert(sqlite3_step(stmt) == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+
+    char linkSQL[128];
+    snprintf(linkSQL, sizeof(linkSQL), "INSERT INTO chat_message_join (chat_id, message_id) VALUES (%d, %d);", chatID, rowid);
+    execSQL(db, linkSQL);
+}
+
+static void testMessagesDatabaseAndParser(void) {
+    NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                        [NSString stringWithFormat:@"cove-msg-test-%@", NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *dbPath = [tmpDir stringByAppendingPathComponent:@"chat.db"];
+
+    sqlite3 *db = NULL;
+    assert(sqlite3_open(dbPath.fileSystemRepresentation, &db) == SQLITE_OK);
+    execSQL(db, "PRAGMA journal_mode=WAL;");
+    execSQL(db, "CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);");
+    execSQL(db, "CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT, display_name TEXT, chat_identifier TEXT, style INTEGER);");
+    execSQL(db, "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, handle_id INTEGER, text TEXT, attributedBody BLOB, date INTEGER, is_read INTEGER, is_from_me INTEGER, item_type INTEGER, is_finished INTEGER, is_empty INTEGER, date_read INTEGER, date_retracted INTEGER);");
+    execSQL(db, "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);");
+
+    execSQL(db, "INSERT INTO handle (ROWID, id) VALUES (1, '+84901234567');");
+    execSQL(db, "INSERT INTO handle (ROWID, id) VALUES (2, 'alice@icloud.com');");
+    execSQL(db, "INSERT INTO handle (ROWID, id) VALUES (3, 'bob@icloud.com');");
+
+    // Chat 1: 1:1 with tied timestamps (ROWID 12 must deterministically win over ROWID 11!) + 1 retracted message
+    execSQL(db, "INSERT INTO chat (ROWID, guid, display_name, chat_identifier, style) VALUES (1, 'iMessage;-;+84901234567', '', '+84901234567', 45);");
+    insertBlobMessage(db, 10, 1, "Older msg", nil, 1000, 0, 0, 1);
+    insertBlobMessage(db, 11, 1, "Tie A", nil, 2000, 0, 0, 1);
+    insertBlobMessage(db, 12, 1, "Tie B (winner)", nil, 2000, 0, 0, 1);
+    insertBlobMessage(db, 13, 1, "Retracted msg", nil, 9000, 0, 9100, 1); // excluded!
+
+    // Chat 2: Named group chat (style=43, ;+;) - must NOT confuse last sender with group identity!
+    execSQL(db, "INSERT INTO chat (ROWID, guid, display_name, chat_identifier, style) VALUES (2, 'iMessage;+;chat999111', 'Cove Team', 'chat999111', 43);");
+    NSData *body2 = makeTypedstreamBlob(@"Typedstream hello from Bob");
+    insertBlobMessage(db, 20, 2, "Earlier in group", nil, 2500, 0, 0, 2);
+    insertBlobMessage(db, 21, 3, nil, body2, 3000, 0, 0, 2);
+
+    // Chat 3: Unnamed group chat (style=43, ;+;) - displayName must be Group Chat, handleID = chat_identifier
+    execSQL(db, "INSERT INTO chat (ROWID, guid, display_name, chat_identifier, style) VALUES (3, 'iMessage;+;chat888222', '', 'chat888222', 43);");
+    insertBlobMessage(db, 30, 2, "Hi unnamed group", nil, 4000, 0, 0, 3);
+
+    // Chat 4: Empty chat (no messages)
+    execSQL(db, "INSERT INTO chat (ROWID, guid, display_name, chat_identifier, style) VALUES (4, 'iMessage;-;empty@icloud.com', '', 'empty@icloud.com', 45);");
+
+    DKTestMessagesMonitor *mon = [[DKTestMessagesMonitor alloc] init];
+    mon.customDBPath = dbPath;
+    mon.maxThreads = 3;
+
+    dispatch_sync(mon.workerQueue, ^{
+        [mon refreshOnWorker];
+    });
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+
+    assert(mon.unreadThreads.count == 3);
+    // Ordered newest first: Chat 3 (4000), Chat 2 (3000), Chat 1 (2000)
+    DKUnreadMessageThread *t0 = mon.unreadThreads[0];
+    assert([t0.chatGUID isEqualToString:@"iMessage;+;chat888222"]);
+    assert([t0.handleID isEqualToString:@"chat888222"]);
+    assert([t0.displayName isEqualToString:@"Group Chat"]);
+    assert([t0.previewText isEqualToString:@"Hi unnamed group"]);
+    assert(t0.unreadCount == 1);
+
+    DKUnreadMessageThread *t1 = mon.unreadThreads[1];
+    assert([t1.chatGUID isEqualToString:@"iMessage;+;chat999111"]);
+    assert([t1.handleID isEqualToString:@"chat999111"]);
+    assert([t1.displayName isEqualToString:@"Cove Team"]);
+    assert([t1.previewText isEqualToString:@"Typedstream hello from Bob"]);
+    assert(t1.unreadCount == 2);
+
+    DKUnreadMessageThread *t2 = mon.unreadThreads[2];
+    assert([t2.chatGUID isEqualToString:@"iMessage;-;+84901234567"]);
+    assert([t2.handleID isEqualToString:@"+84901234567"]);
+    assert([t2.previewText isEqualToString:@"Tie B (winner)"]);
+    assert(t2.unreadCount == 3); // 10, 11, 12; retracted 13 excluded!
+
+    // WAL live write test: write new message on open writer connection without closing/checkpointing
+    insertBlobMessage(db, 31, 3, "WAL live update", nil, 5000, 0, 0, 3);
+    dispatch_sync(mon.workerQueue, ^{
+        [mon refreshOnWorker];
+    });
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert([mon.unreadThreads[0].previewText isEqualToString:@"WAL live update"]);
+    assert(mon.unreadThreads[0].unreadCount == 2);
+
+    // Malformed & truncated typedstream payloads must fail safely (never crash / ASan clean)
+    const uint8_t trunc1[] = { 'N', 'S', 'S', 't', 'r', 'i', 'n', 'g', 0x01, '+', 0x81, 0x05 };
+    const uint8_t trunc2[] = { 'N', 'S', 'S', 't', 'r', 'i', 'n', 'g', 0x01, '+', 0x82, 0xFF, 0xFF };
+    const uint8_t overLen[] = { 'N', 'S', 'S', 't', 'r', 'i', 'n', 'g', 0x01, '+', 0x82, 0xFF, 0xFF, 0xFF, 0xFF, 'a', 'b' };
+    const uint8_t badUTF8[] = { 'N', 'S', 'S', 't', 'r', 'i', 'n', 'g', 0x01, '+', 0x03, 0xFF, 0xFE, 0xFD, 0x00, 0x00 };
+    const uint8_t attachOnly[] = { 'N', 'S', 'S', 't', 'r', 'i', 'n', 'g', 0x01, '+', 0x03, 0xEF, 0xBF, 0xBC, 0x00 };
+    NSArray<NSData *> *fuzzBlobs = @[
+        [NSData dataWithBytes:trunc1 length:sizeof(trunc1)],
+        [NSData dataWithBytes:trunc2 length:sizeof(trunc2)],
+        [NSData dataWithBytes:overLen length:sizeof(overLen)],
+        [NSData dataWithBytes:badUTF8 length:sizeof(badUTF8)],
+        [NSData dataWithBytes:attachOnly length:sizeof(attachOnly)],
+    ];
+    for (NSUInteger i = 0; i < fuzzBlobs.count; ++i) {
+        insertBlobMessage(db, (int)(100 + i), 1, nil, fuzzBlobs[i], (int64_t)(6000 + i), 0, 0, 1);
+    }
+    dispatch_sync(mon.workerQueue, ^{
+        [mon refreshOnWorker];
+    });
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    // Latest message (attachOnly) yields "Attachment" cleanly
+    assert([mon.unreadThreads[0].previewText isEqualToString:@"Attachment"]);
+
+    // SQLite error handling: corrupt DB path must preserve existing unreadThreads (NOT wipe to @[])
+    NSUInteger prevCount = mon.unreadThreads.count;
+    NSString *badDBPath = [tmpDir stringByAppendingPathComponent:@"corrupt.db"];
+    [@"not a sqlite database" writeToFile:badDBPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    mon.customDBPath = badDBPath;
+    dispatch_sync(mon.workerQueue, ^{
+        [mon refreshOnWorker];
+    });
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(mon.unreadThreads.count == prevCount);
+
+    // Minimal schema compatibility (no `style` or `date_retracted` columns)
+    NSString *minDBPath = [tmpDir stringByAppendingPathComponent:@"minimal.db"];
+    sqlite3 *minDB = NULL;
+    assert(sqlite3_open(minDBPath.fileSystemRepresentation, &minDB) == SQLITE_OK);
+    execSQL(minDB, "CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);");
+    execSQL(minDB, "CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT, display_name TEXT, chat_identifier TEXT);");
+    execSQL(minDB, "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, handle_id INTEGER, text TEXT, attributedBody BLOB, date INTEGER, is_read INTEGER, is_from_me INTEGER, item_type INTEGER, is_finished INTEGER, is_empty INTEGER, date_read INTEGER);");
+    execSQL(minDB, "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);");
+    execSQL(minDB, "INSERT INTO handle VALUES (1, 'min@icloud.com');");
+    execSQL(minDB, "INSERT INTO chat VALUES (1, 'iMessage;-;min@icloud.com', '', 'min@icloud.com');");
+    execSQL(minDB, "INSERT INTO message VALUES (1, 1, 'Minimal schema ok', NULL, 1000, 0, 0, 0, 1, 0, 0);");
+    execSQL(minDB, "INSERT INTO chat_message_join VALUES (1, 1);");
+    sqlite3_close(minDB);
+    mon.customDBPath = minDBPath;
+    dispatch_sync(mon.workerQueue, ^{
+        [mon refreshOnWorker];
+    });
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(mon.unreadThreads.count == 1);
+    assert([mon.unreadThreads[0].previewText isEqualToString:@"Minimal schema ok"]);
+
+    // Shutdown cancellation increments monitoringGeneration safely
+    uint64_t genBefore = mon.monitoringGeneration;
+    [mon startMonitoring];
+    [mon stopMonitoring];
+    assert(mon.monitoringGeneration > genBefore);
+
+    sqlite3_close(db);
+    [NSFileManager.defaultManager removeItemAtPath:tmpDir error:nil];
+    printf("  Messages SQLite WAL, tie-break, group identity, typedstream & error tests passed\n");
+}
+
+int main(int argc, const char *argv[]) {
+    (void)argc; (void)argv;
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        testWindowRecoverySafety();
+        testNowPlayingHardening();
+        testMessagesDatabaseAndParser();
+        printf("HardeningRegressionTests: ALL PASSED\n");
+    }
+    return 0;
+}

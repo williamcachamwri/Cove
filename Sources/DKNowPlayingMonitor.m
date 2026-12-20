@@ -2,7 +2,14 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <math.h>
+#import <signal.h>
 #import <string.h>
+
+static const NSUInteger kDKMaxAdapterLineBytes = 8 * 1024 * 1024;
+static const NSUInteger kDKMaxArtworkBase64Chars = 8 * 1024 * 1024;
+static const double kDKAdapterCommandTimeoutSec = 2.5;
+static const double kDKStreamRestartBaseDelaySec = 1.2;
+static const double kDKStreamRestartMaxDelaySec = 30.0;
 
 typedef Boolean (*DKMRSendCommandFn)(int32_t command, CFDictionaryRef _Nullable options);
 typedef void (*DKMRSetElapsedTimeFn)(double elapsedSeconds);
@@ -90,6 +97,7 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 
 @interface DKNowPlayingSnapshot ()
 @property (nonatomic, assign) BOOL favoriteWasExplicit;
+@property (nonatomic, assign) NSInteger favoriteState; // -1 = unknown, 0 = not liked, 1 = liked
 @end
 
 @implementation DKNowPlayingSnapshot
@@ -101,6 +109,7 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         _artist = @"";
         _album = @"";
         _refreshedAt = CFAbsoluteTimeGetCurrent();
+        _favoriteState = -1;
     }
     return self;
 }
@@ -116,6 +125,8 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     c.processIdentifier = self.processIdentifier;
     c.playing = self.playing;
     c.favorite = self.favorite;
+    c.favoriteWasExplicit = self.favoriteWasExplicit;
+    c.favoriteState = self.favoriteState;
     c.duration = self.duration;
     c.elapsedTime = self.elapsedTime;
     c.playbackRate = self.playbackRate;
@@ -198,6 +209,10 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 @property (nonatomic, strong, nullable) NSPipe *outputPipe;
 @property (nonatomic, strong, nullable) NSPipe *errorPipe;
 @property (nonatomic, strong) NSMutableData *lineBuffer;
+@property (nonatomic, assign) BOOL discardingOversizedLine;
+@property (nonatomic, assign) uint64_t streamGeneration;
+@property (nonatomic, assign) NSUInteger streamRestartAttempts;
+@property (nonatomic, strong, nullable) dispatch_source_t restartTimer;
 @property (nonatomic, strong, nullable) DKNowPlayingSnapshot *internalSnapshot;
 @property (nonatomic, strong, readwrite, nullable) DKNowPlayingSnapshot *currentSnapshot;
 @property (nonatomic, assign, readwrite) BOOL isMonitoring;
@@ -208,6 +223,7 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 @property (nonatomic, assign) BOOL optimisticPlayingValue;
 @property (nonatomic, assign) CFTimeInterval optimisticFavLockUntil;
 @property (nonatomic, assign) BOOL optimisticFavoriteValue;
+@property (nonatomic, copy, nullable) NSString *optimisticFavTrackKey;
 @property (nonatomic, copy, nullable) NSString *lastFavoriteRefreshTrackKey;
 @property (nonatomic, assign) DKMRSendCommandFn directSendCommandFn;
 @property (nonatomic, assign) DKMRSetElapsedTimeFn directSetElapsedTimeFn;
@@ -373,6 +389,8 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
                 s.internalSnapshot = nil;
                 s.optimisticPlayLockUntil = 0.0;
                 s.optimisticFavLockUntil = 0.0;
+                s.optimisticFavTrackKey = nil;
+                s.lastFavoriteRefreshTrackKey = nil;
                 dispatch_async(dispatch_get_main_queue(), ^{
                     __strong typeof(weakSelf) m = weakSelf;
                     if (!m) return;
@@ -398,26 +416,76 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 }
 
 - (void)tearDownStreamHelperOnWorker {
+    self.streamGeneration++;
+    if (self.restartTimer) {
+        dispatch_source_cancel(self.restartTimer);
+        self.restartTimer = nil;
+    }
     if (self.outputPipe) {
         self.outputPipe.fileHandleForReading.readabilityHandler = nil;
+        @try { [self.outputPipe.fileHandleForReading closeFile]; } @catch (NSException *ignored) { (void)ignored; }
     }
     if (self.errorPipe) {
         self.errorPipe.fileHandleForReading.readabilityHandler = nil;
+        @try { [self.errorPipe.fileHandleForReading closeFile]; } @catch (NSException *ignored) { (void)ignored; }
     }
     if (self.streamTask) {
-        self.streamTask.terminationHandler = nil;
-        if (self.streamTask.isRunning) {
-            [self.streamTask terminate];
+        NSTask *task = self.streamTask;
+        task.terminationHandler = nil;
+        if (task.isRunning) {
+            pid_t pid = task.processIdentifier;
+            [task terminate];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                if (task.isRunning && pid > 0) {
+                    kill(pid, SIGKILL);
+                }
+            });
         }
     }
     self.streamTask = nil;
     self.outputPipe = nil;
     self.errorPipe = nil;
     [self.lineBuffer setLength:0];
+    self.discardingOversizedLine = NO;
+}
+
+- (void)scheduleStreamRestartOnWorker {
+    if (!self.workerMonitoring) return;
+    if (self.restartTimer) {
+        dispatch_source_cancel(self.restartTimer);
+        self.restartTimer = nil;
+    }
+    NSUInteger shift = MIN(self.streamRestartAttempts, (NSUInteger)5);
+    double delay = fmin(kDKStreamRestartMaxDelaySec, kDKStreamRestartBaseDelaySec * (double)(1ULL << shift));
+    self.streamRestartAttempts++;
+
+    uint64_t gen = self.streamGeneration;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.workerQueue);
+    dispatch_source_set_timer(timer,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * (double)NSEC_PER_SEC)),
+                              DISPATCH_TIME_FOREVER,
+                              (uint64_t)(100 * NSEC_PER_MSEC));
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(timer, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        dispatch_source_cancel(timer);
+        if (s.restartTimer == timer) {
+            s.restartTimer = nil;
+        }
+        if (!s.workerMonitoring || s.streamGeneration != gen || (s.streamTask && s.streamTask.isRunning)) {
+            return;
+        }
+        [s launchStreamHelperOnWorker];
+    });
+    self.restartTimer = timer;
+    dispatch_resume(timer);
 }
 
 - (void)launchStreamHelperOnWorker {
     if (!self.workerMonitoring) return;
+    if (self.streamTask && self.streamTask.isRunning) return;
     [self tearDownStreamHelperOnWorker];
 
     NSArray<NSString *> *args = [self adapterArgumentsForSubcommand:@[
@@ -425,6 +493,7 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     ]];
     if (!args) return;
 
+    uint64_t gen = self.streamGeneration;
     NSTask *task = [[NSTask alloc] init];
     NSPipe *outPipe = [NSPipe pipe];
     NSPipe *errPipe = [NSPipe pipe];
@@ -438,20 +507,17 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         dispatch_async(s.workerQueue, ^{
-            if (s.streamTask != finished) return;
+            if (s.streamTask != finished || s.streamGeneration != gen) return;
             [s tearDownStreamHelperOnWorker];
             if (!s.workerMonitoring) return;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1200 * NSEC_PER_MSEC)), s.workerQueue, ^{
-                [s launchStreamHelperOnWorker];
-            });
+            [s scheduleStreamRestartOnWorker];
         });
     };
 
     NSError *err = nil;
     if (![task launchAndReturnError:&err]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)), self.workerQueue, ^{
-            [weakSelf launchStreamHelperOnWorker];
-        });
+        task.terminationHandler = nil;
+        [self scheduleStreamRestartOnWorker];
         return;
     }
 
@@ -460,7 +526,14 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     self.errorPipe = errPipe;
 
     outPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle * _Nonnull handle) {
-        NSData *chunk = handle.availableData;
+        NSData *chunk = nil;
+        @try {
+            chunk = handle.availableData;
+        } @catch (NSException *ignored) {
+            (void)ignored;
+            handle.readabilityHandler = nil;
+            return;
+        }
         if (chunk.length == 0) {
             handle.readabilityHandler = nil;
             return;
@@ -468,13 +541,21 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         dispatch_async(s.workerQueue, ^{
+            if (!s.workerMonitoring || s.streamGeneration != gen || s.streamTask != task) return;
             [s consumeOutputChunkOnWorker:chunk];
         });
     };
 
     // Drain stderr silently so helper never blocks on a full pipe
     errPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle * _Nonnull handle) {
-        NSData *chunk = handle.availableData;
+        NSData *chunk = nil;
+        @try {
+            chunk = handle.availableData;
+        } @catch (NSException *ignored) {
+            (void)ignored;
+            handle.readabilityHandler = nil;
+            return;
+        }
         if (chunk.length == 0) {
             handle.readabilityHandler = nil;
         }
@@ -482,39 +563,69 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 }
 
 - (void)triggerOneShotRefreshIfNeeded {
-    // Only used if stream helper isn't currently running
+    // Only used if stream helper isn't currently running or awaiting backoff retry
     __weak typeof(self) weakSelf = self;
     dispatch_async(self.workerQueue, ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || !s.workerMonitoring) return;
-        if (s.streamTask && s.streamTask.isRunning) return;
+        if ((s.streamTask && s.streamTask.isRunning) || s.restartTimer != nil) return;
         [s launchStreamHelperOnWorker];
     });
 }
 
 - (void)consumeOutputChunkOnWorker:(NSData *)chunk {
     if (!self.workerMonitoring || chunk.length == 0) return;
-    [self.lineBuffer appendData:chunk];
 
-    const uint8_t newline = '\n';
-    while (self.lineBuffer.length > 0) {
-        const uint8_t *bytes = (const uint8_t *)self.lineBuffer.bytes;
-        const uint8_t *nl = memchr(bytes, newline, self.lineBuffer.length);
-        if (!nl) break;
+    const uint8_t *rawBytes = (const uint8_t *)chunk.bytes;
+    NSUInteger offset = 0;
+    NSUInteger remaining = chunk.length;
 
-        NSUInteger lineLen = (NSUInteger)(nl - bytes);
-        if (lineLen > 0) {
-            NSString *line = [[NSString alloc] initWithBytes:bytes length:lineLen encoding:NSUTF8StringEncoding];
-            if (line.length > 0) {
-                [self processAdapterLineOnWorker:line];
+    while (remaining > 0) {
+        const uint8_t *nl = memchr(rawBytes + offset, '\n', remaining);
+        if (self.discardingOversizedLine) {
+            if (!nl) {
+                return;
             }
+            NSUInteger skipLen = (NSUInteger)(nl - (rawBytes + offset)) + 1;
+            offset += skipLen;
+            remaining -= skipLen;
+            self.discardingOversizedLine = NO;
+            continue;
         }
-        [self.lineBuffer replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
-    }
 
-    // Defensive cap against malformed un-terminated output
-    if (self.lineBuffer.length > 8 * 1024 * 1024) {
-        [self.lineBuffer setLength:0];
+        if (nl) {
+            NSUInteger segLen = (NSUInteger)(nl - (rawBytes + offset));
+            if (segLen > kDKMaxAdapterLineBytes - MIN(self.lineBuffer.length, kDKMaxAdapterLineBytes)) {
+                [self.lineBuffer setLength:0];
+                offset += segLen + 1;
+                remaining -= segLen + 1;
+                continue;
+            }
+            [self.lineBuffer appendBytes:rawBytes + offset length:segLen];
+            offset += segLen + 1;
+            remaining -= segLen + 1;
+
+            NSUInteger lineLen = self.lineBuffer.length;
+            const uint8_t *lineBytes = (const uint8_t *)self.lineBuffer.bytes;
+            if (lineLen > 0 && lineBytes[lineLen - 1] == '\r') {
+                lineLen--;
+            }
+            if (lineLen > 0) {
+                NSString *line = [[NSString alloc] initWithBytes:lineBytes length:lineLen encoding:NSUTF8StringEncoding];
+                if (line.length > 0) {
+                    [self processAdapterLineOnWorker:line];
+                }
+            }
+            [self.lineBuffer setLength:0];
+        } else {
+            if (remaining > kDKMaxAdapterLineBytes - MIN(self.lineBuffer.length, kDKMaxAdapterLineBytes)) {
+                [self.lineBuffer setLength:0];
+                self.discardingOversizedLine = YES;
+                return;
+            }
+            [self.lineBuffer appendBytes:rawBytes + offset length:remaining];
+            return;
+        }
     }
 }
 
@@ -611,9 +722,10 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     if (likedObj && ![likedObj isKindOfClass:[NSNull class]] && [likedObj respondsToSelector:@selector(boolValue)]) {
         snap.favorite = [likedObj boolValue];
         snap.favoriteWasExplicit = YES;
+        snap.favoriteState = snap.favorite ? 1 : 0;
     }
 
-    if (artBase64.length > 0) {
+    if (artBase64.length > 0 && artBase64.length <= kDKMaxArtworkBase64Chars) {
         NSData *artData = [[NSData alloc] initWithBase64EncodedString:artBase64
                                                               options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (artData.length > 0) {
@@ -634,9 +746,14 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 
 - (void)processAdapterLineOnWorker:(NSString *)line {
     DKNowPlayingSnapshot *snap = [DKNowPlayingMonitor snapshotFromAdapterJSONLine:line];
-    // Preserve previous artwork, palette & favorite state if an incremental update omits them for the same track
-    if (snap && self.internalSnapshot &&
-        [snap.trackIdentityKey isEqualToString:self.internalSnapshot.trackIdentityKey]) {
+    if (snap) {
+        // Healthy output received from stream helper; reset restart backoff
+        self.streamRestartAttempts = 0;
+    }
+    // Preserve previous artwork, palette & confirmed favorite state if an incremental update omits them for the same track
+    BOOL sameTrack = (snap && self.internalSnapshot &&
+                      [snap.trackIdentityKey isEqualToString:self.internalSnapshot.trackIdentityKey]);
+    if (sameTrack) {
         if (!snap.artworkImage) {
             snap.artworkData = self.internalSnapshot.artworkData;
             snap.artworkImage = self.internalSnapshot.artworkImage;
@@ -645,14 +762,15 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         }
         if (!snap.favoriteWasExplicit) {
             snap.favorite = self.internalSnapshot.favorite;
+            snap.favoriteState = self.internalSnapshot.favoriteState;
         }
-    }
-
-    if (snap && !snap.favoriteWasExplicit) {
-        if (self.internalSnapshot && [snap.trackIdentityKey isEqualToString:self.internalSnapshot.trackIdentityKey]) {
-            snap.favorite = self.internalSnapshot.favorite;
+    } else if (snap && !snap.favoriteWasExplicit) {
+        if ([self.localFavoriteKeys containsObject:snap.trackIdentityKey]) {
+            snap.favorite = YES;
+            snap.favoriteState = 1;
         } else {
-            snap.favorite = [self.localFavoriteKeys containsObject:snap.trackIdentityKey];
+            snap.favorite = NO;
+            snap.favoriteState = -1;
         }
     }
 
@@ -660,9 +778,16 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 
     BOOL trackChanged = NO;
     if (snap && self.internalSnapshot) {
-        trackChanged = ![snap.trackIdentityKey isEqualToString:self.internalSnapshot.trackIdentityKey];
+        trackChanged = !sameTrack;
     } else if (snap != nil) {
         trackChanged = YES;
+    }
+
+    // Clear stale favorite refresh & optimistic locks on track switch or empty session
+    if (snap == nil || trackChanged) {
+        self.lastFavoriteRefreshTrackKey = nil;
+        self.optimisticFavLockUntil = 0.0;
+        self.optimisticFavTrackKey = nil;
     }
 
     // Suppress stale opposite-state playing/favorite frames right after user click so UI never jitters!
@@ -671,8 +796,13 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         snap.playing = self.optimisticPlayingValue;
         snap.playbackRate = snap.playing ? 1.0 : 0.0;
     }
-    if (snap && !trackChanged && now < self.optimisticFavLockUntil && snap.favorite != self.optimisticFavoriteValue) {
+    if (snap && !trackChanged &&
+        now < self.optimisticFavLockUntil &&
+        self.optimisticFavTrackKey != nil &&
+        [snap.trackIdentityKey isEqualToString:self.optimisticFavTrackKey] &&
+        snap.favorite != self.optimisticFavoriteValue) {
         snap.favorite = self.optimisticFavoriteValue;
+        snap.favoriteState = snap.favorite ? 1 : 0;
     }
 
     if (snap && [snap isEquivalentToSnapshot:self.internalSnapshot]) return;
@@ -716,6 +846,10 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         s.internalSnapshot = copy;
         s.optimisticPlayLockUntil = 0.0;
         s.optimisticFavLockUntil = 0.0;
+        s.optimisticFavTrackKey = nil;
+        if (!copy || trackChanged) {
+            s.lastFavoriteRefreshTrackKey = nil;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) m = weakSelf;
             if (!m) return;
@@ -725,6 +859,80 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
             }
         });
     });
+}
+
+- (BOOL)runAdapterSubprocessWithArguments:(NSArray<NSString *> *)args
+                           timeoutSeconds:(double)timeoutSec {
+    if (args.count == 0) return NO;
+    NSTask *task = [[NSTask alloc] init];
+    NSPipe *outPipe = [NSPipe pipe];
+    NSPipe *errPipe = [NSPipe pipe];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/perl"];
+    task.arguments = args;
+    task.standardOutput = outPipe;
+    task.standardError = errPipe;
+
+    dispatch_semaphore_t doneSem = dispatch_semaphore_create(0);
+    task.terminationHandler = ^(NSTask * _Nonnull finished) {
+        (void)finished;
+        dispatch_semaphore_signal(doneSem);
+    };
+
+    // Drain stdout & stderr concurrently so the child can never deadlock on a full pipe buffer
+    outPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle * _Nonnull handle) {
+        @try {
+            if (handle.availableData.length == 0) {
+                handle.readabilityHandler = nil;
+            }
+        } @catch (NSException *ignored) {
+            (void)ignored;
+            handle.readabilityHandler = nil;
+        }
+    };
+    errPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle * _Nonnull handle) {
+        @try {
+            if (handle.availableData.length == 0) {
+                handle.readabilityHandler = nil;
+            }
+        } @catch (NSException *ignored) {
+            (void)ignored;
+            handle.readabilityHandler = nil;
+        }
+    };
+
+    NSError *launchErr = nil;
+    if (![task launchAndReturnError:&launchErr]) {
+        task.terminationHandler = nil;
+        outPipe.fileHandleForReading.readabilityHandler = nil;
+        errPipe.fileHandleForReading.readabilityHandler = nil;
+        @try { [outPipe.fileHandleForReading closeFile]; } @catch (NSException *ignored) { (void)ignored; }
+        @try { [errPipe.fileHandleForReading closeFile]; } @catch (NSException *ignored) { (void)ignored; }
+        return NO;
+    }
+
+    int64_t ns = (int64_t)(fmax(0.1, timeoutSec) * (double)NSEC_PER_SEC);
+    long waitRes = dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, ns));
+    BOOL timedOut = (waitRes != 0);
+    if (timedOut) {
+        task.terminationHandler = nil;
+        pid_t pid = task.processIdentifier;
+        if (task.isRunning) {
+            [task terminate];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                if (task.isRunning && pid > 0) {
+                    kill(pid, SIGKILL);
+                }
+            });
+        }
+    }
+
+    outPipe.fileHandleForReading.readabilityHandler = nil;
+    errPipe.fileHandleForReading.readabilityHandler = nil;
+    @try { [outPipe.fileHandleForReading closeFile]; } @catch (NSException *ignored) { (void)ignored; }
+    @try { [errPipe.fileHandleForReading closeFile]; } @catch (NSException *ignored) { (void)ignored; }
+
+    return (!timedOut && task.terminationStatus == 0);
 }
 
 #pragma mark - Playback Commands
@@ -781,22 +989,12 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
             return;
         }
 
-        // 2. MediaRemoteAdapter perl bridge (`send <cmd>`)
+        // 2. MediaRemoteAdapter perl bridge (`send <cmd>`) with bounded timeout & drained pipes
         NSArray<NSString *> *args = [s adapterArgumentsForSubcommand:@[
             @"send", [NSString stringWithFormat:@"%ld", (long)command]
         ]];
-        if (args) {
-            NSTask *t = [[NSTask alloc] init];
-            t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/perl"];
-            t.arguments = args;
-            t.standardOutput = [NSPipe pipe];
-            t.standardError = [NSPipe pipe];
-            if ([t launchAndReturnError:nil]) {
-                [t waitUntilExit];
-                if (t.terminationStatus == 0) {
-                    return;
-                }
-            }
+        if (args && [s runAdapterSubprocessWithArguments:args timeoutSeconds:kDKAdapterCommandTimeoutSec]) {
+            return;
         }
 
         // 3. Fallback: synthetic HID media key if event posting is already permitted
@@ -833,14 +1031,7 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
             @"seek", [NSString stringWithFormat:@"%lld", (long long)micros]
         ]];
         if (args) {
-            NSTask *t = [[NSTask alloc] init];
-            t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/perl"];
-            t.arguments = args;
-            t.standardOutput = [NSPipe pipe];
-            t.standardError = [NSPipe pipe];
-            if ([t launchAndReturnError:nil]) {
-                [t waitUntilExit];
-            }
+            [s runAdapterSubprocessWithArguments:args timeoutSeconds:kDKAdapterCommandTimeoutSec];
         }
     });
 }
@@ -930,6 +1121,40 @@ static BOOL DKStringMatchesLikeControl(NSString *s) {
            [l containsString:@"喜欢歌曲"] || [l containsString:@"收藏歌曲"] || [l isEqualToString:@"thích"];
 }
 
+// Returns: 1 = explicitly liked, 0 = explicitly not liked, -1 = unknown / no state marker.
+// Matches whole dot-separated DOM class tokens so "unliked"/"inactive"/"uncollected"
+// never falsely trigger substring matches for "liked"/"active"/"collected".
+static NSInteger DKDOMClassListIndicatesLikeState(NSString *cls) {
+    if (cls.length == 0) return -1;
+    NSArray<NSString *> *tokens = [cls.lowercaseString componentsSeparatedByString:@"."];
+    BOOL sawPositive = NO;
+    for (NSString *raw in tokens) {
+        if (raw.length == 0) continue;
+        // Split hyphen/underscore sub-variants while preserving full token checks
+        if ([raw isEqualToString:@"unliked"] || [raw isEqualToString:@"not-liked"] ||
+            [raw isEqualToString:@"not_liked"] || [raw isEqualToString:@"inactive"] ||
+            [raw isEqualToString:@"is-inactive"] || [raw isEqualToString:@"uncollected"] ||
+            [raw isEqualToString:@"unchecked"] || [raw isEqualToString:@"unselected"] ||
+            [raw isEqualToString:@"dislike"] || [raw isEqualToString:@"disliked"] ||
+            [raw hasSuffix:@"-unliked"] || [raw hasSuffix:@"-inactive"] ||
+            [raw hasSuffix:@"-uncollected"] || [raw hasSuffix:@"-unchecked"] ||
+            [raw hasSuffix:@"-unselected"]) {
+            return 0;
+        }
+        if ([raw isEqualToString:@"active"] || [raw isEqualToString:@"is-active"] ||
+            [raw isEqualToString:@"collected"] || [raw isEqualToString:@"is-collected"] ||
+            [raw isEqualToString:@"liked"] || [raw isEqualToString:@"is-liked"] ||
+            [raw isEqualToString:@"checked"] || [raw isEqualToString:@"is-checked"] ||
+            [raw isEqualToString:@"selected"] || [raw isEqualToString:@"is-selected"] ||
+            [raw hasSuffix:@"-active"] || [raw hasSuffix:@"-collected"] ||
+            [raw hasSuffix:@"-liked"] || [raw hasSuffix:@"-checked"] ||
+            [raw hasSuffix:@"-selected"]) {
+            sawPositive = YES;
+        }
+    }
+    return sawPositive ? 1 : -1;
+}
+
 static AXUIElementRef _Nullable DKFindPressableLikeElementInTree(AXUIElementRef root,
                                                                  BOOL *outKnownState,
                                                                  BOOL *outIsLiked) CF_RETURNS_RETAINED {
@@ -955,22 +1180,18 @@ static AXUIElementRef _Nullable DKFindPressableLikeElementInTree(AXUIElementRef 
         if ([cls containsString:@"collect-heart"] || [cls containsString:@"collect-root"] ||
             [cls containsString:@"like-btn"] || [cls containsString:@"heart-btn"] ||
             [cls containsString:@"favorite-btn"]) {
-            BOOL liked = [cls containsString:@"active"] || [cls containsString:@"collected"] ||
-                         [cls containsString:@"liked"] || [cls containsString:@"checked"] ||
-                         [cls containsString:@"selected"];
-            if (outKnownState && liked) {
-                *outKnownState = YES;
-                if (outIsLiked) *outIsLiked = YES;
-            }
+            NSInteger likeState = DKDOMClassListIndicatesLikeState(cls);
             // Walk up to nearest ancestor supporting AXPress (SodaMusic's collect-root parent AXGroup cls=button)
             AXUIElementRef cur = (AXUIElementRef)CFRetain(el);
             for (int up = 0; up < 5 && cur; ++up) {
-                NSString *cCls = DKNowPlayingAXClassList(cur);
-                if ([cCls containsString:@"active"] || [cCls containsString:@"collected"] || [cCls containsString:@"liked"]) {
-                    if (outKnownState) *outKnownState = YES;
-                    if (outIsLiked) *outIsLiked = YES;
+                if (likeState < 0 && up > 0) {
+                    likeState = DKDOMClassListIndicatesLikeState(DKNowPlayingAXClassList(cur));
                 }
                 if (DKNowPlayingAXHasAction(cur, (__bridge NSString *)kAXPressAction)) {
+                    if (likeState >= 0) {
+                        if (outKnownState) *outKnownState = YES;
+                        if (outIsLiked) *outIsLiked = (likeState == 1);
+                    }
                     return cur;
                 }
                 CFTypeRef p = NULL;
@@ -1137,14 +1358,14 @@ static AXUIElementRef _Nullable DKFindPressableLikeElementInTree(AXUIElementRef 
                              "    try\n"
                              "      return loved of current track\n"
                              "    on error\n"
-                             "      return false\n"
+                             "      return missing value\n"
                              "    end try\n"
                              "  end try\n"
                              "end tell";
             NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
             NSDictionary *err = nil;
             NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
-            if (res && !err) {
+            if (res && !err && res.descriptorType == typeBoolean) {
                 known = YES;
                 isFav = res.booleanValue;
             }
@@ -1155,10 +1376,12 @@ static AXUIElementRef _Nullable DKFindPressableLikeElementInTree(AXUIElementRef 
         if (!known) return;
         dispatch_async(s.workerQueue, ^{
             if (!s.internalSnapshot || ![s.internalSnapshot.trackIdentityKey isEqualToString:trackKey]) return;
-            if (CACurrentMediaTime() < s.optimisticFavLockUntil) return;
+            if (CACurrentMediaTime() < s.optimisticFavLockUntil &&
+                [trackKey isEqualToString:s.optimisticFavTrackKey ?: @""]) return;
             [s persistLocalFavorite:isFav forTrackKey:trackKey];
-            if (s.internalSnapshot.favorite == isFav) return;
+            if (s.internalSnapshot.favoriteState == (isFav ? 1 : 0) && s.internalSnapshot.favorite == isFav) return;
             s.internalSnapshot.favorite = isFav;
+            s.internalSnapshot.favoriteState = isFav ? 1 : 0;
             DKNowPlayingSnapshot *pub = [s.internalSnapshot copy];
             dispatch_async(dispatch_get_main_queue(), ^{
                 s.currentSnapshot = pub;
@@ -1177,16 +1400,19 @@ static AXUIElementRef _Nullable DKFindPressableLikeElementInTree(AXUIElementRef 
     BOOL nextFav = !cur.favorite;
     DKNowPlayingSnapshot *opt = [cur copy];
     opt.favorite = nextFav;
+    opt.favoriteState = nextFav ? 1 : 0;
     self.currentSnapshot = opt;
 
     NSString *bid = opt.preferredBundleIdentifier;
     NSString *trackKey = [opt.trackIdentityKey copy];
     dispatch_async(self.workerQueue, ^{
         self.optimisticFavoriteValue = nextFav;
+        self.optimisticFavTrackKey = trackKey;
         self.optimisticFavLockUntil = CACurrentMediaTime() + 1.4;
         [self persistLocalFavorite:nextFav forTrackKey:trackKey];
-        if (self.internalSnapshot) {
+        if (self.internalSnapshot && [self.internalSnapshot.trackIdentityKey isEqualToString:trackKey]) {
             self.internalSnapshot.favorite = nextFav;
+            self.internalSnapshot.favoriteState = nextFav ? 1 : 0;
         }
     });
 

@@ -7,6 +7,13 @@ import argparse
 import datetime
 import os
 import re
+import sys
+
+SEMVER_RE = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$"
+)
 
 
 def main():
@@ -17,7 +24,14 @@ def main():
     p.add_argument("--date", default=datetime.date.today().isoformat())
     args = p.parse_args()
 
-    version = args.version.lstrip("v")
+    raw_ver = args.version
+    if "\n" in raw_ver or "\r" in raw_ver:
+        sys.exit(f"Invalid version: {raw_ver!r}")
+    version = raw_ver
+    if version.startswith("v"):
+        version = version[1:]
+    if not SEMVER_RE.fullmatch(version):
+        sys.exit(f"Invalid SemVer version: {raw_ver!r}")
     with open(args.notes_file, "r", encoding="utf-8") as f:
         notes = f.read().strip()
 

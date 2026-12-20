@@ -125,6 +125,31 @@ static BOOL DKIsRectOffscreenParked(CGRect winRect, NSArray<NSValue *> *screensQ
 }
 
 static NSString * const kDKParkedWindowsRecoveryKey = @"dk.parked-windows-recovery";
+static NSString * const kDKHiddenAppsRecoveryKey = @"dk.hidden-apps-recovery";
+static const NSInteger kDKMaxRestoreRetries = 5;
+static const NSInteger kDKMaxWindowCountScan = 32;
+
+static BOOL DKVerifyOriginNearTarget(CGPoint actual, CGPoint target, CGFloat tol) {
+    return (fabs(actual.x - target.x) <= tol && fabs(actual.y - target.y) <= tol);
+}
+
+static CGPoint DKClampOriginToVisibleScreens(CGRect origRect, NSArray<NSValue *> *screensQuartz) {
+    if (screensQuartz.count == 0) return origRect.origin;
+    CGFloat minVisible = 40.0;
+    for (NSValue *v in screensQuartz) {
+        CGRect sr = NSRectToCGRect(v.rectValue);
+        CGRect inter = CGRectIntersection(origRect, sr);
+        if (!CGRectIsNull(inter) && inter.size.width >= minVisible && inter.size.height >= minVisible) {
+            return origRect.origin;
+        }
+    }
+    CGRect primary = NSRectToCGRect(screensQuartz.firstObject.rectValue);
+    CGFloat maxX = MAX(primary.origin.x, CGRectGetMaxX(primary) - MIN(origRect.size.width, primary.size.width));
+    CGFloat maxY = MAX(primary.origin.y, CGRectGetMaxY(primary) - MIN(origRect.size.height, primary.size.height));
+    CGFloat x = MIN(MAX(origRect.origin.x, primary.origin.x), maxX);
+    CGFloat y = MIN(MAX(origRect.origin.y, primary.origin.y), maxY);
+    return CGPointMake(x, y);
+}
 
 static BOOL DKAXIsMinimizeButtonElement(AXUIElementRef el) {
     if (!el) return NO;
@@ -244,8 +269,10 @@ static BOOL DKWindowBoundsFromCGList(CGWindowID wid, CGRect *outRect) {
     return found;
 }
 
-static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid, NSSet<NSNumber *> * _Nullable excludedWIDs) {
-    if (pid <= 0) return 0;
+static NSInteger DKCountVisibleStandardWindowsForPIDLimit(pid_t pid,
+                                                            NSSet<NSNumber *> * _Nullable excludedWIDs,
+                                                            NSInteger limit) {
+    if (pid <= 0 || limit <= 0) return 0;
     CFArrayRef list = CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID
@@ -277,6 +304,7 @@ static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid, NSSet<NSNumber *
 
     // Intersect live on-screen CGWindowIDs with real non-minimized AXWindows so auxiliary
     // Apple helper/backdrop windows never inflate a single-window app into multi-window mode.
+    // Cap scan count and early-exit once `limit` is reached to keep main-thread AX IPC bounded.
     AXUIElementRef appEl = AXUIElementCreateApplication(pid);
     AXUIElementSetMessagingTimeout(appEl, 0.12f);
     CFTypeRef winsVal = NULL;
@@ -285,9 +313,11 @@ static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid, NSSet<NSNumber *
         if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
             axCount = 0;
             CFArrayRef arr = (CFArrayRef)winsVal;
-            CFIndex n = CFArrayGetCount(arr);
+            CFIndex n = MIN(CFArrayGetCount(arr), (CFIndex)kDKMaxWindowCountScan);
             for (CFIndex i = 0; i < n; ++i) {
                 AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                CGWindowID wid = DKWindowIDFromAXWindow(w);
+                if (wid == kCGNullWindowID || ![onScreenWIDs containsObject:@(wid)]) continue;
                 if (DKAXCopyBool(w, kAXMinimizedAttribute)) continue;
                 NSString *subrole = DKAXCopyString(w, kAXSubroleAttribute);
                 if (subrole.length > 0 &&
@@ -295,9 +325,9 @@ static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid, NSSet<NSNumber *
                     ![subrole isEqualToString:@"AXDialog"]) {
                     continue;
                 }
-                CGWindowID wid = DKWindowIDFromAXWindow(w);
-                if (wid != kCGNullWindowID && [onScreenWIDs containsObject:@(wid)]) {
-                    axCount++;
+                axCount++;
+                if (axCount >= limit) {
+                    break;
                 }
             }
         }
@@ -308,7 +338,11 @@ static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid, NSSet<NSNumber *
     if (axCount >= 0) {
         return axCount;
     }
-    return (NSInteger)onScreenWIDs.count;
+    return MIN((NSInteger)onScreenWIDs.count, limit);
+}
+
+static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid, NSSet<NSNumber *> * _Nullable excludedWIDs) {
+    return DKCountVisibleStandardWindowsForPIDLimit(pid, excludedWIDs, 2);
 }
 
 @implementation DKMinimizedWindowEntry
@@ -333,6 +367,7 @@ static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid, NSSet<NSNumber *
     _Atomic(BOOL) _tapActive;
     os_unfair_lock _tapLock;
     os_unfair_lock _cacheLock;
+    os_unfair_lock _recoveryLock;
     CFMachPortRef _eventTap;
     CFRunLoopRef _tapRunLoop;
     CFTimeInterval _swallowMouseUpUntil;
@@ -343,6 +378,9 @@ static NSInteger DKCountVisibleStandardWindowsForPID(pid_t pid, NSSet<NSNumber *
 @property (nonatomic, strong) NSMutableArray<DKMinimizedWindowEntry *> *entries;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *inFlightWindowIDs;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *parkedWindowIDs;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *pendingRecoveryByWID;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *hiddenAppsRecoveryByPID;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *restoreRetryCountByWID;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, DKCachedMinButtonInfo *> *buttonCacheByWID;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSValue *> *recentBoundsByWID;
 @property (nonatomic, strong) NSThread *tapThread;
@@ -365,11 +403,15 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         _entries = [NSMutableArray array];
         _inFlightWindowIDs = [NSMutableSet set];
         _parkedWindowIDs = [NSMutableSet set];
+        _pendingRecoveryByWID = [NSMutableDictionary dictionary];
+        _hiddenAppsRecoveryByPID = [NSMutableDictionary dictionary];
+        _restoreRetryCountByWID = [NSMutableDictionary dictionary];
         _buttonCacheByWID = [NSMutableDictionary dictionary];
         _recentBoundsByWID = [NSMutableDictionary dictionary];
         _syncQueue = dispatch_queue_create("com.william.cove.minimize-sync", DISPATCH_QUEUE_SERIAL);
         _tapLock = OS_UNFAIR_LOCK_INIT;
         _cacheLock = OS_UNFAIR_LOCK_INIT;
+        _recoveryLock = OS_UNFAIR_LOCK_INIT;
         atomic_init(&_tapActive, NO);
     }
     return self;
@@ -450,6 +492,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                     [s startEventTapThread];
                 }
             });
+            [s recoverOrphanedParkedWindowsOnQueue];
         }
         [s syncExternalMinimizedWindowsOnQueue];
     });
@@ -486,33 +529,57 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     [self stopEventTapThread];
     [self.genieOverlay cancelAll];
 
-    // Safety guarantee: restore ALL apps hidden or windows parked by Cove
-    // so quitting Cove NEVER leaves a user's window hidden or off-screen!
+    // Safety guarantee: restore ALL apps hidden or windows parked by Cove.
+    // Only discard recovery records after verified restoration (or when target is conclusively gone);
+    // retain any failed records in NSUserDefaults so next launch / AX regain can retry!
+    NSArray<NSValue *> *screens = DKCurrentQuartzScreens();
     for (DKMinimizedWindowEntry *entry in [self.entries copy]) {
         if (entry.hiddenByAppHide && entry.ownerPID > 0) {
             if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
                 [self.delegate windowMinimizeManager:self didChangeHiddenByMinimize:NO forPID:entry.ownerPID];
             }
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:entry.ownerPID];
-            if (app && !app.isTerminated && app.isHidden) {
-                [app unhide];
+            BOOL bundleMatches = (entry.bundleIdentifier.length == 0 ||
+                                  [app.bundleIdentifier ?: @"" isEqualToString:entry.bundleIdentifier]);
+            BOOL cleared = NO;
+            if (!app || app.isTerminated || !bundleMatches || !app.isHidden) {
+                cleared = YES;
+            } else if ([app unhide]) {
+                cleared = YES;
+            }
+            if (cleared) {
+                os_unfair_lock_lock(&_recoveryLock);
+                [self.hiddenAppsRecoveryByPID removeObjectForKey:@(entry.ownerPID)];
+                os_unfair_lock_unlock(&_recoveryLock);
             }
         } else if (entry.hiddenByOffscreenPark && entry.ownerPID > 0 && entry.windowID != kCGNullWindowID) {
-            AXUIElementRef axWin = [self copyAXWindowForPID:entry.ownerPID
-                                                   windowID:entry.windowID
-                                             expectedBounds:CGRectZero
-                                                    timeout:0.15f];
-            if (axWin) {
-                DKAXSetPosition(axWin, entry.originalQuartzRect.origin);
-                CFRelease(axWin);
+            BOOL gone = NO;
+            BOOL restored = [self restoreParkedWindowVerifiedWithPID:entry.ownerPID
+                                                            windowID:entry.windowID
+                                                    bundleIdentifier:entry.bundleIdentifier
+                                                        originalRect:entry.originalQuartzRect
+                                                          parkedPoint:entry.parkedQuartzPoint
+                                                             screens:screens
+                                                  outConclusiveGone:&gone];
+            if (restored || gone) {
+                [self markWindowID:entry.windowID parked:NO];
+                os_unfair_lock_lock(&_recoveryLock);
+                [self.pendingRecoveryByWID removeObjectForKey:@(entry.windowID)];
+                [self.restoreRetryCountByWID removeObjectForKey:@(entry.windowID)];
+                os_unfair_lock_unlock(&_recoveryLock);
+            } else {
+                // Keep recovery record persisted for next launch!
+                [self recordPendingRecoveryForWindowID:entry.windowID
+                                                   pid:entry.ownerPID
+                                      bundleIdentifier:entry.bundleIdentifier
+                                          originalRect:entry.originalQuartzRect
+                                           parkedPoint:entry.parkedQuartzPoint
+                                               retries:0];
             }
         }
     }
-    os_unfair_lock_lock(&_cacheLock);
-    [self.parkedWindowIDs removeAllObjects];
-    os_unfair_lock_unlock(&_cacheLock);
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:kDKParkedWindowsRecoveryKey];
     [self.entries removeAllObjects];
+    [self persistParkedWindowsRecovery];
 }
 
 #pragma mark - Lightweight Dedicated EventTap Thread
@@ -717,51 +784,284 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     os_unfair_lock_unlock(&_cacheLock);
 }
 
-- (void)persistParkedWindowsRecovery {
-    NSMutableArray<NSDictionary *> *saved = [NSMutableArray array];
-    for (DKMinimizedWindowEntry *e in self.entries) {
-        if (!e.hiddenByOffscreenPark || e.windowID == kCGNullWindowID || e.ownerPID <= 0) continue;
-        [saved addObject:@{
-            @"wid": @(e.windowID),
-            @"pid": @(e.ownerPID),
-            @"origX": @(e.originalQuartzRect.origin.x),
-            @"origY": @(e.originalQuartzRect.origin.y),
-            @"parkX": @(e.parkedQuartzPoint.x),
-            @"parkY": @(e.parkedQuartzPoint.y),
-        }];
-    }
-    if (saved.count > 0) {
-        [NSUserDefaults.standardUserDefaults setObject:saved forKey:kDKParkedWindowsRecoveryKey];
-    } else {
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:kDKParkedWindowsRecoveryKey];
+- (NSDictionary *)recoveryDictForWindowID:(CGWindowID)wid
+                                      pid:(pid_t)pid
+                         bundleIdentifier:(nullable NSString *)bid
+                             originalRect:(CGRect)origRect
+                              parkedPoint:(CGPoint)parkPt
+                                  retries:(NSInteger)retries {
+    return @{
+        @"wid": @(wid),
+        @"pid": @(pid),
+        @"bid": bid ?: @"",
+        @"origX": @(origRect.origin.x),
+        @"origY": @(origRect.origin.y),
+        @"origW": @(origRect.size.width),
+        @"origH": @(origRect.size.height),
+        @"parkX": @(parkPt.x),
+        @"parkY": @(parkPt.y),
+        @"retries": @(MAX(0, retries)),
+    };
+}
+
+- (void)recordPendingRecoveryForWindowID:(CGWindowID)wid
+                                     pid:(pid_t)pid
+                        bundleIdentifier:(nullable NSString *)bid
+                            originalRect:(CGRect)origRect
+                             parkedPoint:(CGPoint)parkPt
+                                 retries:(NSInteger)retries {
+    if (wid == kCGNullWindowID || pid <= 0) return;
+    NSDictionary *rec = [self recoveryDictForWindowID:wid
+                                                  pid:pid
+                                     bundleIdentifier:bid
+                                         originalRect:origRect
+                                          parkedPoint:parkPt
+                                              retries:retries];
+    os_unfair_lock_lock(&_recoveryLock);
+    self.pendingRecoveryByWID[@(wid)] = rec;
+    os_unfair_lock_unlock(&_recoveryLock);
+}
+
+- (void)recordHiddenAppRecoveryForPID:(pid_t)pid bundleIdentifier:(nullable NSString *)bid {
+    if (pid <= 0) return;
+    os_unfair_lock_lock(&_recoveryLock);
+    self.hiddenAppsRecoveryByPID[@(pid)] = @{
+        @"pid": @(pid),
+        @"bid": bid ?: @"",
+        @"hiddenAt": @(CFAbsoluteTimeGetCurrent()),
+    };
+    os_unfair_lock_unlock(&_recoveryLock);
+    [self persistParkedWindowsRecovery];
+}
+
+- (void)clearHiddenAppRecoveryForPID:(pid_t)pid {
+    if (pid <= 0) return;
+    os_unfair_lock_lock(&_recoveryLock);
+    BOOL had = (self.hiddenAppsRecoveryByPID[@(pid)] != nil);
+    [self.hiddenAppsRecoveryByPID removeObjectForKey:@(pid)];
+    os_unfair_lock_unlock(&_recoveryLock);
+    if (had) {
+        [self persistParkedWindowsRecovery];
     }
 }
 
+- (BOOL)restoreParkedWindowVerifiedWithPID:(pid_t)pid
+                                  windowID:(CGWindowID)wid
+                          bundleIdentifier:(nullable NSString *)bid
+                              originalRect:(CGRect)origRect
+                               parkedPoint:(CGPoint)parkPt
+                                   screens:(NSArray<NSValue *> *)screens
+                         outConclusiveGone:(BOOL *)outGone {
+    if (outGone) *outGone = NO;
+    if (wid == kCGNullWindowID || pid <= 0) {
+        if (outGone) *outGone = YES;
+        return NO;
+    }
+
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app || app.isTerminated) {
+        if (outGone) *outGone = YES;
+        return NO;
+    }
+    if (bid.length > 0 && app.bundleIdentifier.length > 0 && ![app.bundleIdentifier isEqualToString:bid]) {
+        // PID was reused by a different process after termination/relaunch.
+        if (outGone) *outGone = YES;
+        return NO;
+    }
+
+    CGRect curB = CGRectZero;
+    BOOL hasCGBounds = DKWindowBoundsFromCGList(wid, &curB);
+    if (!AXIsProcessTrusted()) {
+        // Permission revoked: keep recovery record intact for later retry.
+        return NO;
+    }
+
+    if (hasCGBounds &&
+        !DKIsRectOffscreenParked(curB, screens) &&
+        (fabs(curB.origin.x - parkPt.x) > 32.0 || fabs(curB.origin.y - parkPt.y) > 48.0)) {
+        // Already moved back onto a visible screen outside the parked corner.
+        return YES;
+    }
+
+    AXUIElementRef axWin = [self copyAXWindowForPID:pid windowID:wid expectedBounds:CGRectZero timeout:0.15f];
+    if (!axWin) {
+        if (!hasCGBounds) {
+            // Confirm whether the window actually still exists; if neither CG nor AX sees it, it was closed.
+            if (outGone) *outGone = YES;
+        }
+        return NO;
+    }
+
+    CGRect effectiveRect = origRect;
+    if (effectiveRect.size.width < 10.0 || effectiveRect.size.height < 10.0) {
+        if (hasCGBounds) {
+            effectiveRect.size = curB.size;
+        } else {
+            effectiveRect.size = CGSizeMake(640.0, 480.0);
+        }
+    }
+    CGPoint targetOrigin = DKClampOriginToVisibleScreens(effectiveRect, screens);
+    BOOL setOK = DKAXSetPosition(axWin, targetOrigin);
+    BOOL verified = NO;
+    if (setOK) {
+        CGRect readBack = CGRectZero;
+        BOOL gotActual = DKAXCopyRect(axWin, &readBack);
+        if (!gotActual) {
+            gotActual = DKWindowBoundsFromCGList(wid, &readBack);
+        }
+        if (gotActual) {
+            verified = DKVerifyOriginNearTarget(readBack.origin, targetOrigin, 24.0) ||
+                       !DKIsRectOffscreenParked(readBack, screens);
+        }
+    }
+    if (verified) {
+        AXUIElementSetAttributeValue(axWin, kAXMainAttribute, kCFBooleanTrue);
+        AXUIElementPerformAction(axWin, kAXRaiseAction);
+    }
+    CFRelease(axWin);
+    return (setOK && verified);
+}
+
+- (void)persistParkedWindowsRecovery {
+    NSMutableDictionary<NSNumber *, NSDictionary *> *mergedParked = [NSMutableDictionary dictionary];
+    NSMutableArray<NSDictionary *> *hiddenList = [NSMutableArray array];
+
+    NSArray<DKMinimizedWindowEntry *> *entrySnapshot = nil;
+    if (NSThread.isMainThread) {
+        entrySnapshot = [self.entries copy];
+    }
+
+    os_unfair_lock_lock(&_recoveryLock);
+    // Start with any pending/in-flight recovery records (including failed restores retained for retry)
+    [mergedParked addEntriesFromDictionary:self.pendingRecoveryByWID];
+    if (entrySnapshot) {
+        for (DKMinimizedWindowEntry *e in entrySnapshot) {
+            if (!e.hiddenByOffscreenPark || e.windowID == kCGNullWindowID || e.ownerPID <= 0) continue;
+            NSInteger retries = [self.restoreRetryCountByWID[@(e.windowID)] integerValue];
+            mergedParked[@(e.windowID)] = [self recoveryDictForWindowID:e.windowID
+                                                                    pid:e.ownerPID
+                                                       bundleIdentifier:e.bundleIdentifier
+                                                           originalRect:e.originalQuartzRect
+                                                            parkedPoint:e.parkedQuartzPoint
+                                                                retries:retries];
+        }
+    }
+    [hiddenList addObjectsFromArray:self.hiddenAppsRecoveryByPID.allValues];
+
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (mergedParked.count > 0) {
+        [defaults setObject:mergedParked.allValues forKey:kDKParkedWindowsRecoveryKey];
+    } else {
+        [defaults removeObjectForKey:kDKParkedWindowsRecoveryKey];
+    }
+    if (hiddenList.count > 0) {
+        [defaults setObject:hiddenList forKey:kDKHiddenAppsRecoveryKey];
+    } else {
+        [defaults removeObjectForKey:kDKHiddenAppsRecoveryKey];
+    }
+    os_unfair_lock_unlock(&_recoveryLock);
+}
+
 - (void)recoverOrphanedParkedWindowsOnQueue {
-    NSArray<NSDictionary *> *saved = [NSUserDefaults.standardUserDefaults arrayForKey:kDKParkedWindowsRecoveryKey];
-    if (saved.count == 0) return;
-    for (NSDictionary *rec in saved) {
+    os_unfair_lock_lock(&_recoveryLock);
+    NSArray<NSDictionary *> *savedParked = [[NSUserDefaults.standardUserDefaults arrayForKey:kDKParkedWindowsRecoveryKey] copy];
+    NSArray<NSDictionary *> *savedHidden = [[NSUserDefaults.standardUserDefaults arrayForKey:kDKHiddenAppsRecoveryKey] copy];
+    // Hydrate in-memory dictionaries only for entries not already tracked
+    for (NSDictionary *rec in savedParked) {
+        if (![rec isKindOfClass:[NSDictionary class]]) continue;
+        CGWindowID wid = (CGWindowID)[rec[@"wid"] unsignedIntValue];
+        if (wid != kCGNullWindowID && !self.pendingRecoveryByWID[@(wid)]) {
+            self.pendingRecoveryByWID[@(wid)] = rec;
+        }
+    }
+    for (NSDictionary *rec in savedHidden) {
+        if (![rec isKindOfClass:[NSDictionary class]]) continue;
+        pid_t pid = (pid_t)[rec[@"pid"] intValue];
+        if (pid > 0 && !self.hiddenAppsRecoveryByPID[@(pid)]) {
+            self.hiddenAppsRecoveryByPID[@(pid)] = rec;
+        }
+    }
+    os_unfair_lock_unlock(&_recoveryLock);
+
+    if (savedParked.count == 0 && savedHidden.count == 0) return;
+
+    NSArray<NSValue *> *screens = DKCurrentQuartzScreens();
+    BOOL needsRetry = NO;
+
+    for (NSDictionary *rec in savedParked) {
         if (![rec isKindOfClass:[NSDictionary class]]) continue;
         CGWindowID wid = (CGWindowID)[rec[@"wid"] unsignedIntValue];
         pid_t pid = (pid_t)[rec[@"pid"] intValue];
+        NSString *bid = [rec[@"bid"] isKindOfClass:[NSString class]] ? rec[@"bid"] : @"";
         CGFloat origX = [rec[@"origX"] doubleValue];
         CGFloat origY = [rec[@"origY"] doubleValue];
+        CGFloat origW = [rec[@"origW"] doubleValue];
+        CGFloat origH = [rec[@"origH"] doubleValue];
         CGFloat parkX = [rec[@"parkX"] doubleValue];
         CGFloat parkY = [rec[@"parkY"] doubleValue];
+        NSInteger retries = [rec[@"retries"] integerValue];
         if (wid == kCGNullWindowID || pid <= 0) continue;
-        CGRect curB = CGRectZero;
-        if (!DKWindowBoundsFromCGList(wid, &curB)) continue;
-        if (fabs(curB.origin.x - parkX) <= 32.0 && fabs(curB.origin.y - parkY) <= 48.0) {
-            AXUIElementRef axWin = [self copyAXWindowForPID:pid windowID:wid expectedBounds:CGRectZero timeout:0.15f];
-            if (axWin) {
-                DKAXSetPosition(axWin, CGPointMake(origX, origY));
-                CFRelease(axWin);
+
+        CGRect origRect = CGRectMake(origX, origY, MAX(0.0, origW), MAX(0.0, origH));
+        BOOL gone = NO;
+        BOOL restored = [self restoreParkedWindowVerifiedWithPID:pid
+                                                        windowID:wid
+                                                bundleIdentifier:bid
+                                                    originalRect:origRect
+                                                     parkedPoint:CGPointMake(parkX, parkY)
+                                                         screens:screens
+                                               outConclusiveGone:&gone];
+        os_unfair_lock_lock(&_recoveryLock);
+        if (restored || gone) {
+            [self.pendingRecoveryByWID removeObjectForKey:@(wid)];
+            [self.restoreRetryCountByWID removeObjectForKey:@(wid)];
+        } else {
+            NSInteger nextRetries = retries + 1;
+            NSMutableDictionary *updated = [rec mutableCopy];
+            updated[@"retries"] = @(nextRetries);
+            self.pendingRecoveryByWID[@(wid)] = updated;
+            self.restoreRetryCountByWID[@(wid)] = @(nextRetries);
+            if (nextRetries < kDKMaxRestoreRetries) {
+                needsRetry = YES;
             }
         }
+        os_unfair_lock_unlock(&_recoveryLock);
     }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:kDKParkedWindowsRecoveryKey];
-    });
+
+    for (NSDictionary *rec in savedHidden) {
+        if (![rec isKindOfClass:[NSDictionary class]]) continue;
+        pid_t pid = (pid_t)[rec[@"pid"] intValue];
+        NSString *bid = [rec[@"bid"] isKindOfClass:[NSString class]] ? rec[@"bid"] : @"";
+        if (pid <= 0) continue;
+
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        BOOL cleared = NO;
+        if (!app || app.isTerminated) {
+            cleared = YES;
+        } else if (bid.length > 0 && app.bundleIdentifier.length > 0 && ![app.bundleIdentifier isEqualToString:bid]) {
+            cleared = YES; // PID reused by another app
+        } else if (!app.isHidden) {
+            cleared = YES; // Already unhidden externally
+        } else if ([app unhide]) {
+            cleared = YES;
+        }
+        if (cleared) {
+            os_unfair_lock_lock(&_recoveryLock);
+            [self.hiddenAppsRecoveryByPID removeObjectForKey:@(pid)];
+            os_unfair_lock_unlock(&_recoveryLock);
+        }
+    }
+
+    [self persistParkedWindowsRecovery];
+
+    if (needsRetry && self.running && AXIsProcessTrusted()) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1200 * NSEC_PER_MSEC)), self.syncQueue, ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || !s.running) return;
+            [s recoverOrphanedParkedWindowsOnQueue];
+        });
+    }
 }
 
 + (CGPoint)computeOffscreenParkPointForWindowRect:(CGRect)winRect
@@ -860,8 +1160,20 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     CGPoint candidates[2] = { primaryPark, altPark };
     BOOL parked = NO;
     CGPoint settledPt = primaryPark;
+    NSRunningApplication *targetApp = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSString *targetBID = targetApp.bundleIdentifier ?: @"";
 
     for (int i = 0; i < 2; ++i) {
+        // Persist recovery record BEFORE moving the window off-screen so a crash
+        // mid-AXSetPosition never strands the window without recovery metadata.
+        [self recordPendingRecoveryForWindowID:wid
+                                           pid:pid
+                              bundleIdentifier:targetBID
+                                  originalRect:origRect
+                                   parkedPoint:candidates[i]
+                                       retries:0];
+        [self persistParkedWindowsRecovery];
+
         if (DKAXSetPosition(axWin, candidates[i])) {
             CGRect actualRect = CGRectZero;
             if (!DKAXCopyRect(axWin, &actualRect)) {
@@ -870,14 +1182,32 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
             if (DKIsRectOffscreenParked(actualRect, screens)) {
                 settledPt = actualRect.origin;
                 parked = YES;
+                [self recordPendingRecoveryForWindowID:wid
+                                                   pid:pid
+                                      bundleIdentifier:targetBID
+                                          originalRect:origRect
+                                           parkedPoint:settledPt
+                                               retries:0];
+                [self persistParkedWindowsRecovery];
                 break;
             }
         }
     }
 
     if (!parked) {
-        // Restore cleanly if neither corner was accepted by this non-standard window
-        DKAXSetPosition(axWin, origRect.origin);
+        // Restore cleanly if neither corner was accepted by this non-standard window.
+        // Only clear the planned recovery record after verifying the window is back on-screen.
+        BOOL backOK = DKAXSetPosition(axWin, origRect.origin);
+        CGRect readBack = CGRectZero;
+        BOOL verifiedBack = backOK && ((DKAXCopyRect(axWin, &readBack) || DKWindowBoundsFromCGList(wid, &readBack)) &&
+                                       (DKVerifyOriginNearTarget(readBack.origin, origRect.origin, 24.0) ||
+                                        !DKIsRectOffscreenParked(readBack, screens)));
+        if (verifiedBack) {
+            os_unfair_lock_lock(&_recoveryLock);
+            [self.pendingRecoveryByWID removeObjectForKey:@(wid)];
+            os_unfair_lock_unlock(&_recoveryLock);
+            [self persistParkedWindowsRecovery];
+        }
     }
     CFRelease(axWin);
 
@@ -1535,6 +1865,7 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
 
         BOOL hiddenCleanly = NO;
         if (useAppHide) {
+            [s recordHiddenAppRecoveryForPID:pid bundleIdentifier:entry.bundleIdentifier];
             BOOL hid = [app hide];
             if (!hid) {
                 AXUIElementRef appEl = AXUIElementCreateApplication(pid);
@@ -1545,6 +1876,7 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
             if (hid || app.isHidden) {
                 hiddenCleanly = YES;
             } else {
+                [s clearHiddenAppRecoveryForPID:pid];
                 // macOS refused hiding the sole remaining visible app on the desktop -> seamlessly
                 // promote to 1px outer-corner AX parking so Cove STILL finishes Metal Genie without Stock Dock!
                 entry.hiddenByAppHide = NO;
@@ -1636,10 +1968,27 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
                 entry.hiddenByAppHide = NO;
                 entry.hiddenByOffscreenPark = NO;
                 [self markWindowID:entry.windowID parked:NO];
+                os_unfair_lock_lock(&_recoveryLock);
+                [self.pendingRecoveryByWID removeObjectForKey:@(entry.windowID)];
+                [self.restoreRetryCountByWID removeObjectForKey:@(entry.windowID)];
+                os_unfair_lock_unlock(&_recoveryLock);
+                [self persistParkedWindowsRecovery];
                 coveOwnsRestore = NO;
             }
             CFRelease(checkWin);
         }
+    }
+
+    // Retain recovery metadata until revealRealWindowForEntry:app: confirms restoration
+    // so a crash during the reverse animation NEVER discards recovery coordinates.
+    if (entry.hiddenByOffscreenPark) {
+        [self recordPendingRecoveryForWindowID:entry.windowID
+                                           pid:entry.ownerPID
+                              bundleIdentifier:entry.bundleIdentifier
+                                  originalRect:entry.originalQuartzRect
+                                   parkedPoint:entry.parkedQuartzPoint
+                                       retries:0];
+        [self persistParkedWindowsRecovery];
     }
 
     CGRect tileRectQ = [self.delegate respondsToSelector:@selector(windowMinimizeManager:targetQuartzRectForEntry:)]
@@ -1653,8 +2002,14 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
         if (tmp) imgCG = CGImageRetain(tmp);
     }
 
-    // Remove tile smoothly as window restores
-    [self removeEntryLocally:entry animated:YES];
+    // Remove tile smoothly as window restores (keep recovery persisted until verified!)
+    [self.entries removeObject:entry];
+    if (!entry.hiddenByOffscreenPark && !entry.hiddenByAppHide) {
+        [self persistParkedWindowsRecovery];
+    }
+    if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didRemoveEntryWithWindowID:animated:)]) {
+        [self.delegate windowMinimizeManager:self didRemoveEntryWithWindowID:entry.windowID animated:YES];
+    }
 
     if (!coveOwnsRestore || !imgCG || tileRectQ.size.width < 2.0 || entry.originalQuartzRect.size.width < 20.0) {
         if (imgCG) CGImageRelease(imgCG);
@@ -1704,20 +2059,71 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
         [self.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
         [self.delegate windowMinimizeManager:self didChangeHiddenByMinimize:NO forPID:entry.ownerPID];
     }
-    if (entry.hiddenByOffscreenPark) {
-        [self markWindowID:entry.windowID parked:NO];
-        [self persistParkedWindowsRecovery];
+    if (!app || app.isTerminated) {
+        if (entry.hiddenByOffscreenPark) {
+            [self markWindowID:entry.windowID parked:NO];
+            os_unfair_lock_lock(&_recoveryLock);
+            [self.pendingRecoveryByWID removeObjectForKey:@(entry.windowID)];
+            [self.restoreRetryCountByWID removeObjectForKey:@(entry.windowID)];
+            os_unfair_lock_unlock(&_recoveryLock);
+            [self persistParkedWindowsRecovery];
+        } else if (entry.hiddenByAppHide) {
+            [self clearHiddenAppRecoveryForPID:entry.ownerPID];
+        }
+        return;
     }
-    if (!app || app.isTerminated) return;
     if (entry.hiddenByAppHide) {
-        [app unhide];
+        BOOL bundleMatches = (entry.bundleIdentifier.length == 0 ||
+                              app.bundleIdentifier.length == 0 ||
+                              [app.bundleIdentifier isEqualToString:entry.bundleIdentifier]);
+        BOOL cleared = (!bundleMatches || !app.isHidden);
+        if (!cleared) {
+            cleared = [app unhide];
+        }
+        if (cleared) {
+            [self clearHiddenAppRecoveryForPID:entry.ownerPID];
+        }
     } else if (entry.hiddenByOffscreenPark) {
-        AXUIElementRef axWin = [self copyAXWindowForPID:entry.ownerPID windowID:entry.windowID expectedBounds:CGRectZero];
-        if (axWin) {
-            DKAXSetPosition(axWin, entry.originalQuartzRect.origin);
-            AXUIElementSetAttributeValue(axWin, kAXMainAttribute, kCFBooleanTrue);
-            AXUIElementPerformAction(axWin, kAXRaiseAction);
-            CFRelease(axWin);
+        NSArray<NSValue *> *screens = DKCurrentQuartzScreens();
+        BOOL gone = NO;
+        BOOL restored = [self restoreParkedWindowVerifiedWithPID:entry.ownerPID
+                                                        windowID:entry.windowID
+                                                bundleIdentifier:entry.bundleIdentifier
+                                                    originalRect:entry.originalQuartzRect
+                                                     parkedPoint:entry.parkedQuartzPoint
+                                                         screens:screens
+                                               outConclusiveGone:&gone];
+        if (restored || gone) {
+            [self markWindowID:entry.windowID parked:NO];
+            os_unfair_lock_lock(&_recoveryLock);
+            [self.pendingRecoveryByWID removeObjectForKey:@(entry.windowID)];
+            [self.restoreRetryCountByWID removeObjectForKey:@(entry.windowID)];
+            os_unfair_lock_unlock(&_recoveryLock);
+            [self persistParkedWindowsRecovery];
+        } else {
+            // Preserve recovery record and retry with bounded exponential backoff
+            os_unfair_lock_lock(&_recoveryLock);
+            NSInteger retries = [self.restoreRetryCountByWID[@(entry.windowID)] integerValue] + 1;
+            self.restoreRetryCountByWID[@(entry.windowID)] = @(retries);
+            os_unfair_lock_unlock(&_recoveryLock);
+            [self recordPendingRecoveryForWindowID:entry.windowID
+                                               pid:entry.ownerPID
+                                  bundleIdentifier:entry.bundleIdentifier
+                                      originalRect:entry.originalQuartzRect
+                                       parkedPoint:entry.parkedQuartzPoint
+                                           retries:retries];
+            [self persistParkedWindowsRecovery];
+            if (retries < kDKMaxRestoreRetries && self.running) {
+                int64_t delayMs = (int64_t)(300 * (1 << MIN(retries - 1, 4)));
+                __weak typeof(self) weakSelf = self;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) s = weakSelf;
+                    if (!s || !s.running) return;
+                    NSRunningApplication *retryApp = [NSRunningApplication runningApplicationWithProcessIdentifier:entry.ownerPID];
+                    [s revealRealWindowForEntry:entry app:retryApp];
+                });
+            }
+            return;
         }
     } else {
         AXUIElementRef axWin = [self copyAXWindowForPID:entry.ownerPID windowID:entry.windowID expectedBounds:entry.originalQuartzRect];
@@ -1757,6 +2163,7 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
     if (!app) return;
     pid_t pid = app.processIdentifier;
+    [self clearHiddenAppRecoveryForPID:pid];
     if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
         [self.delegate windowMinimizeManager:self didChangeHiddenByMinimize:NO forPID:pid];
     }
@@ -1831,6 +2238,17 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
     if (!app) return;
     pid_t pid = app.processIdentifier;
+    os_unfair_lock_lock(&_recoveryLock);
+    [self.hiddenAppsRecoveryByPID removeObjectForKey:@(pid)];
+    for (NSNumber *widKey in [self.pendingRecoveryByWID.allKeys copy]) {
+        NSDictionary *rec = self.pendingRecoveryByWID[widKey];
+        if ((pid_t)[rec[@"pid"] intValue] == pid) {
+            [self.pendingRecoveryByWID removeObjectForKey:widKey];
+            [self.restoreRetryCountByWID removeObjectForKey:widKey];
+        }
+    }
+    os_unfair_lock_unlock(&_recoveryLock);
+    [self persistParkedWindowsRecovery];
     if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
         [self.delegate windowMinimizeManager:self didChangeHiddenByMinimize:NO forPID:pid];
     }
@@ -1847,6 +2265,10 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     [self.entries removeObject:entry];
     if (wasParked) {
         [self markWindowID:wid parked:NO];
+        os_unfair_lock_lock(&_recoveryLock);
+        [self.pendingRecoveryByWID removeObjectForKey:@(wid)];
+        [self.restoreRetryCountByWID removeObjectForKey:@(wid)];
+        os_unfair_lock_unlock(&_recoveryLock);
         [self persistParkedWindowsRecovery];
     }
     if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didRemoveEntryWithWindowID:animated:)]) {
@@ -1995,6 +2417,15 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
             if ((now - e.parkedAt) < 1.2) continue;
             NSValue *bv = liveBoundsByWID[@(e.windowID)];
             if (!bv) {
+                CGRect directB = CGRectZero;
+                NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:e.ownerPID];
+                if (owner && !owner.isTerminated && DKWindowBoundsFromCGList(e.windowID, &directB)) {
+                    // Window still exists in WindowServer (transient CGWindowListOptionAll omission)
+                    if (!DKIsRectOffscreenParked(directB, screens)) {
+                        [self removeEntryLocally:e animated:YES];
+                    }
+                    continue;
+                }
                 // Window was closed or app quit while parked
                 [self removeEntryLocally:e animated:YES];
                 continue;
@@ -2068,7 +2499,7 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
 - (BOOL)hasVisibleUnminimizedWindowForPID:(pid_t)pid {
     if (pid <= 0) return NO;
     NSSet<NSNumber *> *parked = [self snapshotParkedWindowIDs];
-    return DKCountVisibleStandardWindowsForPID(pid, parked) > 0;
+    return DKCountVisibleStandardWindowsForPIDLimit(pid, parked, 1) > 0;
 }
 
 @end
