@@ -1078,5 +1078,111 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     return YES;
 }
 
+#pragma mark - Un-Minimize Flow (Reverse 1:1 Genie Out Of DockClone)
+
+- (BOOL)restoreMinimizedWindowWithID:(CGWindowID)windowID
+                           shiftHeld:(BOOL)shiftHeld
+                         controlHeld:(BOOL)controlHeld {
+    DKMinimizedWindowEntry *entry = [self entryForWindowID:windowID];
+    if (!entry) return NO;
+
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:entry.ownerPID];
+    if (!app || app.isTerminated) {
+        [self removeEntryLocally:entry animated:YES];
+        return NO;
+    }
+
+    CGRect tileRectQ = [self.delegate respondsToSelector:@selector(windowMinimizeManager:targetQuartzRectForEntry:)]
+        ? [self.delegate windowMinimizeManager:self targetQuartzRectForEntry:entry]
+        : CGRectZero;
+
+    CGImageRef imgCG = NULL;
+    if (entry.thumbnailImage) {
+        NSRect r = NSMakeRect(0, 0, entry.originalQuartzRect.size.width, entry.originalQuartzRect.size.height);
+        CGImageRef tmp = [entry.thumbnailImage CGImageForProposedRect:&r context:nil hints:nil];
+        if (tmp) imgCG = CGImageRetain(tmp);
+    }
+
+    // Remove tile smoothly as Genie expands out of DockClone
+    [self removeEntryLocally:entry animated:YES];
+
+    if (!imgCG || tileRectQ.size.width < 2.0 || entry.originalQuartzRect.size.width < 20.0) {
+        if (imgCG) CGImageRelease(imgCG);
+        [self revealRealWindowForEntry:entry app:app];
+        return YES;
+    }
+
+    DKOrientation orient = [self.delegate respondsToSelector:@selector(windowMinimizeManagerDockOrientation:)]
+        ? [self.delegate windowMinimizeManagerDockOrientation:self]
+        : DKOrientationBottom;
+    DKMinimizeEffect effect = [self.delegate respondsToSelector:@selector(windowMinimizeManagerEffect:)]
+        ? [self.delegate windowMinimizeManagerEffect:self]
+        : DKMinimizeEffectGenie;
+    BOOL minimizeToApp = [self.delegate respondsToSelector:@selector(windowMinimizeManagerMinimizeToApp:)]
+        ? [self.delegate windowMinimizeManagerMinimizeToApp:self]
+        : NO;
+    double durMs = DKResolveMinimizeDurationMs(shiftHeld, controlHeld, NO, NO);
+
+    __weak typeof(self) weakSelf = self;
+    [self.genieOverlay playAnimationWithWindowImage:imgCG
+                                      srcRectQuartz:entry.originalQuartzRect
+                               dstRectQuartzProvider:^CGRect{
+        return tileRectQ;
+    }
+                                        orientation:orient
+                                             effect:effect
+                                         minimizing:NO
+                                       fadeOutAtEnd:minimizeToApp
+                                         durationMs:durMs
+                                       onFirstFrame:nil
+                                         onProgress:nil
+                                         completion:^{
+        [weakSelf revealRealWindowForEntry:entry app:app];
+    }];
+
+    CGImageRelease(imgCG);
+    return YES;
+}
+
+- (void)revealRealWindowForEntry:(DKMinimizedWindowEntry *)entry app:(NSRunningApplication *)app {
+    if (entry.hiddenByAppHide && entry.ownerPID > 0 &&
+        [self.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
+        [self.delegate windowMinimizeManager:self didChangeHiddenByMinimize:NO forPID:entry.ownerPID];
+    }
+    if (!app || app.isTerminated) return;
+    if (entry.hiddenByAppHide) {
+        [app unhide];
+    } else {
+        AXUIElementRef axWin = [self copyAXWindowForPID:entry.ownerPID windowID:entry.windowID expectedBounds:entry.originalQuartzRect];
+        if (axWin) {
+            AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute, kCFBooleanFalse);
+            AXUIElementPerformAction(axWin, kAXRaiseAction);
+            CFRelease(axWin);
+        }
+    }
+    [app activateWithOptions:0];
+    if (entry.hiddenByAppHide) {
+        AXUIElementRef axWin = [self copyAXWindowForPID:entry.ownerPID windowID:entry.windowID expectedBounds:entry.originalQuartzRect];
+        if (axWin) {
+            AXUIElementPerformAction(axWin, kAXRaiseAction);
+            CFRelease(axWin);
+        }
+    }
+}
+
+- (BOOL)restoreAllMinimizedWindowsForPID:(pid_t)pid
+                               shiftHeld:(BOOL)shiftHeld
+                             controlHeld:(BOOL)controlHeld {
+    NSArray<DKMinimizedWindowEntry *> *matches = [self entriesForPID:pid];
+    if (matches.count == 0) return NO;
+    BOOL any = NO;
+    for (DKMinimizedWindowEntry *e in matches) {
+        if ([self restoreMinimizedWindowWithID:e.windowID shiftHeld:shiftHeld controlHeld:controlHeld]) {
+            any = YES;
+        }
+    }
+    return any;
+}
+
 
 @end
