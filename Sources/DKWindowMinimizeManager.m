@@ -776,5 +776,168 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     return event;
 }
 
+#pragma mark - Minimize Flow (1:1 Genie Into DockClone)
+
+- (BOOL)minimizeFrontWindowForPID:(pid_t)pid
+                        shiftHeld:(BOOL)shiftHeld
+                      controlHeld:(BOOL)controlHeld
+                       optionHeld:(BOOL)optionHeld
+                      commandHeld:(BOOL)commandHeld {
+    if (pid <= 0 || pid == NSProcessInfo.processInfo.processIdentifier) return NO;
+    if (!AXIsProcessTrusted()) return NO;
+
+    AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(appEl, 0.15f);
+    CFTypeRef winVal = NULL;
+    AXUIElementRef targetWin = NULL;
+
+    if (AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &winVal) == kAXErrorSuccess && winVal) {
+        targetWin = (AXUIElementRef)winVal;
+    } else if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winVal) == kAXErrorSuccess && winVal) {
+        if (CFGetTypeID(winVal) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)winVal) > 0) {
+            CFArrayRef arr = (CFArrayRef)winVal;
+            for (CFIndex i = 0; i < CFArrayGetCount(arr); ++i) {
+                AXUIElementRef candidate = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                if (!DKAXCopyBool(candidate, kAXMinimizedAttribute) &&
+                    !DKAXCopyBool(candidate, CFSTR("AXFullScreen"))) {
+                    targetWin = (AXUIElementRef)CFRetain(candidate);
+                    break;
+                }
+            }
+        }
+        CFRelease(winVal);
+    }
+    CFRelease(appEl);
+
+    if (!targetWin) return NO;
+    CGWindowID wid = DKWindowIDFromAXWindow(targetWin);
+    CGRect axRect = CGRectZero;
+    DKAXCopyRect(targetWin, &axRect);
+    NSString *title = DKAXCopyString(targetWin, kAXTitleAttribute);
+    CFRelease(targetWin);
+
+    if (wid == kCGNullWindowID || axRect.size.width < 80.0 || axRect.size.height < 60.0) {
+        return NO;
+    }
+    return [self minimizeWindowWithID:wid
+                                  pid:pid
+                                title:title
+                          fallbackRect:axRect
+                            shiftHeld:shiftHeld
+                          controlHeld:controlHeld
+                           optionHeld:optionHeld
+                          commandHeld:commandHeld];
+}
+
+- (nullable AXUIElementRef)copyAXWindowForPID:(pid_t)pid windowID:(CGWindowID)wid expectedBounds:(CGRect)expectedBounds CF_RETURNS_RETAINED {
+    AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(appEl, 0.15f);
+    AXUIElementRef match = NULL;
+    AXUIElementRef rectMatch = NULL;
+
+    // Helper check across kAXWindowsAttribute, kAXFocusedWindowAttribute, and kAXMainWindowAttribute
+    CFTypeRef winsVal = NULL;
+    if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
+        if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)winsVal;
+            CFIndex n = CFArrayGetCount(arr);
+            for (CFIndex i = 0; i < n; ++i) {
+                AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                if (DKWindowIDFromAXWindow(w) == wid) {
+                    match = (AXUIElementRef)CFRetain(w);
+                    break;
+                }
+                if (!rectMatch && expectedBounds.size.width > 10.0) {
+                    CGRect r = CGRectZero;
+                    if (DKAXCopyRect(w, &r) &&
+                        fabs(r.origin.x - expectedBounds.origin.x) <= 6.0 &&
+                        fabs(r.origin.y - expectedBounds.origin.y) <= 6.0 &&
+                        fabs(r.size.width - expectedBounds.size.width) <= 8.0 &&
+                        fabs(r.size.height - expectedBounds.size.height) <= 8.0) {
+                        rectMatch = (AXUIElementRef)CFRetain(w);
+                    }
+                }
+            }
+        }
+        CFRelease(winsVal);
+    }
+
+    if (!match) {
+        CFStringRef attrs[2] = { kAXFocusedWindowAttribute, kAXMainWindowAttribute };
+        for (int i = 0; i < 2 && !match; ++i) {
+            CFTypeRef v = NULL;
+            if (AXUIElementCopyAttributeValue(appEl, attrs[i], &v) == kAXErrorSuccess && v) {
+                AXUIElementRef w = (AXUIElementRef)v;
+                if (DKWindowIDFromAXWindow(w) == wid) {
+                    match = w;
+                } else {
+                    if (!rectMatch && expectedBounds.size.width > 10.0) {
+                        CGRect r = CGRectZero;
+                        if (DKAXCopyRect(w, &r) &&
+                            fabs(r.origin.x - expectedBounds.origin.x) <= 6.0 &&
+                            fabs(r.origin.y - expectedBounds.origin.y) <= 6.0 &&
+                            fabs(r.size.width - expectedBounds.size.width) <= 8.0 &&
+                            fabs(r.size.height - expectedBounds.size.height) <= 8.0) {
+                            rectMatch = w;
+                            w = NULL;
+                        }
+                    }
+                    if (w) CFRelease(w);
+                }
+            }
+        }
+    }
+
+    CFRelease(appEl);
+    if (match) {
+        if (rectMatch) CFRelease(rectMatch);
+        return match;
+    }
+    return rectMatch;
+}
+
+- (nullable AXUIElementRef)copyAXWindowForPID:(pid_t)pid windowID:(CGWindowID)wid CF_RETURNS_RETAINED {
+    return [self copyAXWindowForPID:pid windowID:wid expectedBounds:CGRectZero];
+}
+
+static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSImage * _Nullable appIcon, NSString * _Nullable title) {
+    CGFloat w = MAX(320.0, MIN(960.0, round(srcRect.size.width)));
+    CGFloat h = MAX(220.0, MIN(640.0, round(srcRect.size.height)));
+    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(w, h)];
+    [img lockFocus];
+    NSRect full = NSMakeRect(0, 0, w, h);
+    NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:full xRadius:12.0 yRadius:12.0];
+    [clip addClip];
+    NSGradient *bg = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithSRGBRed:0.15 green:0.16 blue:0.20 alpha:0.96]
+                                                   endingColor:[NSColor colorWithSRGBRed:0.10 green:0.11 blue:0.14 alpha:0.96]];
+    [bg drawInRect:full angle:270.0];
+    [[NSColor colorWithWhite:1.0 alpha:0.08] setFill];
+    NSRectFill(NSMakeRect(0, h - 30.0, w, 30.0));
+    if (appIcon) {
+        CGFloat isz = MIN(128.0, MIN(w, h) * 0.35);
+        [appIcon drawInRect:NSMakeRect((w - isz) * 0.5, (h - isz) * 0.5, isz, isz)
+                   fromRect:NSZeroRect
+                  operation:NSCompositingOperationSourceOver
+                   fraction:0.95];
+    }
+    if (title.length > 0) {
+        NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+        ps.alignment = NSTextAlignmentCenter;
+        ps.lineBreakMode = NSLineBreakByTruncatingTail;
+        [title drawInRect:NSMakeRect(48.0, h - 24.0, w - 96.0, 18.0) withAttributes:@{
+            NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold],
+            NSForegroundColorAttributeName: [NSColor colorWithWhite:1.0 alpha:0.85],
+            NSParagraphStyleAttributeName: ps,
+        }];
+    }
+    clip.lineWidth = 1.5;
+    [[NSColor colorWithWhite:1.0 alpha:0.22] setStroke];
+    [clip stroke];
+    [img unlockFocus];
+    NSRect r = full;
+    CGImageRef cg = [img CGImageForProposedRect:&r context:nil hints:nil];
+    return cg ? CGImageRetain(cg) : NULL;
+}
+
 
 @end
