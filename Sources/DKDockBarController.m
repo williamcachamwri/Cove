@@ -424,5 +424,40 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self.dockWindow orderOut:nil];
 }
 
+- (void)screenOrAppearanceChanged:(NSNotification *)note {
+    (void)note;
+    BOOL dark = [self isDarkAppearance];
+    self.model.darkAppearance = dark;
+    self.floorView.darkAppearance = dark;
+    [self.floorView refreshOptics];
+    [self relayoutImmediate];
+}
+
+- (void)syncTileSublayers {
+    NSArray<DKTile *> *tiles = self.model.allTiles;
+    NSMutableSet<CALayer *> *wanted = [NSMutableSet setWithArray:[tiles valueForKey:@"layer"]];
+    if (self.miniPlayerLayer) {
+        [wanted addObject:self.miniPlayerLayer];
+    }
+    NSArray<CALayer *> *existing = [self.hostView.tilesContainerLayer.sublayers copy];
+    for (CALayer *sub in existing) {
+        if (![wanted containsObject:sub]) {
+            [sub removeFromSuperlayer];
+        }
+    }
+    for (DKTile *t in tiles) {
+        if (t.layer.superlayer != self.hostView.tilesContainerLayer) {
+            [self.hostView.tilesContainerLayer addSublayer:t.layer];
+        }
+    }
+    if (self.miniPlayerLayer && self.miniPlayerLayer.superlayer != self.hostView.tilesContainerLayer) {
+        [self.hostView.tilesContainerLayer addSublayer:self.miniPlayerLayer];
+    }
+}
+
+- (CGFloat)miniPlayerRevealProgress {
+    return (CGFloat)self.miniPlayerSpringPos;
+}
+
 
 @end
