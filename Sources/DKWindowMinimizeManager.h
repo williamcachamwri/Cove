@@ -65,6 +65,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)start;
 - (void)stop;
+- (void)recoverAfterSystemWake;
 - (void)promptForAccessibilityIfNeeded;
 
 // Programmatic triggers (used by DockClone context menu, tile clicks, and EventTap)

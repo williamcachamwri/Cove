@@ -33,6 +33,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)startMonitoring;
 - (void)stopMonitoring;
 - (void)refreshNow;
+- (void)recoverAfterSystemWake;
 - (BOOL)probeFullDiskAccess;
 
 // Opens the selected conversation directly in Apple Messages.app

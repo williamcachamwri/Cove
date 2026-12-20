@@ -283,6 +283,18 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     });
 }
 
+- (void)recoverAfterSystemWake {
+    if (!self.isMonitoring || self.testOverrideActive) return;
+    uint64_t gen = atomic_load(&_monitoringGeneration);
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.workerQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !atomic_load(&s->_monitoringActive) || atomic_load(&s->_monitoringGeneration) != gen) return;
+        [s installWALWatcherOnWorker];
+        [s refreshOnWorker];
+    });
+}
+
 - (void)tearDownWALWatcherOnWorker {
     if (self.walWatcher) {
         dispatch_source_cancel(self.walWatcher);

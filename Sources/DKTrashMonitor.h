@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithTrashPath:(nullable NSString *)trashPath readSystemDockFlag:(BOOL)readDockFlag;
 - (void)start;
 - (void)stop;
+- (void)recoverAfterSystemWake;
 - (BOOL)refreshNow;
 
 // Loads the native macOS Trash icon (adaptive light/dark) or AppKit fallback.

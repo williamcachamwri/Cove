@@ -160,6 +160,15 @@
     }
 }
 
+- (void)recoverAfterSystemWake {
+    BOOL wasActive = (self.vnodeSource != nil || self.pollTimer != nil);
+    if (wasActive) {
+        [self start];
+    } else {
+        [self refreshNow];
+    }
+}
+
 + (NSImage *)trashIconForFull:(BOOL)full darkAppearance:(BOOL)dark {
     // Load system Dock.app runtime assets (never bundled inside DockClone)
     NSString *resDir = @"/System/Library/CoreServices/Dock.app/Contents/Resources";

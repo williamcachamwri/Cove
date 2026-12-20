@@ -69,6 +69,7 @@ typedef NS_ENUM(NSInteger, DKMediaCommand) {
 
 - (void)startMonitoring;
 - (void)stopMonitoring;
+- (void)recoverAfterSystemWake;
 
 - (void)sendCommand:(DKMediaCommand)command;
 - (void)seekToSeconds:(double)seconds;

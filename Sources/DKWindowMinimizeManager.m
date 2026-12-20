@@ -810,6 +810,33 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     [self persistParkedWindowsRecovery];
 }
 
+- (void)recoverAfterSystemWake {
+    if (!self.running) return;
+    os_unfair_lock_lock(&_tapLock);
+    CFMachPortRef tap = _eventTap ? (CFMachPortRef)CFRetain(_eventTap) : NULL;
+    os_unfair_lock_unlock(&_tapLock);
+    if (tap) {
+        if (CFMachPortIsValid(tap)) {
+            CGEventTapEnable(tap, true);
+        } else {
+            [self stopEventTapThread];
+            if (AXIsProcessTrusted()) {
+                [self startEventTapThread];
+            }
+        }
+        CFRelease(tap);
+    } else if (AXIsProcessTrusted()) {
+        [self stopEventTapThread];
+        [self startEventTapThread];
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.syncQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.running) return;
+        [s syncExternalMinimizedWindowsOnQueue];
+    });
+}
+
 #pragma mark - Lightweight Dedicated EventTap Thread
 
 - (void)startEventTapThread {

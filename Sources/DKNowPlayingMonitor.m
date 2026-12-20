@@ -345,6 +345,22 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     });
 }
 
+- (void)recoverAfterSystemWake {
+    if (!self.isMonitoring) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.workerQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.workerMonitoring) return;
+        s.streamRestartAttempts = 0;
+        if (!s.streamTask || !s.streamTask.isRunning) {
+            [s tearDownStreamHelperOnWorker];
+            [s launchStreamHelperOnWorker];
+        } else {
+            [s triggerOneShotRefreshIfNeeded];
+        }
+    });
+}
+
 - (void)registerDistributedObservers {
     if (self.distObservers.count > 0) return;
     NSArray<NSString *> *names = @[
