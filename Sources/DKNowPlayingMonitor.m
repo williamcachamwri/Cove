@@ -212,6 +212,7 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
 @property (nonatomic, assign) DKMRSendCommandFn directSendCommandFn;
 @property (nonatomic, assign) DKMRSetElapsedTimeFn directSetElapsedTimeFn;
 @property (nonatomic, strong) NSMutableArray<id> *distObservers;
+@property (nonatomic, strong) NSMutableSet<NSString *> *localFavoriteKeys;
 @end
 
 @implementation DKNowPlayingMonitor
@@ -224,11 +225,14 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     self = [super init];
     if (self) {
         _adapterDirectory = [adapterDirectory copy];
-        _workerQueue = dispatch_queue_create("com.dockclone.nowplaying.stream", DISPATCH_QUEUE_SERIAL);
-        _commandQueue = dispatch_queue_create("com.dockclone.nowplaying.commands", DISPATCH_QUEUE_SERIAL);
+        _workerQueue = dispatch_queue_create("com.william.cove.nowplaying.stream", DISPATCH_QUEUE_SERIAL);
+        _commandQueue = dispatch_queue_create("com.william.cove.nowplaying.commands", DISPATCH_QUEUE_SERIAL);
         _lineBuffer = [NSMutableData dataWithCapacity:8192];
         _distObservers = [NSMutableArray array];
         _pendingTrackDirection = 1;
+
+        NSArray *savedFavs = [[NSUserDefaults standardUserDefaults] arrayForKey:@"DKMiniPlayerLikedTracks"];
+        _localFavoriteKeys = [NSMutableSet setWithArray:[savedFavs isKindOfClass:[NSArray class]] ? savedFavs : @[]];
 
         // Resolve direct MediaRemote.framework MRMediaRemoteSendCommand + MRMediaRemoteSetElapsedTime
         NSURL *mrURL = [NSURL fileURLWithPath:@"/System/Library/PrivateFrameworks/MediaRemote.framework"];
@@ -603,6 +607,14 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         }
     }
 
+    if (snap && !snap.favoriteWasExplicit) {
+        if (self.internalSnapshot && [snap.trackIdentityKey isEqualToString:self.internalSnapshot.trackIdentityKey]) {
+            snap.favorite = self.internalSnapshot.favorite;
+        } else {
+            snap.favorite = [self.localFavoriteKeys containsObject:snap.trackIdentityKey];
+        }
+    }
+
     if (snap == nil && self.internalSnapshot == nil) return;
 
     BOOL trackChanged = NO;
@@ -827,36 +839,283 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     });
 }
 
+static NSString * _Nullable DKNowPlayingAXString(AXUIElementRef el, CFStringRef attr) {
+    if (!el) return nil;
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess || !v) return nil;
+    NSString *s = (CFGetTypeID(v) == CFStringGetTypeID()) ? [(__bridge NSString *)v copy] : nil;
+    CFRelease(v);
+    return s;
+}
+
+static NSString *DKNowPlayingAXClassList(AXUIElementRef el) {
+    if (!el) return @"";
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(el, CFSTR("AXDOMClassList"), &v) != kAXErrorSuccess || !v) return @"";
+    NSString *s = (CFGetTypeID(v) == CFArrayGetTypeID())
+        ? [[(__bridge NSArray *)v componentsJoinedByString:@"."] lowercaseString]
+        : @"";
+    CFRelease(v);
+    return s ?: @"";
+}
+
+static BOOL DKNowPlayingAXHasAction(AXUIElementRef el, NSString *actionName) {
+    if (!el) return NO;
+    CFArrayRef acts = NULL;
+    if (AXUIElementCopyActionNames(el, &acts) != kAXErrorSuccess || !acts) return NO;
+    BOOL ok = [(__bridge NSArray *)acts containsObject:actionName];
+    CFRelease(acts);
+    return ok;
+}
+
+static BOOL DKStringMatchesLikePositive(NSString *s) {
+    if (s.length == 0) return NO;
+    NSString *l = s.lowercaseString;
+    if ([l containsString:@"playlist"] || [l containsString:@"我喜欢的音乐"] || [l containsString:@"收藏的音乐"]) return NO;
+    return [l containsString:@"unlike"] || [l containsString:@"unfavorite"] || [l containsString:@"remove from your library"] ||
+           [l containsString:@"remove from liked"] || [l containsString:@"取消喜欢"] || [l containsString:@"取消收藏"] ||
+           [l containsString:@"已喜欢"] || [l containsString:@"已收藏"] || [l containsString:@"bỏ thích"];
+}
+
+static BOOL DKStringMatchesLikeControl(NSString *s) {
+    if (s.length == 0) return NO;
+    NSString *l = s.lowercaseString;
+    if ([l containsString:@"playlist"] || [l containsString:@"我喜欢的音乐"] || [l containsString:@"收藏的音乐"]) return NO;
+    if (DKStringMatchesLikePositive(l)) return YES;
+    return [l isEqualToString:@"like"] || [l isEqualToString:@"love"] || [l isEqualToString:@"favorite"] ||
+           [l containsString:@"like track"] || [l containsString:@"like song"] || [l containsString:@"love track"] ||
+           [l containsString:@"favorite song"] || [l containsString:@"save to your library"] ||
+           [l containsString:@"add to liked"] || [l isEqualToString:@"喜欢"] || [l isEqualToString:@"红心"] ||
+           [l containsString:@"喜欢歌曲"] || [l containsString:@"收藏歌曲"] || [l isEqualToString:@"thích"];
+}
+
+static AXUIElementRef _Nullable DKFindPressableLikeElementInTree(AXUIElementRef root,
+                                                                 BOOL *outKnownState,
+                                                                 BOOL *outIsLiked) CF_RETURNS_RETAINED {
+    if (!root) return NULL;
+    if (outKnownState) *outKnownState = NO;
+    if (outIsLiked) *outIsLiked = NO;
+
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:(__bridge id)root];
+    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
+    NSUInteger cursor = 0;
+    NSUInteger visited = 0;
+
+    while (cursor < queue.count && visited < 420) {
+        AXUIElementRef el = (__bridge AXUIElementRef)queue[cursor];
+        int depth = depths[cursor].intValue;
+        cursor++;
+        visited++;
+
+        NSString *role = DKNowPlayingAXString(el, kAXRoleAttribute) ?: @"";
+        NSString *cls = DKNowPlayingAXClassList(el);
+
+        // 1. Electron / Web music players with explicit heart DOM class (e.g. SodaMusic / NetEase / QQ Music)
+        if ([cls containsString:@"collect-heart"] || [cls containsString:@"collect-root"] ||
+            [cls containsString:@"like-btn"] || [cls containsString:@"heart-btn"] ||
+            [cls containsString:@"favorite-btn"]) {
+            BOOL liked = [cls containsString:@"active"] || [cls containsString:@"collected"] ||
+                         [cls containsString:@"liked"] || [cls containsString:@"checked"] ||
+                         [cls containsString:@"selected"];
+            if (outKnownState && liked) {
+                *outKnownState = YES;
+                if (outIsLiked) *outIsLiked = YES;
+            }
+            // Walk up to nearest ancestor supporting AXPress (SodaMusic's collect-root parent AXGroup cls=button)
+            AXUIElementRef cur = (AXUIElementRef)CFRetain(el);
+            for (int up = 0; up < 5 && cur; ++up) {
+                NSString *cCls = DKNowPlayingAXClassList(cur);
+                if ([cCls containsString:@"active"] || [cCls containsString:@"collected"] || [cCls containsString:@"liked"]) {
+                    if (outKnownState) *outKnownState = YES;
+                    if (outIsLiked) *outIsLiked = YES;
+                }
+                if (DKNowPlayingAXHasAction(cur, (__bridge NSString *)kAXPressAction)) {
+                    return cur;
+                }
+                CFTypeRef p = NULL;
+                if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &p) != kAXErrorSuccess || !p) {
+                    CFRelease(cur);
+                    cur = NULL;
+                    break;
+                }
+                CFRelease(cur);
+                cur = (AXUIElementRef)p;
+            }
+            if (cur) CFRelease(cur);
+        }
+
+        // 2. Native / Web AXButton or AXCheckBox matching Like / Favorite / Save to Your Library
+        if ([role isEqualToString:@"AXButton"] || [role isEqualToString:@"AXCheckBox"] || [role isEqualToString:@"AXMenuItem"]) {
+            NSString *title = DKNowPlayingAXString(el, kAXTitleAttribute) ?: @"";
+            NSString *desc = DKNowPlayingAXString(el, kAXDescriptionAttribute) ?: @"";
+            NSString *help = DKNowPlayingAXString(el, kAXHelpAttribute) ?: @"";
+            NSString *comb = [NSString stringWithFormat:@"%@ %@ %@", title, desc, help];
+            if (DKStringMatchesLikeControl(title) || DKStringMatchesLikeControl(desc) || DKStringMatchesLikeControl(help)) {
+                if (DKStringMatchesLikePositive(comb)) {
+                    if (outKnownState) *outKnownState = YES;
+                    if (outIsLiked) *outIsLiked = YES;
+                } else {
+                    CFTypeRef v = NULL;
+                    if (AXUIElementCopyAttributeValue(el, kAXValueAttribute, &v) == kAXErrorSuccess && v) {
+                        if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+                            if (outKnownState) *outKnownState = YES;
+                            if (outIsLiked) *outIsLiked = ([(__bridge NSNumber *)v intValue] != 0);
+                        } else if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
+                            if (outKnownState) *outKnownState = YES;
+                            if (outIsLiked) *outIsLiked = CFBooleanGetValue((CFBooleanRef)v);
+                        }
+                        CFRelease(v);
+                    }
+                }
+                return (AXUIElementRef)CFRetain(el);
+            }
+        }
+
+        if (depth >= 16) continue;
+        CFTypeRef kidsVal = NULL;
+        if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &kidsVal) == kAXErrorSuccess && kidsVal) {
+            if (CFGetTypeID(kidsVal) == CFArrayGetTypeID()) {
+                CFArrayRef arr = (CFArrayRef)kidsVal;
+                CFIndex n = MIN(CFArrayGetCount(arr), (CFIndex)48);
+                for (CFIndex i = 0; i < n && queue.count < 600; ++i) {
+                    [queue addObject:(__bridge id)CFArrayGetValueAtIndex(arr, i)];
+                    [depths addObject:@(depth + 1)];
+                }
+            }
+            CFRelease(kidsVal);
+        }
+    }
+    return NULL;
+}
+
+- (pid_t)resolvePlayerPIDForSnapshot:(DKNowPlayingSnapshot *)snap {
+    if (snap.processIdentifier > 0) {
+        NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:snap.processIdentifier];
+        if (a && !a.isTerminated) return a.processIdentifier;
+    }
+    NSString *bid = snap.preferredBundleIdentifier;
+    if (bid.length > 0) {
+        NSRunningApplication *a = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid].firstObject;
+        if (a && !a.isTerminated) return a.processIdentifier;
+    }
+    return 0;
+}
+
+- (BOOL)performAXLikeForSnapshot:(DKNowPlayingSnapshot *)snap
+                      pressAction:(BOOL)pressAction
+                   outKnownState:(BOOL *)outKnownState
+                      outIsLiked:(BOOL *)outIsLiked {
+    if (outKnownState) *outKnownState = NO;
+    if (outIsLiked) *outIsLiked = NO;
+    if (!AXIsProcessTrusted()) return NO;
+    pid_t pid = [self resolvePlayerPIDForSnapshot:snap];
+    if (pid <= 0) return NO;
+
+    AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(appEl, 0.14f);
+    // Unlock Chromium / Electron web DOM accessibility tree lazily (SodaMusic, Spotify, YouTube Music, NetEase)
+    AXUIElementSetAttributeValue(appEl, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+
+    BOOL handled = NO;
+    // Pass 1: Menu bar Like/Favorite item (fast, zero window traversal)
+    CFTypeRef mbVal = NULL;
+    if (AXUIElementCopyAttributeValue(appEl, kAXMenuBarAttribute, &mbVal) == kAXErrorSuccess && mbVal) {
+        AXUIElementRef found = DKFindPressableLikeElementInTree((AXUIElementRef)mbVal, outKnownState, outIsLiked);
+        if (found) {
+            if (pressAction) {
+                handled = (AXUIElementPerformAction(found, kAXPressAction) == kAXErrorSuccess);
+            } else {
+                handled = YES;
+            }
+            CFRelease(found);
+        }
+        CFRelease(mbVal);
+    }
+
+    // Pass 2: Main / visible window DOM button (e.g. SodaMusic collect-heart, Spotify Save to Library)
+    if (!handled) {
+        CFTypeRef winsVal = NULL;
+        if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
+            if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
+                CFArrayRef arr = (CFArrayRef)winsVal;
+                CFIndex n = MIN(CFArrayGetCount(arr), (CFIndex)2);
+                for (CFIndex i = 0; i < n && !handled; ++i) {
+                    AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                    AXUIElementRef found = DKFindPressableLikeElementInTree(w, outKnownState, outIsLiked);
+                    if (found) {
+                        if (pressAction) {
+                            handled = (AXUIElementPerformAction(found, kAXPressAction) == kAXErrorSuccess);
+                        } else {
+                            handled = YES;
+                        }
+                        CFRelease(found);
+                    }
+                }
+            }
+            CFRelease(winsVal);
+        }
+    }
+
+    CFRelease(appEl);
+    return handled;
+}
+
+- (void)persistLocalFavorite:(BOOL)favorite forTrackKey:(NSString *)trackKey {
+    if (trackKey.length == 0) return;
+    if (favorite) {
+        [self.localFavoriteKeys addObject:trackKey];
+        while (self.localFavoriteKeys.count > 256) {
+            NSString *any = self.localFavoriteKeys.anyObject;
+            if (!any) break;
+            [self.localFavoriteKeys removeObject:any];
+        }
+    } else {
+        [self.localFavoriteKeys removeObject:trackKey];
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:self.localFavoriteKeys.allObjects forKey:@"DKMiniPlayerLikedTracks"];
+}
+
 - (void)refreshFavoriteStateFromAppForSnapshotOnWorker:(DKNowPlayingSnapshot *)snap {
     NSString *bid = snap.preferredBundleIdentifier;
-    if (![bid isEqualToString:@"com.apple.Music"]) return;
-    if ([NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.Music"].count == 0) return;
-
     NSString *trackKey = [snap.trackIdentityKey copy];
     __weak typeof(self) weakSelf = self;
-    dispatch_async(self.commandQueue, ^{
-        NSString *src = @"tell application \"Music\"\n"
-                         "  try\n"
-                         "    return favorited of current track\n"
-                         "  on error\n"
-                         "    try\n"
-                         "      return loved of current track\n"
-                         "    on error\n"
-                         "      return false\n"
-                         "    end try\n"
-                         "  end try\n"
-                         "end tell";
-        NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
-        NSDictionary *err = nil;
-        NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
-        if (!res || err) return;
-        BOOL isFav = res.booleanValue;
 
+    dispatch_async(self.commandQueue, ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
+
+        BOOL known = NO;
+        BOOL isFav = NO;
+
+        if ([bid isEqualToString:@"com.apple.Music"] &&
+            [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.Music"].count > 0) {
+            NSString *src = @"tell application \"Music\"\n"
+                             "  try\n"
+                             "    return favorited of current track\n"
+                             "  on error\n"
+                             "    try\n"
+                             "      return loved of current track\n"
+                             "    on error\n"
+                             "      return false\n"
+                             "    end try\n"
+                             "  end try\n"
+                             "end tell";
+            NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
+            NSDictionary *err = nil;
+            NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
+            if (res && !err) {
+                known = YES;
+                isFav = res.booleanValue;
+            }
+        } else {
+            [s performAXLikeForSnapshot:snap pressAction:NO outKnownState:&known outIsLiked:&isFav];
+        }
+
+        if (!known) return;
         dispatch_async(s.workerQueue, ^{
             if (!s.internalSnapshot || ![s.internalSnapshot.trackIdentityKey isEqualToString:trackKey]) return;
             if (CACurrentMediaTime() < s.optimisticFavLockUntil) return;
+            [s persistLocalFavorite:isFav forTrackKey:trackKey];
             if (s.internalSnapshot.favorite == isFav) return;
             s.internalSnapshot.favorite = isFav;
             DKNowPlayingSnapshot *pub = [s.internalSnapshot copy];
@@ -880,9 +1139,11 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
     self.currentSnapshot = opt;
 
     NSString *bid = opt.preferredBundleIdentifier;
+    NSString *trackKey = [opt.trackIdentityKey copy];
     dispatch_async(self.workerQueue, ^{
         self.optimisticFavoriteValue = nextFav;
-        self.optimisticFavLockUntil = CACurrentMediaTime() + 1.2;
+        self.optimisticFavLockUntil = CACurrentMediaTime() + 1.4;
+        [self persistLocalFavorite:nextFav forTrackKey:trackKey];
         if (self.internalSnapshot) {
             self.internalSnapshot.favorite = nextFav;
         }
@@ -892,8 +1153,15 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
         [self.delegate nowPlayingMonitor:self didUpdateSnapshot:opt trackChanged:NO direction:1];
     }
 
-    // Dispatch to native player backend (Apple Music AppleScript / MediaRemote / YouTube Music local API)
+    // 4-tier native player Like backend:
+    // 1. Apple Music AppleScript (`favorited`/`loved`)
+    // 2. Background AXMenuBar + AX Window/DOM Like press (SodaMusic collect-heart, Spotify, YouTube Music, NetEase, QQ Music)
+    // 3. Direct MediaRemote command 21/22 fallback if permitted
+    // 4. Local persistent favorites cache (already updated above)
+    __weak typeof(self) weakSelf = self;
     dispatch_async(self.commandQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
         if ([bid isEqualToString:@"com.apple.Music"] &&
             [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.Music"].count > 0) {
             NSString *boolStr = nextFav ? @"true" : @"false";
@@ -912,9 +1180,14 @@ static void DKExtractArtworkPalette(NSImage * _Nullable image, NSColor * _Nullab
             [script executeAndReturnError:&err];
             return;
         }
-        // Fallback: MediaRemote like/unlike command IDs (21 = kMRLikeTrack, 22 = kMRBanTrack) if supported
-        if (self.directSendCommandFn && nextFav) {
-            self.directSendCommandFn(21, NULL);
+
+        BOOL known = NO, ignored = NO;
+        if ([s performAXLikeForSnapshot:opt pressAction:YES outKnownState:&known outIsLiked:&ignored]) {
+            return;
+        }
+
+        if (s.directSendCommandFn && nextFav) {
+            s.directSendCommandFn(21, NULL);
         }
     });
 }

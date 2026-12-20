@@ -940,7 +940,7 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     self.pauseCalmScrimLayer.frame = cardLocal;
 
     // Anchor contentRootLayer at settled target aspect so spring reveal never squishes artwork or text
-    CGFloat fullW = isHorizontal ? MAX(cardRect.size.width, round(cardRect.size.height * 3.65)) : cardRect.size.width;
+    CGFloat fullW = isHorizontal ? MAX(cardRect.size.width, round(cardRect.size.height * 3.30)) : cardRect.size.width;
     CGFloat fullH = isHorizontal ? cardRect.size.height : MAX(cardRect.size.height, round(cardRect.size.width * 2.35));
     CGRect rootRect = CGRectMake(floor((cardRect.size.width - fullW) * 0.5),
                                  floor((cardRect.size.height - fullH) * 0.5),
@@ -1112,10 +1112,10 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         CGRectContainsPoint(self.progressTrackHitRect, pt)) {
         return DKMiniPlayerHitProgressBar;
     }
-    if (CGRectContainsPoint(CGRectInset(self.prevHitRect, -2.0, -3.0), pt)) return DKMiniPlayerHitPrevious;
-    if (CGRectContainsPoint(CGRectInset(self.playHitRect, -2.0, -3.0), pt)) return DKMiniPlayerHitPlayPause;
-    if (CGRectContainsPoint(CGRectInset(self.nextHitRect, -2.0, -3.0), pt)) return DKMiniPlayerHitNext;
-    if (!CGRectIsEmpty(self.likeHitRect) && CGRectContainsPoint(CGRectInset(self.likeHitRect, -2.0, -3.0), pt)) return DKMiniPlayerHitLike;
+    if (CGRectContainsPoint(CGRectInset(self.prevHitRect, -2.5, -3.5), pt)) return DKMiniPlayerHitPrevious;
+    if (CGRectContainsPoint(CGRectInset(self.playHitRect, -2.5, -3.5), pt)) return DKMiniPlayerHitPlayPause;
+    if (CGRectContainsPoint(CGRectInset(self.nextHitRect, -2.5, -3.5), pt)) return DKMiniPlayerHitNext;
+    if (!CGRectIsEmpty(self.likeHitRect) && CGRectContainsPoint(CGRectInset(self.likeHitRect, -4.0, -4.0), pt)) return DKMiniPlayerHitLike;
     if (CGRectContainsPoint(self.bounds, pt)) return DKMiniPlayerHitArtwork;
     return DKMiniPlayerHitNone;
 }
