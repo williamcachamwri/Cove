@@ -1829,5 +1829,25 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     return self.model.preferences.minimizeToApplication;
 }
 
+- (void)actionsDidChangeDockPreferences:(DKActions *)actions {
+    (void)actions;
+    if (!self.model.preferences.autohide) {
+        [self startAutoShow];
+    } else if (!self.autoHideRevealed) {
+        [self startAutoHide];
+    }
+    if (!self.model.preferences.showMiniPlayer) {
+        [self setMiniPlayerVisible:NO];
+    } else if (self.nowPlayingMonitor.currentSnapshot.playing) {
+        [self setMiniPlayerVisible:YES];
+    }
+    [self relayoutImmediate];
+}
+
+- (void)actionsDidRequestQuitApp:(DKActions *)actions {
+    (void)actions;
+    [self stop];
+    [NSApp terminate:nil];
+}
 
 @end
