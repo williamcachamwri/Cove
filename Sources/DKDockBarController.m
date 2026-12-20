@@ -1400,5 +1400,34 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+- (void)presentMenu:(NSMenu *)menu relativeToAnchorRect:(NSRect)anchorRect fallbackEvent:(NSEvent *)event {
+    DKOrientation o = self.model.preferences.orientation;
+    NSSize msz = menu.size;
+    if (!NSIsEmptyRect(anchorRect) && msz.height > 10.0) {
+        NSRect winF = self.dockWindow.frame;
+        NSRect scrF = (self.dockWindow.screen ?: NSScreen.mainScreen).visibleFrame;
+        NSPoint anchor = event.locationInWindow;
+        if (o == DKOrientationBottom) {
+            CGFloat sx = round(winF.origin.x + NSMidX(anchorRect) - msz.width * 0.5);
+            if (sx < scrF.origin.x + 8.0) sx = scrF.origin.x + 8.0;
+            if (sx + msz.width > NSMaxX(scrF) - 8.0) sx = NSMaxX(scrF) - 8.0 - msz.width;
+            anchor = NSMakePoint(sx - winF.origin.x, round(NSMaxY(anchorRect) + 8.0));
+        } else if (o == DKOrientationLeft) {
+            CGFloat sy = round(winF.origin.y + NSMidY(anchorRect) - msz.height * 0.5);
+            if (sy < scrF.origin.y + 8.0) sy = scrF.origin.y + 8.0;
+            if (sy + msz.height > NSMaxY(scrF) - 8.0) sy = NSMaxY(scrF) - 8.0 - msz.height;
+            anchor = NSMakePoint(round(NSMaxX(anchorRect) + 10.0), sy - winF.origin.y);
+        } else {
+            CGFloat sy = round(winF.origin.y + NSMidY(anchorRect) - msz.height * 0.5);
+            if (sy < scrF.origin.y + 8.0) sy = scrF.origin.y + 8.0;
+            if (sy + msz.height > NSMaxY(scrF) - 8.0) sy = NSMaxY(scrF) - 8.0 - msz.height;
+            anchor = NSMakePoint(round(NSMinX(anchorRect) - 10.0 - msz.width), sy - winF.origin.y);
+        }
+        [menu popUpMenuPositioningItem:nil atLocation:anchor inView:self.hostView];
+    } else {
+        [NSMenu popUpContextMenu:menu withEvent:event forView:self.hostView];
+    }
+}
+
 
 @end
