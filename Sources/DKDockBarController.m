@@ -714,5 +714,87 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self wakeupAnimationLoop];
 }
 
+- (BOOL)isPointAtAutohideTriggerEdge:(NSPoint)screenPt screen:(NSScreen *)screen {
+    NSRect sf = screen.frame;
+    DKOrientation o = self.model.preferences.orientation;
+    CGFloat edgeTol = 3.0;
+    if (o == DKOrientationBottom) {
+        return (screenPt.y <= sf.origin.y + edgeTol) && (screenPt.x >= sf.origin.x && screenPt.x <= NSMaxX(sf));
+    } else if (o == DKOrientationLeft) {
+        return (screenPt.x <= sf.origin.x + edgeTol) && (screenPt.y >= sf.origin.y && screenPt.y <= NSMaxY(sf));
+    } else {
+        return (screenPt.x >= NSMaxX(sf) - edgeTol) && (screenPt.y >= sf.origin.y && screenPt.y <= NSMaxY(sf));
+    }
+}
+
+- (void)handleGlobalMouseMoved:(NSPoint)screenPt {
+    if (self.isMagnificationFrozen) {
+        // Keep Dock magnification & hover completely frozen while context menu / 2-finger gesture / stack is active,
+        // even if the pointer moves off the Dock bar.
+        return;
+    }
+    self.lastScreenMouse = screenPt;
+    NSScreen *screen = [self targetScreen];
+    if (!screen) return;
+
+    DKFloatRect ff = self.lastLayout.floorFrame;
+    NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
+    CGFloat extraCross = MAX(24.0, (CGFloat)self.lastLayout.currentFish + 14.0);
+    NSRect generousRect = NSInsetRect(floorRect, -12.0, -12.0);
+    DKOrientation orient = self.model.preferences.orientation;
+    if (orient == DKOrientationBottom) {
+        generousRect.size.height += extraCross;
+    } else if (orient == DKOrientationLeft) {
+        generousRect.size.width += extraCross;
+    } else {
+        generousRect.origin.x -= extraCross;
+        generousRect.size.width += extraCross;
+    }
+
+    if (self.model.preferences.autohide) {
+        if (!self.autoHideRevealed) {
+            if ([self isPointAtAutohideTriggerEdge:screenPt screen:screen]) {
+                if (!self.autoShowDelayTimer) {
+                    NSTimeInterval delay = MAX(0.0, (NSTimeInterval)self.model.preferences.autohideDelay);
+                    __weak typeof(self) weakSelf = self;
+                    self.autoShowDelayTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer * _Nonnull timer) {
+                        (void)timer;
+                        __strong typeof(weakSelf) s = weakSelf;
+                        if (!s) return;
+                        s.autoShowDelayTimer = nil;
+                        if ([s isPointAtAutohideTriggerEdge:NSEvent.mouseLocation screen:s.targetScreen]) {
+                            [s startAutoShow];
+                        }
+                    }];
+                }
+            } else {
+                [self.autoShowDelayTimer invalidate];
+                self.autoShowDelayTimer = nil;
+            }
+            return;
+        } else {
+            if (NSPointInRect(screenPt, generousRect) || [self isPointAtAutohideTriggerEdge:screenPt screen:screen]) {
+                [self.autoHideGraceTimer invalidate];
+                self.autoHideGraceTimer = nil;
+            } else if (!self.autoHideGraceTimer) {
+                __weak typeof(self) weakSelf = self;
+                self.autoHideGraceTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:NO block:^(NSTimer * _Nonnull timer) {
+                    (void)timer;
+                    __strong typeof(weakSelf) s = weakSelf;
+                    if (!s) return;
+                    s.autoHideGraceTimer = nil;
+                    [s startAutoHide];
+                }];
+            }
+        }
+    }
+
+    if (NSPointInRect(screenPt, generousRect)) {
+        [self dockViewMouseMovedAtScreenPoint:screenPt];
+    } else if (self.pointerInsideDock) {
+        [self dockViewMouseExited];
+    }
+}
+
 
 @end
