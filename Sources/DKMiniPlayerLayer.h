@@ -28,6 +28,9 @@ typedef NS_ENUM(NSInteger, DKMiniPlayerHitRegion) {
 @property (nonatomic, assign) BOOL closingTransition;
 @property (nonatomic, assign) DKMiniPlayerHitRegion hoveredRegion;
 @property (nonatomic, assign) DKMiniPlayerHitRegion pressedRegion;
+@property (nonatomic, assign) BOOL usesExternalLiquidGlass;
+@property (nonatomic, assign, readonly) CGRect cardFrameInSuperlayer;
+@property (nonatomic, assign, readonly) CGFloat cardCornerRadius;
 
 - (void)applySnapshot:(nullable DKNowPlayingSnapshot *)snapshot
          trackChanged:(BOOL)trackChanged

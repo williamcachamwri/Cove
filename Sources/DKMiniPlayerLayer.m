@@ -153,6 +153,8 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
 @property (nonatomic, assign) double marqueeSpeedFactor; // smoothly eases 1.0 <-> 0.0 on pause (zero snap)
 @property (nonatomic, assign) CGFloat lastCardHeight;
 @property (nonatomic, assign) CGFloat lastTitleFontSize;
+@property (nonatomic, assign, readwrite) CGRect cardFrameInSuperlayer;
+@property (nonatomic, assign, readwrite) CGFloat cardCornerRadius;
 @end
 
 @implementation DKMiniPlayerLayer
@@ -354,6 +356,12 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
 
 #pragma mark - Restrained Translucent Palette & Appearance
 
+- (void)setUsesExternalLiquidGlass:(BOOL)usesExternalLiquidGlass {
+    if (_usesExternalLiquidGlass == usesExternalLiquidGlass) return;
+    _usesExternalLiquidGlass = usesExternalLiquidGlass;
+    [self updateAppearanceColorsAnimated:NO];
+}
+
 - (void)updateAppearanceColorsAnimated:(BOOL)animated {
     NSColor *dom = self.snapshot.dominantColor;
     NSColor *sec = self.snapshot.secondaryColor;
@@ -362,11 +370,21 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     if (self.darkAppearance) {
         // Keep base whisper-translucent so real NSGlassEffectView optics remain visible underneath
         NSColor *tint = dom ?: sec;
-        c0 = tint ? [tint colorWithAlphaComponent:0.18] : [NSColor colorWithWhite:1.0 alpha:0.05];
-        c1 = tint ? [tint colorWithAlphaComponent:0.06] : [NSColor colorWithWhite:1.0 alpha:0.02];
-        c2 = [NSColor colorWithWhite:0.0 alpha:0.0];
-        self.cardLayer.backgroundColor = [NSColor colorWithWhite:0.05 alpha:0.34].CGColor;
-        self.cardLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.17].CGColor;
+        if (self.usesExternalLiquidGlass) {
+            c0 = tint ? [tint colorWithAlphaComponent:0.10] : [NSColor colorWithWhite:1.0 alpha:0.0];
+            c1 = tint ? [tint colorWithAlphaComponent:0.03] : [NSColor colorWithWhite:1.0 alpha:0.0];
+            c2 = [NSColor colorWithWhite:0.0 alpha:0.0];
+            self.cardLayer.backgroundColor = NSColor.clearColor.CGColor;
+            self.cardLayer.borderWidth = 0.0;
+            self.cardLayer.borderColor = NSColor.clearColor.CGColor;
+        } else {
+            c0 = tint ? [tint colorWithAlphaComponent:0.18] : [NSColor colorWithWhite:1.0 alpha:0.05];
+            c1 = tint ? [tint colorWithAlphaComponent:0.06] : [NSColor colorWithWhite:1.0 alpha:0.02];
+            c2 = [NSColor colorWithWhite:0.0 alpha:0.0];
+            self.cardLayer.backgroundColor = [NSColor colorWithWhite:0.05 alpha:0.34].CGColor;
+            self.cardLayer.borderWidth = 0.5;
+            self.cardLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.17].CGColor;
+        }
         self.artworkContainer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
         self.artworkContainer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.06].CGColor;
         self.progressTrackLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
@@ -374,11 +392,21 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         self.timeLabelLayer.foregroundColor = [NSColor colorWithWhite:1.0 alpha:0.58].CGColor;
     } else {
         NSColor *tint = dom ?: sec;
-        c0 = tint ? [tint colorWithAlphaComponent:0.11] : [NSColor colorWithWhite:0.0 alpha:0.02];
-        c1 = tint ? [tint colorWithAlphaComponent:0.04] : [NSColor colorWithWhite:0.0 alpha:0.01];
-        c2 = [NSColor colorWithWhite:1.0 alpha:0.0];
-        self.cardLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.42].CGColor;
-        self.cardLayer.borderColor = [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
+        if (self.usesExternalLiquidGlass) {
+            c0 = tint ? [tint colorWithAlphaComponent:0.06] : [NSColor colorWithWhite:0.0 alpha:0.0];
+            c1 = tint ? [tint colorWithAlphaComponent:0.02] : [NSColor colorWithWhite:0.0 alpha:0.0];
+            c2 = [NSColor colorWithWhite:1.0 alpha:0.0];
+            self.cardLayer.backgroundColor = NSColor.clearColor.CGColor;
+            self.cardLayer.borderWidth = 0.0;
+            self.cardLayer.borderColor = NSColor.clearColor.CGColor;
+        } else {
+            c0 = tint ? [tint colorWithAlphaComponent:0.11] : [NSColor colorWithWhite:0.0 alpha:0.02];
+            c1 = tint ? [tint colorWithAlphaComponent:0.04] : [NSColor colorWithWhite:0.0 alpha:0.01];
+            c2 = [NSColor colorWithWhite:1.0 alpha:0.0];
+            self.cardLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.42].CGColor;
+            self.cardLayer.borderWidth = 0.5;
+            self.cardLayer.borderColor = [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
+        }
         self.artworkContainer.borderColor = [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
         self.artworkContainer.backgroundColor = [NSColor colorWithWhite:0.0 alpha:0.04].CGColor;
         self.progressTrackLayer.backgroundColor = [NSColor colorWithWhite:0.0 alpha:0.12].CGColor;
@@ -926,14 +954,18 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         : CGRectInset(self.bounds, crossPad, primaryPad);
     if (cardRect.size.width < 2.0 || cardRect.size.height < 2.0) {
         self.cardLayer.frame = CGRectZero;
+        self.cardFrameInSuperlayer = CGRectZero;
+        self.cardCornerRadius = 0.0;
         return;
     }
 
     self.cardLayer.frame = cardRect;
     self.cardLayer.contentsScale = self.backingScale;
     CGFloat minDim = MIN(cardRect.size.width, cardRect.size.height);
-    CGFloat cardRadius = round(DKClampCG(minDim * 0.25, 9.0, 14.0));
+    CGFloat cardRadius = round(DKClampCG(minDim * 0.27, 10.0, 16.0));
     self.cardLayer.cornerRadius = cardRadius;
+    self.cardFrameInSuperlayer = CGRectOffset(cardRect, rect.origin.x, rect.origin.y);
+    self.cardCornerRadius = cardRadius;
 
     CGRect cardLocal = CGRectMake(0, 0, cardRect.size.width, cardRect.size.height);
     self.ambientTintLayer.frame = cardLocal;

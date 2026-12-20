@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, DKGlassStyle) {
     DKGlassStyleDockFloor = 0,
     DKGlassStyleTooltipPill = 1,
+    DKGlassStyleLiquidSquircle = 2,
 };
 
 // 100% Pure Objective-C Liquid Glass floor using AppKit NSGlassEffectView (macOS 26+/27)

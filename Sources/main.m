@@ -137,6 +137,20 @@
         self.preferences.showMessagesPill = YES;
         [self.controller.messagesMonitor injectTestThreads:[DKMessagesMonitor samplePreviewThreads]];
     }
+    if ([args containsObject:@"--preview-miniplayer"]) {
+        self.preferences.showMiniPlayer = YES;
+        DKNowPlayingSnapshot *snap = [[DKNowPlayingSnapshot alloc] init];
+        snap.title = @"Midnight Liquid Glass";
+        snap.artist = @"Cove Orchestra";
+        snap.album = @"macOS 27";
+        snap.playing = YES;
+        snap.playbackRate = 1.0;
+        snap.duration = 214.0;
+        snap.elapsedTime = 64.0;
+        snap.refreshedAt = CFAbsoluteTimeGetCurrent();
+        snap.artworkImage = [NSWorkspace.sharedWorkspace iconForFile:@"/System/Applications/Music.app"];
+        [self.controller.nowPlayingMonitor injectTestSnapshot:snap direction:1];
+    }
     if ([args containsObject:@"--preview-window-strip"]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             DKTile *target = nil;
@@ -261,6 +275,11 @@
                                                           orientation:weakSelf.preferences.orientation
                                                                screen:sc
                                                          defaultStyle:useArc ? DKAppGroupOpenStyleRadialArc : DKAppGroupOpenStyleGlassGrid];
+                if ([args containsObject:@"--preview-app-group-page2"] && weakSelf.controller.appGroupController.totalPages > 1) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(260 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                        [weakSelf.controller.appGroupController goToPage:1 animated:YES];
+                    });
+                }
             }
         });
     }

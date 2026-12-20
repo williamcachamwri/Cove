@@ -35,7 +35,44 @@ static BOOL DKTuneBackdropLayer(CALayer *layer, BOOL darkAppearance, DKGlassStyl
         BOOL clearGlass = (tintAmount <= 0.05);
         NSDictionary<NSString *, id> *optics = nil;
 
-        if (style == DKGlassStyleTooltipPill) {
+        if (style == DKGlassStyleLiquidSquircle) {
+            // 1:1 Image 2 thick-bevel prismatic Liquid Glass (shared by App Group 3x3 grid,
+            // App Group 2x2 Dock tile, Messages pill, and Mini Player):
+            // crystal lens refraction along the rounded bezel, vibrant saturation, zero muddy fog!
+            CGFloat dim = (minDim > 1.0) ? minDim : 64.0;
+            CGFloat refractH = MIN(26.0, MAX(12.0, dim * 0.36));
+            CGFloat refractAmt = MIN(48.0, MAX(24.0, dim * 0.72));
+            CGColorRef fillColor = darkAppearance
+                ? [NSColor colorWithSRGBRed:0.86 green:0.92 blue:1.00 alpha:0.06].CGColor
+                : [NSColor colorWithSRGBRed:0.98 green:0.99 blue:1.00 alpha:0.14].CGColor;
+            optics = @{
+                @"inputBlurRadius": @3.6,
+                @"inputBlurOpacity0": @0.52,
+                @"inputBlurOpacity1": @0.52,
+                @"inputBlurOpacity2": @0.52,
+                @"inputBlurOpacity3": @0.52,
+                @"inputBlurFillBlurRadius": @3.2,
+                @"inputBlurFillDarkenOpacity": @0.0,
+                @"inputBlurFillLightenOpacity": @0.0,
+                @"inputInnerRefractionAmount": @(-refractAmt),
+                @"inputInnerRefractionHeight": @(refractH),
+                @"inputRefractionOpacity": @1.0,
+                @"inputFaceColorMatrixWhite": @1.00,
+                @"inputFaceColorMatrixBlack": @(darkAppearance ? 0.00 : 0.08),
+                @"inputFaceColorMatrixSaturation": @1.52,
+                @"inputFaceColorMatrixMaxLuma": @1.00,
+                @"inputFaceColorMatrixFillColor": (__bridge id)fillColor,
+                @"inputShadowAmount": @0.0,
+                @"inputShadowHeight": @0.0,
+                @"inputShadowOpacity": @0.0,
+                @"inputRingShadowOpacity": @0.0,
+                @"inputKeyFillHighlightAmount": @0.56,
+                @"inputKeyFillHighlightHeight": @0.72,
+                @"inputKeyFillHighlightColorBias": @0.24,
+                @"inputKeyFillHighlightAngle": @1.5707963,
+                @"inputKeyFillHighlightEffectOffset": @0.0,
+            };
+        } else if (style == DKGlassStyleTooltipPill) {
             // Calibrated 1:1 against macOS 27.2.1 ECCartoucheGlassLayerController
             // (DesignLibrary.GlassMaterialProvider.Configuration.cartouchePopover + NSGlassTintAmount):
             // Pure zero-blur refracting Liquid Glass in Clear mode, soft luminous lift, ZERO black shadow stroke.
@@ -149,7 +186,28 @@ static void DKTuneSDFHighlightLayer(CALayer *layer, BOOL darkAppearance, DKGlass
     if (!eff || ![NSStringFromClass([eff class]) isEqualToString:@"CASDFKeyFillHighlightEffect"]) {
         return;
     }
+    BOOL isSquircle = (style == DKGlassStyleLiquidSquircle);
     BOOL isTip = (style == DKGlassStyleTooltipPill);
+    if (isSquircle) {
+        layer.opacity = darkAppearance ? 0.72f : 0.78f;
+        CGColorRef kc = [NSColor colorWithWhite:1.0 alpha:darkAppearance ? 0.72 : 0.88].CGColor;
+        CGColorRef fc = [NSColor colorWithWhite:1.0 alpha:darkAppearance ? 0.42 : 0.56].CGColor;
+        [layer setValue:(__bridge id)kc forKeyPath:@"effect.keyColor"];
+        [layer setValue:(__bridge id)fc forKeyPath:@"effect.fillColor"];
+        [layer setValue:@1.0 forKeyPath:@"effect.keyHeight"];
+        [layer setValue:@1.0 forKeyPath:@"effect.fillHeight"];
+        [layer setValue:@0.48 forKeyPath:@"effect.keyAmount"];
+        [layer setValue:@0.34 forKeyPath:@"effect.fillAmount"];
+        [layer setValue:@0.86 forKeyPath:@"effect.curvature"];
+        [layer setValue:@0.785398 forKeyPath:@"effect.keyAngle"];
+        [layer setValue:@3.926991 forKeyPath:@"effect.fillAngle"];
+        [layer setValue:@2.00 forKeyPath:@"effect.keySpread"];
+        [layer setValue:@2.00 forKeyPath:@"effect.fillSpread"];
+        [layer setValue:@4.4 forKeyPath:@"effect.diffuseHeightScale"];
+        [layer setValue:@0.22 forKeyPath:@"effect.diffuseAmountScale"];
+        return;
+    }
+
     layer.opacity = isTip
         ? (darkAppearance ? 0.52f : 0.58f)
         : (darkAppearance ? 0.56f : 0.62f);

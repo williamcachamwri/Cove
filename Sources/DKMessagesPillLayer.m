@@ -45,6 +45,8 @@ static NSString *DKShortContactName(NSString *raw) {
 @property (nonatomic, strong) NSArray<DKMessagesAvatarSlot *> *slots;
 @property (nonatomic, assign) BOOL darkAppearance;
 @property (nonatomic, assign) CGFloat backingScale;
+@property (nonatomic, assign, readwrite) CGRect capsuleFrameInSuperlayer;
+@property (nonatomic, assign, readwrite) CGFloat capsuleCornerRadius;
 @end
 
 @implementation DKMessagesPillLayer
@@ -157,12 +159,24 @@ static NSString *DKShortContactName(NSString *raw) {
     [self updateSlotInteractionVisuals];
 }
 
+- (void)setUsesExternalLiquidGlass:(BOOL)usesExternalLiquidGlass {
+    if (_usesExternalLiquidGlass == usesExternalLiquidGlass) return;
+    _usesExternalLiquidGlass = usesExternalLiquidGlass;
+    [self updateAppearanceColors];
+}
+
 - (void)updateAppearanceColors {
-    if (self.darkAppearance) {
+    if (self.usesExternalLiquidGlass) {
+        self.capsuleLayer.backgroundColor = NSColor.clearColor.CGColor;
+        self.capsuleLayer.borderWidth = 0.0;
+        self.capsuleLayer.borderColor = NSColor.clearColor.CGColor;
+    } else if (self.darkAppearance) {
         self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.11].CGColor;
+        self.capsuleLayer.borderWidth = 0.75;
         self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.20].CGColor;
     } else {
         self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.32].CGColor;
+        self.capsuleLayer.borderWidth = 0.75;
         self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.50].CGColor;
     }
     CGColorRef rimC = self.darkAppearance
@@ -216,6 +230,8 @@ static NSString *DKShortContactName(NSString *raw) {
     if (p <= 0.002 || self.threads.count == 0 || pillRect.size.width < 8.0 || pillRect.size.height < 8.0) {
         self.opacity = 0.0f;
         self.hidden = YES;
+        self.capsuleFrameInSuperlayer = CGRectZero;
+        self.capsuleCornerRadius = 0.0;
         return;
     }
     self.hidden = NO;
@@ -234,7 +250,10 @@ static NSString *DKShortContactName(NSString *raw) {
     self.capsuleLayer.frame = self.bounds;
     self.capsuleLayer.contentsScale = self.backingScale;
     CGFloat minDim = MIN(box.size.width, box.size.height);
-    self.capsuleLayer.cornerRadius = round(DKMsgClamp(minDim * 0.27, 10.0, 15.0));
+    CGFloat radius = round(DKMsgClamp(minDim * 0.28, 12.0, 18.0));
+    self.capsuleLayer.cornerRadius = radius;
+    self.capsuleFrameInSuperlayer = box;
+    self.capsuleCornerRadius = radius;
 
     NSUInteger count = MIN(self.threads.count, self.slots.count);
     CGRect localMsg = CGRectOffset(messagesTileRect, -box.origin.x, -box.origin.y);

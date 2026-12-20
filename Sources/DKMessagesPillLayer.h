@@ -13,6 +13,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) CGFloat revealProgress;        // 0..1 smooth spring expansion
 @property (nonatomic, assign) NSInteger hoveredAvatarIndex;  // -1 when none
 @property (nonatomic, assign) NSInteger pressedAvatarIndex;  // -1 when none
+@property (nonatomic, assign) BOOL usesExternalLiquidGlass;  // YES when backed by real NSGlassEffectView
+@property (nonatomic, assign, readonly) CGRect capsuleFrameInSuperlayer;
+@property (nonatomic, assign, readonly) CGFloat capsuleCornerRadius;
 
 - (void)layoutForPillRect:(CGRect)pillRect
         messagesTileFrame:(CGRect)messagesTileRect

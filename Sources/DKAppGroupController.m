@@ -1,7 +1,6 @@
 #import "DKAppGroupController.h"
 #import "DKGlassFloorView.h"
 #import "DKTrashMonitor.h"
-#import <AppKit/NSGlassEffectView.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
@@ -76,92 +75,6 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
         return rec.path.lastPathComponent.stringByDeletingPathExtension ?: @"App";
     }
     return @"App";
-}
-
-// Tunes NSGlassEffectView's CABackdropLayer AND CASDFLayer for authentic macOS 26/27
-// Liquid Glass (1:1 Image 2): crystal-clear lens refraction along the rounded bezel,
-// vibrant color bleed-through, zero muddy grey fog, and organic 3D specular rim catch-light!
-static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) {
-    NSString *cls = NSStringFromClass(layer.class);
-    if ([cls isEqualToString:@"CABackdropLayer"]) {
-        NSArray *filters = layer.filters;
-        for (NSUInteger i = 0; i < filters.count; ++i) {
-            NSObject *f = filters[i];
-            if ([f respondsToSelector:NSSelectorFromString(@"type")] &&
-                [f respondsToSelector:NSSelectorFromString(@"inputKeys")] &&
-                [[f valueForKey:@"type"] isEqual:@"glassBackground"]) {
-                NSObject *copy = [f mutableCopy];
-                NSArray *keys = [copy valueForKey:@"inputKeys"];
-                CGColorRef fillColor = darkAppearance
-                    ? [NSColor colorWithSRGBRed:0.86 green:0.92 blue:1.00 alpha:0.06].CGColor
-                    : [NSColor colorWithSRGBRed:0.98 green:0.99 blue:1.00 alpha:0.14].CGColor;
-                NSDictionary *optics = @{
-                    @"inputBlurRadius": @3.6,
-                    @"inputBlurOpacity0": @0.52,
-                    @"inputBlurOpacity1": @0.52,
-                    @"inputBlurOpacity2": @0.52,
-                    @"inputBlurOpacity3": @0.52,
-                    @"inputBlurFillBlurRadius": @3.2,
-                    @"inputBlurFillDarkenOpacity": @0.0,
-                    @"inputBlurFillLightenOpacity": @0.0,
-                    @"inputInnerRefractionAmount": @(-48.0),
-                    @"inputInnerRefractionHeight": @26.0,
-                    @"inputRefractionOpacity": @1.0,
-                    @"inputFaceColorMatrixWhite": @1.00,
-                    @"inputFaceColorMatrixBlack": @(darkAppearance ? 0.00 : 0.08),
-                    @"inputFaceColorMatrixSaturation": @1.52,
-                    @"inputFaceColorMatrixMaxLuma": @1.00,
-                    @"inputFaceColorMatrixFillColor": (__bridge id)fillColor,
-                    @"inputShadowAmount": @0.0,
-                    @"inputShadowHeight": @0.0,
-                    @"inputShadowOpacity": @0.0,
-                    @"inputRingShadowOpacity": @0.0,
-                    @"inputKeyFillHighlightAmount": @0.56,
-                    @"inputKeyFillHighlightHeight": @0.72,
-                    @"inputKeyFillHighlightColorBias": @0.24,
-                    @"inputKeyFillHighlightAngle": @1.5707963,
-                    @"inputKeyFillHighlightEffectOffset": @0.0,
-                };
-                for (NSString *k in optics) {
-                    if ([keys containsObject:k]) {
-                        [copy setValue:optics[k] forKey:k];
-                    }
-                }
-                NSMutableArray *rep = [filters mutableCopy];
-                rep[i] = copy;
-                layer.filters = rep;
-                if ([layer respondsToSelector:NSSelectorFromString(@"scale")] &&
-                    [layer respondsToSelector:NSSelectorFromString(@"setScale:")] &&
-                    [[layer valueForKey:@"scale"] doubleValue] < 0.999) {
-                    [layer setValue:@1.0 forKey:@"scale"];
-                }
-            }
-        }
-    } else if ([cls isEqualToString:@"CASDFLayer"] &&
-               [layer respondsToSelector:NSSelectorFromString(@"effect")]) {
-        id eff = [layer valueForKey:@"effect"];
-        if (eff && [NSStringFromClass([eff class]) isEqualToString:@"CASDFKeyFillHighlightEffect"]) {
-            layer.opacity = darkAppearance ? 0.72f : 0.78f;
-            CGColorRef kc = [NSColor colorWithWhite:1.0 alpha:darkAppearance ? 0.72 : 0.88].CGColor;
-            CGColorRef fc = [NSColor colorWithWhite:1.0 alpha:darkAppearance ? 0.42 : 0.56].CGColor;
-            [layer setValue:(__bridge id)kc forKeyPath:@"effect.keyColor"];
-            [layer setValue:(__bridge id)fc forKeyPath:@"effect.fillColor"];
-            [layer setValue:@1.0 forKeyPath:@"effect.keyHeight"];
-            [layer setValue:@1.0 forKeyPath:@"effect.fillHeight"];
-            [layer setValue:@0.48 forKeyPath:@"effect.keyAmount"];
-            [layer setValue:@0.34 forKeyPath:@"effect.fillAmount"];
-            [layer setValue:@0.86 forKeyPath:@"effect.curvature"];
-            [layer setValue:@0.785398 forKeyPath:@"effect.keyAngle"];
-            [layer setValue:@3.926991 forKeyPath:@"effect.fillAngle"];
-            [layer setValue:@2.00 forKeyPath:@"effect.keySpread"];
-            [layer setValue:@2.00 forKeyPath:@"effect.fillSpread"];
-            [layer setValue:@4.4 forKeyPath:@"effect.diffuseHeightScale"];
-            [layer setValue:@0.22 forKeyPath:@"effect.diffuseAmountScale"];
-        }
-    }
-    for (CALayer *sub in layer.sublayers) {
-        DKTuneGroupSquircleLiquidGlass(sub, darkAppearance);
-    }
 }
 
 #pragma mark - Style 1: 1:1 Image 2 Pure Floating Retina App Icon Cell (Zero Cluttered Box!)
@@ -618,6 +531,8 @@ static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) 
 @property (nonatomic, assign, readwrite) NSInteger currentPage;
 @property (nonatomic, assign, readwrite) NSInteger totalPages;
 @property (nonatomic, strong, nullable) NSPanel *panel;
+@property (nonatomic, weak, nullable) NSView *gridHostView;
+@property (nonatomic, weak, nullable) NSView *pageDotsHostView;
 @property (nonatomic, weak, nullable) DKGroupRadialCanvasView *radialCanvas;
 @property (nonatomic, assign) NSRect anchorRect;
 @property (nonatomic, assign) DKOrientation orientation;
@@ -800,9 +715,15 @@ static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) 
         self.panel = nil;
         self.radialCanvas = nil;
         [self showRadialArcPage:clamped animated:animated];
+    } else if (self.panel && self.gridHostView) {
+        // Keep the 3x3 Liquid Glass squircle completely stationary while sliding icons cleanly!
+        [self populateGlassGridHost:self.gridHostView forPage:clamped slideDirection:dir animated:animated];
+        [self rebuildPageDotsInHost:self.pageDotsHostView activePage:clamped];
     } else {
         [self.panel orderOut:nil];
         self.panel = nil;
+        self.gridHostView = nil;
+        self.pageDotsHostView = nil;
         [self showGlassGridPage:clamped slideDirection:dir animated:animated];
     }
 }
@@ -822,6 +743,8 @@ static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) 
     self.expanded = NO;
     self.activeTile = nil;
     self.panel = nil;
+    self.gridHostView = nil;
+    self.pageDotsHostView = nil;
     self.radialCanvas = nil;
 
     if (p) {
@@ -885,33 +808,158 @@ static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) 
     }
 }
 
-#pragma mark - Style 1 Implementation: 1:1 Image 2 Compact iOS 3x3 Liquid Glass Squircle (9 apps/page)
+#pragma mark - Style 1 Implementation: 1:1 Image 2 Fixed 3x3 Liquid Glass Squircle (9 apps/page)
 
-- (void)showGlassGridPage:(NSInteger)page slideDirection:(NSInteger)slideDir animated:(BOOL)animated {
+- (void)populateGlassGridHost:(NSView *)gridHost
+                      forPage:(NSInteger)page
+               slideDirection:(NSInteger)slideDir
+                     animated:(BOOL)animated {
     DKTile *groupTile = self.activeTile;
     NSScreen *screen = self.screen;
-    if (!groupTile || !screen) return;
+    if (!gridHost || !groupTile || !screen) return;
+
+    for (NSView *sub in [gridHost.subviews copy]) {
+        [sub removeFromSuperview];
+    }
 
     NSArray<DKTileRecord *> *allItems = groupTile.groupItems ?: @[];
     NSUInteger startIdx = (NSUInteger)MAX(0, page) * DK_APP_GROUP_PAGE_SIZE;
     NSUInteger sliceLen = (startIdx < allItems.count) ? MIN((NSUInteger)DK_APP_GROUP_PAGE_SIZE, allItems.count - startIdx) : 0;
     NSArray<DKTileRecord *> *pageItems = (sliceLen > 0) ? [allItems subarrayWithRange:NSMakeRange(startIdx, sliceLen)] : @[];
 
-    // Exact 1:1 Image 2 iOS-style square 3x3 Liquid Glass folder layout (9 apps/page!)
-    NSUInteger n = pageItems.count;
-    NSUInteger cols = 3;
-    NSUInteger rows = 3;
-    if (n == 0) {
-        cols = 2; rows = 1;
-    } else if (n <= 3) {
-        cols = n; rows = 1;
-    } else if (n == 4) {
-        cols = 2; rows = 2;
-    } else if (n <= 6) {
-        cols = 3; rows = 2;
-    } else {
-        cols = 3; rows = 3;
+    const NSUInteger cols = 3;
+    const CGFloat iconSz = 74.0;
+    const CGFloat gap = 6.0;
+    const CGFloat gridW = gridHost.bounds.size.width;
+    const CGFloat gridH = gridHost.bounds.size.height;
+    CGFloat scale = screen.backingScaleFactor ?: 2.0;
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    __weak typeof(self) weakSelf = self;
+
+    if (pageItems.count == 0) {
+        NSTextField *empty = [NSTextField labelWithString:NSLocalizedString(@"Empty Group", nil)];
+        empty.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+        empty.textColor = [NSColor colorWithWhite:1.0 alpha:0.85];
+        empty.alignment = NSTextAlignmentCenter;
+        empty.frame = NSMakeRect(4.0, (gridH - 20.0) * 0.5, gridW - 8.0, 20.0);
+        [gridHost addSubview:empty];
+        return;
     }
+
+    for (NSUInteger i = 0; i < pageItems.count; ++i) {
+        NSUInteger col = i % cols;
+        NSUInteger row = i / cols;
+        CGFloat cx = col * (iconSz + gap);
+        CGFloat cy = gridH - (row + 1) * iconSz - row * gap;
+
+        DKGroupIconCellView *cell = [[DKGroupIconCellView alloc] initWithFrame:NSMakeRect(cx, cy, iconSz, iconSz)
+                                                                        record:pageItems[i]
+                                                                   globalIndex:startIdx + i
+                                                                         scale:scale];
+        cell.onActivate = ^(DKTileRecord *rec) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s dismissAnimated:YES];
+            if (s.onLaunchAppRecord) s.onLaunchAppRecord(rec);
+        };
+        cell.onRemove = ^(NSUInteger idx, BOOL pinBack) {
+            __strong typeof(weakSelf) s = weakSelf;
+            DKTile *gt = s.activeTile;
+            if (!s || !gt) return;
+            if (s.onRemoveAppAtIndex) s.onRemoveAppAtIndex(gt, idx, pinBack);
+            if (gt.groupItems.count == 0) {
+                [s dismissAnimated:YES];
+            } else {
+                NSInteger oldTotal = s.totalPages;
+                s.totalPages = MAX((NSInteger)1, (NSInteger)((gt.groupItems.count + DK_APP_GROUP_PAGE_SIZE - 1) / DK_APP_GROUP_PAGE_SIZE));
+                if (s.currentPage >= s.totalPages) s.currentPage = s.totalPages - 1;
+                if (oldTotal == s.totalPages && s.gridHostView) {
+                    [s populateGlassGridHost:s.gridHostView forPage:s.currentPage slideDirection:0 animated:NO];
+                    [s rebuildPageDotsInHost:s.pageDotsHostView activePage:s.currentPage];
+                } else {
+                    [s.panel orderOut:nil];
+                    s.panel = nil;
+                    s.gridHostView = nil;
+                    s.pageDotsHostView = nil;
+                    [s showGlassGridPage:s.currentPage slideDirection:0 animated:NO];
+                }
+            }
+        };
+        cell.onHoverChanged = ^(DKGroupIconCellView *c, BOOL hovered) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || !s.onHoverTooltip) return;
+            if (hovered && c.window) {
+                NSRect inWin = [c convertRect:c.bounds toView:nil];
+                NSRect inScr = [c.window convertRectToScreen:inWin];
+                s.onHoverTooltip(DKGroupDisplayTitleForRecord(c.record), inScr, s.screen);
+            } else {
+                s.onHoverTooltip(nil, NSZeroRect, nil);
+            }
+        };
+        [gridHost addSubview:cell];
+
+        if (animated && slideDir == 0 && !reduceMotion) {
+            CFTimeInterval delay = 0.012 * (double)i;
+            CASpringAnimation *pop = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
+            pop.fromValue = @0.80;
+            pop.toValue = @1.0;
+            pop.stiffness = 380.0;
+            pop.damping = 25.0;
+            pop.beginTime = CACurrentMediaTime() + delay;
+            pop.fillMode = kCAFillModeBackwards;
+            pop.duration = pop.settlingDuration;
+            [cell.iconLayer addAnimation:pop forKey:@"dkIconPop"];
+        }
+    }
+
+    if (animated && slideDir != 0 && !reduceMotion) {
+        CASpringAnimation *slide = [CASpringAnimation animationWithKeyPath:@"transform.translation.x"];
+        slide.fromValue = @(slideDir * 44.0);
+        slide.toValue = @0.0;
+        slide.stiffness = 380.0;
+        slide.damping = 30.0;
+        slide.duration = slide.settlingDuration;
+        [gridHost.layer addAnimation:slide forKey:@"dkPageSlide"];
+    }
+}
+
+- (void)rebuildPageDotsInHost:(nullable NSView *)dotsHost activePage:(NSInteger)page {
+    if (!dotsHost) return;
+    for (NSView *sub in [dotsHost.subviews copy]) {
+        [sub removeFromSuperview];
+    }
+    if (self.totalPages <= 1) return;
+
+    CGFloat dotSz = 6.0;
+    CGFloat dotGap = 7.5;
+    CGFloat dotsW = self.totalPages * dotSz + (self.totalPages - 1) * dotGap;
+    CGFloat startX = round((dotsHost.bounds.size.width - dotsW) * 0.5);
+    CGFloat dotY = round((dotsHost.bounds.size.height - dotSz) * 0.5);
+    for (NSInteger pg = 0; pg < self.totalPages; ++pg) {
+        NSButton *dotBtn = [[NSButton alloc] initWithFrame:NSMakeRect(startX + pg * (dotSz + dotGap) - 3.0, dotY - 3.0, dotSz + 6.0, dotSz + 6.0)];
+        dotBtn.bordered = NO;
+        dotBtn.title = @"";
+        dotBtn.tag = pg;
+        dotBtn.target = self;
+        dotBtn.action = @selector(pageDotClicked:);
+        dotBtn.wantsLayer = YES;
+        CALayer *dot = [CALayer layer];
+        dot.frame = CGRectMake(3.0, 3.0, dotSz, dotSz);
+        dot.cornerRadius = dotSz * 0.5;
+        dot.backgroundColor = [NSColor colorWithWhite:1.0 alpha:(pg == page) ? 0.96 : 0.36].CGColor;
+        [dotBtn.layer addSublayer:dot];
+        [dotsHost addSubview:dotBtn];
+    }
+}
+
+- (void)showGlassGridPage:(NSInteger)page slideDirection:(NSInteger)slideDir animated:(BOOL)animated {
+    DKTile *groupTile = self.activeTile;
+    NSScreen *screen = self.screen;
+    if (!groupTile || !screen) return;
+
+    // ALWAYS preserve the full iOS 3x3 square Liquid Glass folder grid (even with 1 app on a page!)
+    const NSUInteger cols = 3;
+    const NSUInteger rows = 3;
 
     // macOS .icns bitmaps include ~10% outer transparent icon grid margin (824/1024),
     // so iconSz=74, gap=6, pad=14 yields an exact 20pt visual margin & 20pt visual gap matching Image 2!
@@ -920,8 +968,8 @@ static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) 
     const CGFloat pad = 14.0;
     const CGFloat pagerH = (self.totalPages > 1) ? 18.0 : 0.0;
 
-    CGFloat gridW = cols * iconSz + (cols > 1 ? (cols - 1) * gap : 0.0);
-    CGFloat gridH = rows * iconSz + (rows > 1 ? (rows - 1) * gap : 0.0);
+    CGFloat gridW = cols * iconSz + (cols - 1) * gap;
+    CGFloat gridH = rows * iconSz + (rows - 1) * gap;
     CGFloat panelW = ceil(gridW + 2.0 * pad);
     CGFloat panelH = ceil(gridH + 2.0 * pad + pagerH);
     CGFloat outerRadius = MIN(38.0, MIN(panelW, panelH) * 0.24);
@@ -971,31 +1019,13 @@ static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) 
     };
     p.contentView = root;
 
-    // 1:1 Image 2 Thick-Bevel Prismatic Liquid Glass Squircle (real macOS 26/27 NSGlassEffectView!)
-    NSView *backdropView = nil;
-    if (@available(macOS 26.0, *)) {
-        NSGlassEffectView *gv = [[NSGlassEffectView alloc] initWithFrame:root.bounds];
-        gv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        gv.style = NSGlassEffectViewStyleClear;
-        gv.cornerRadius = outerRadius;
-        if (@available(macOS 27.0, *)) {
-            gv.effectIsInteractive = NO;
-        }
-        [root addSubview:gv];
-        backdropView = gv;
-    } else {
-        NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
-        vev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        vev.material = dark ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialPopover;
-        vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-        vev.state = NSVisualEffectStateActive;
-        vev.wantsLayer = YES;
-        vev.layer.cornerRadius = outerRadius;
-        vev.layer.cornerCurve = kCACornerCurveContinuous;
-        vev.layer.masksToBounds = YES;
-        [root addSubview:vev];
-        backdropView = vev;
-    }
+    // 1:1 Image 2 Thick-Bevel Prismatic Liquid Glass Squircle (shared DKGlassStyleLiquidSquircle!)
+    DKGlassFloorView *glassView = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
+    glassView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    glassView.glassStyle = DKGlassStyleLiquidSquircle;
+    glassView.darkAppearance = dark;
+    glassView.cornerRadius = outerRadius;
+    [root addSubview:glassView];
 
     // Pure transparent icon host: ZERO flat 1px CAD border — let NSGlassEffectView's native
     // CASDFKeyFillHighlightEffect + glassBackground refraction render the organic 3D glass bezel!
@@ -1006,107 +1036,21 @@ static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) 
     contentOverlay.layer.masksToBounds = YES;
     contentOverlay.layer.backgroundColor = NSColor.clearColor.CGColor;
     contentOverlay.layer.borderWidth = 0.0;
-    [root addSubview:contentOverlay positioned:NSWindowAbove relativeTo:backdropView];
+    [root addSubview:contentOverlay positioned:NSWindowAbove relativeTo:glassView];
 
     NSView *gridHost = [[NSView alloc] initWithFrame:NSMakeRect(pad, pad + pagerH, gridW, gridH)];
     gridHost.wantsLayer = YES;
     gridHost.layer.masksToBounds = NO;
     [contentOverlay addSubview:gridHost];
+    self.gridHostView = gridHost;
 
-    CGFloat scale = screen.backingScaleFactor ?: 2.0;
+    NSView *dotsHost = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 4.0, panelW, pagerH + pad * 0.4)];
+    dotsHost.wantsLayer = YES;
+    [contentOverlay addSubview:dotsHost];
+    self.pageDotsHostView = dotsHost;
 
-    if (n == 0) {
-        NSTextField *empty = [NSTextField labelWithString:NSLocalizedString(@"Empty Group", nil)];
-        empty.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
-        empty.textColor = [NSColor colorWithWhite:1.0 alpha:0.85];
-        empty.alignment = NSTextAlignmentCenter;
-        empty.frame = NSMakeRect(4.0, (gridH - 20.0) * 0.5, gridW - 8.0, 20.0);
-        [gridHost addSubview:empty];
-    } else {
-        for (NSUInteger i = 0; i < n; ++i) {
-            NSUInteger col = i % cols;
-            NSUInteger row = i / cols;
-            CGFloat cx = col * (iconSz + gap);
-            CGFloat cy = gridH - (row + 1) * iconSz - row * gap;
-
-            DKGroupIconCellView *cell = [[DKGroupIconCellView alloc] initWithFrame:NSMakeRect(cx, cy, iconSz, iconSz)
-                                                                            record:pageItems[i]
-                                                                       globalIndex:startIdx + i
-                                                                             scale:scale];
-            cell.onActivate = ^(DKTileRecord *rec) {
-                __strong typeof(weakSelf) s = weakSelf;
-                if (!s) return;
-                [s dismissAnimated:YES];
-                if (s.onLaunchAppRecord) s.onLaunchAppRecord(rec);
-            };
-            cell.onRemove = ^(NSUInteger idx, BOOL pinBack) {
-                __strong typeof(weakSelf) s = weakSelf;
-                DKTile *gt = s.activeTile;
-                if (!s || !gt) return;
-                if (s.onRemoveAppAtIndex) s.onRemoveAppAtIndex(gt, idx, pinBack);
-                if (gt.groupItems.count == 0) {
-                    [s dismissAnimated:YES];
-                } else {
-                    s.totalPages = MAX((NSInteger)1, (NSInteger)((gt.groupItems.count + DK_APP_GROUP_PAGE_SIZE - 1) / DK_APP_GROUP_PAGE_SIZE));
-                    if (s.currentPage >= s.totalPages) s.currentPage = s.totalPages - 1;
-                    [s.panel orderOut:nil];
-                    s.panel = nil;
-                    [s showGlassGridPage:s.currentPage slideDirection:0 animated:NO];
-                }
-            };
-            cell.onHoverChanged = ^(DKGroupIconCellView *c, BOOL hovered) {
-                __strong typeof(weakSelf) s = weakSelf;
-                if (!s || !s.onHoverTooltip) return;
-                if (hovered && c.window) {
-                    NSRect inWin = [c convertRect:c.bounds toView:nil];
-                    NSRect inScr = [c.window convertRectToScreen:inWin];
-                    s.onHoverTooltip(DKGroupDisplayTitleForRecord(c.record), inScr, s.screen);
-                } else {
-                    s.onHoverTooltip(nil, NSZeroRect, nil);
-                }
-            };
-            [gridHost addSubview:cell];
-
-            // Tactile staggered spring reveal
-            BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-            if (animated && slideDir == 0 && !reduceMotion) {
-                CFTimeInterval delay = 0.012 * (double)i;
-                CASpringAnimation *pop = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
-                pop.fromValue = @0.80;
-                pop.toValue = @1.0;
-                pop.stiffness = 380.0;
-                pop.damping = 25.0;
-                pop.beginTime = CACurrentMediaTime() + delay;
-                pop.fillMode = kCAFillModeBackwards;
-                pop.duration = pop.settlingDuration;
-                [cell.iconLayer addAnimation:pop forKey:@"dkIconPop"];
-            }
-        }
-    }
-
-    // Crisp iOS page indicator dots when > 9 apps (> 1 page)
-    if (self.totalPages > 1) {
-        CGFloat dotSz = 6.0;
-        CGFloat dotGap = 7.5;
-        CGFloat dotsW = self.totalPages * dotSz + (self.totalPages - 1) * dotGap;
-        CGFloat startX = round((panelW - dotsW) * 0.5);
-        CGFloat dotY = round((pagerH + pad * 0.4 - dotSz) * 0.5) + 4.0;
-        for (NSInteger pg = 0; pg < self.totalPages; ++pg) {
-            NSButton *dotBtn = [[NSButton alloc] initWithFrame:NSMakeRect(startX + pg * (dotSz + dotGap) - 3.0, dotY - 3.0, dotSz + 6.0, dotSz + 6.0)];
-            dotBtn.bordered = NO;
-            dotBtn.title = @"";
-            dotBtn.tag = pg;
-            dotBtn.target = self;
-            dotBtn.action = @selector(pageDotClicked:);
-            dotBtn.wantsLayer = YES;
-            CALayer *dot = [CALayer layer];
-            dot.frame = CGRectMake(3.0, 3.0, dotSz, dotSz);
-            dot.cornerRadius = dotSz * 0.5;
-            dot.backgroundColor = [NSColor colorWithWhite:1.0 alpha:(pg == page) ? 0.96 : 0.36].CGColor;
-            [dotBtn.layer addSublayer:dot];
-            [contentOverlay addSubview:dotBtn];
-        }
-    }
+    [self populateGlassGridHost:gridHost forPage:page slideDirection:slideDir animated:animated];
+    [self rebuildPageDotsInHost:dotsHost activePage:page];
 
     self.panel = p;
     self.expanded = YES;
@@ -1115,13 +1059,6 @@ static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) 
     if (animated && !reduceMotion) {
         if (slideDir != 0) {
             [p orderFrontRegardless];
-            CASpringAnimation *slide = [CASpringAnimation animationWithKeyPath:@"transform.translation.x"];
-            slide.fromValue = @(slideDir * 38.0);
-            slide.toValue = @0.0;
-            slide.stiffness = 380.0;
-            slide.damping = 30.0;
-            slide.duration = slide.settlingDuration;
-            [gridHost.layer addAnimation:slide forKey:@"dkPageSlide"];
         } else {
             NSRect startFrame = targetFrame;
             if (self.orientation == DKOrientationBottom) startFrame.origin.y -= 14.0;
@@ -1150,17 +1087,9 @@ static void DKTuneGroupSquircleLiquidGlass(CALayer *layer, BOOL darkAppearance) 
         [p orderFrontRegardless];
     }
 
-    if (@available(macOS 26.0, *)) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (backdropView.layer) {
-                [DKGlassFloorView tuneGlassOpticsInLayerTree:backdropView.layer darkAppearance:dark style:DKGlassStyleTooltipPill];
-                [CATransaction begin];
-                [CATransaction setDisableActions:YES];
-                DKTuneGroupSquircleLiquidGlass(backdropView.layer, dark);
-                [CATransaction commit];
-            }
-        });
-    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [glassView refreshOptics];
+    });
 
     [self installMonitors];
 }

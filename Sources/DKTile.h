@@ -116,6 +116,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Visual representation
 @property (nonatomic, strong, nullable) NSImage *icon;
 @property (nonatomic, strong, readonly) DKTileLayer *layer;
+@property (nonatomic, assign) BOOL usesExternalLiquidGlass;
 
 - (instancetype)initWithKind:(DKTileKind)kind;
 + (instancetype)tileFromRecord:(DKTileRecord *)record;
@@ -152,6 +153,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (CGRect)minimizedThumbnailNormalizedRectForSourceSize:(CGSize)srcSize;
 + (NSImage *)renderFestiveFinderIconFromBase:(NSImage *)baseIcon;
 + (NSImage *)renderAppGroupIconForItems:(NSArray<DKTileRecord *> *)items darkAppearance:(BOOL)dark;
++ (NSImage *)renderAppGroupIconForItems:(NSArray<DKTileRecord *> *)items
+                         darkAppearance:(BOOL)dark
+                   includeGlassBackdrop:(BOOL)includeBackdrop;
 
 @end
 

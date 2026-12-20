@@ -208,6 +208,10 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, readwrite) NSPanel *dockWindow;
 @property (nonatomic, strong) DKDockHostView *hostView;
 @property (nonatomic, strong, readwrite) DKGlassFloorView *floorView;
+@property (nonatomic, strong) DKTilesOverlayView *widgetGlassHostView;
+@property (nonatomic, strong, nullable) DKGlassFloorView *messagesGlassView;
+@property (nonatomic, strong, nullable) DKGlassFloorView *miniPlayerGlassView;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, DKGlassFloorView *> *appGroupGlassViews;
 @property (nonatomic, strong) DKLabelWindow *labelWindow;
 
 // Inline Mini Player spring reveal/collapse & interaction state
@@ -526,15 +530,39 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
     DKGlassFloorView *floor = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
     [host addSubview:floor];
-    // Mount tilesOverlayView as a real sibling NSView STRICTLY ABOVE floor so AppKit
-    // never reorders NSGlassEffectView's backing layer on top of the icons!
+
+    // Mount dedicated 1:1 Image 2 Liquid Glass host strictly ABOVE floor and STRICTLY BELOW tilesOverlayView
+    // so Messages pill, Mini Player, and App Group 2x2 Dock icons each get real NSGlassEffectView refraction!
+    DKTilesOverlayView *glassHost = [[DKTilesOverlayView alloc] initWithFrame:host.bounds];
+    [host addSubview:glassHost positioned:NSWindowAbove relativeTo:floor];
+
+    // Mount tilesOverlayView as a real sibling NSView STRICTLY ABOVE widgetGlassHost so AppKit
+    // never reorders any NSGlassEffectView backing layer on top of the icons!
     host.tilesOverlayView.frame = host.bounds;
-    [host addSubview:host.tilesOverlayView positioned:NSWindowAbove relativeTo:floor];
+    [host addSubview:host.tilesOverlayView positioned:NSWindowAbove relativeTo:glassHost];
     host.floorHitView = floor;
 
     self.dockWindow = win;
     self.hostView = host;
     self.floorView = floor;
+    self.widgetGlassHostView = glassHost;
+    self.appGroupGlassViews = [NSMutableDictionary dictionary];
+
+    if (floor.usesNativeGlassEffectView) {
+        DKGlassFloorView *msgGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
+        msgGlass.glassStyle = DKGlassStyleLiquidSquircle;
+        msgGlass.hidden = YES;
+        [glassHost addSubview:msgGlass];
+        self.messagesGlassView = msgGlass;
+        self.messagesPillLayer.usesExternalLiquidGlass = YES;
+
+        DKGlassFloorView *mpGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
+        mpGlass.glassStyle = DKGlassStyleLiquidSquircle;
+        mpGlass.hidden = YES;
+        [glassHost addSubview:mpGlass];
+        self.miniPlayerGlassView = mpGlass;
+        self.miniPlayerLayer.usesExternalLiquidGlass = YES;
+    }
 }
 
 - (void)setupDisplayLink {
@@ -668,6 +696,14 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.model.darkAppearance = dark;
     self.floorView.darkAppearance = dark;
     [self.floorView refreshOptics];
+    self.messagesGlassView.darkAppearance = dark;
+    [self.messagesGlassView refreshOptics];
+    self.miniPlayerGlassView.darkAppearance = dark;
+    [self.miniPlayerGlassView refreshOptics];
+    for (DKGlassFloorView *gv in self.appGroupGlassViews.allValues) {
+        gv.darkAppearance = dark;
+        [gv refreshOptics];
+    }
     [self relayoutImmediate];
 }
 
@@ -689,7 +725,13 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (self.messagesPillLayer && self.messagesPillLayer.superlayer != self.hostView.tilesContainerLayer) {
         [self.hostView.tilesContainerLayer addSublayer:self.messagesPillLayer];
     }
+    BOOL dark = [self isDarkAppearance];
+    BOOL nativeGlass = self.floorView.usesNativeGlassEffectView;
     for (DKTile *t in tiles) {
+        if (t.kind == DKTileKindAppGroup && t.usesExternalLiquidGlass != nativeGlass) {
+            t.usesExternalLiquidGlass = nativeGlass;
+            [t refreshIconForDarkAppearance:dark trashFull:NO];
+        }
         if (t.layer.superlayer != self.hostView.tilesContainerLayer) {
             [self.hostView.tilesContainerLayer addSublayer:t.layer];
         }
@@ -1593,11 +1635,14 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.floorView.darkAppearance = dark;
     self.floorView.cornerRadius = res.floorCornerRadius;
     self.floorView.frame = localFloor;
+    self.widgetGlassHostView.frame = self.hostView.bounds;
     self.hostView.tilesOverlayView.frame = self.hostView.bounds;
 
     size_t outIdx = 0;
     BOOL laidOutMiniPlayer = NO;
     BOOL laidOutMessagesPill = NO;
+    BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
+    NSMutableSet<NSString *> *activeGroupTileIDs = useNativeGlass ? [NSMutableSet set] : nil;
     for (size_t i = 0; i < count; ++i) {
         if (includeMiniPlayer && i == mpInsertIdx) {
             DKFloatRect mfr = outputs[outIdx].frame;
@@ -1631,19 +1676,54 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         t.layer.activeFrontmost = t.activeFrontmost;
         t.layer.opacity = (t == self.draggedTile) ? 0.18f : t.blendAnim.now;
 
+        CGFloat tileInsetVal = outputs[outIdx].tileInset;
         [t.layer layoutForTileRect:localTileRect
-                         tileInset:outputs[outIdx].tileInset
+                         tileInset:tileInsetVal
                       baseTileSize:res.tileSize
                        orientation:prefs.orientation
                     darkAppearance:dark
                              scale:scale];
 
+        float ps = prefs.enablePressScale ? t.pressScaleAnim.now : 1.0f;
+        float liftFrac = (prefs.enablePressScale && ps > 1.0f) ? (ps - 1.0f) * 0.4f : 0.0f;
         if (prefs.enablePressScale) {
-            float ps = t.pressScaleAnim.now;
-            float liftFrac = (ps > 1.0f) ? (ps - 1.0f) * 0.4f : 0.0f;
             [t.layer setPressScale:ps liftFraction:liftFrac orientation:prefs.orientation];
         } else {
             [t.layer setPressScale:1.0 liftFraction:0.0 orientation:prefs.orientation];
+        }
+
+        // Sync live 1:1 Image 2 Liquid Glass squircle underneath each App Group Dock tile's 2x2 icons
+        if (useNativeGlass && t.kind == DKTileKindAppGroup && t.identifier.length > 0) {
+            if (!t.usesExternalLiquidGlass) {
+                t.usesExternalLiquidGlass = YES;
+                [t refreshIconForDarkAppearance:dark trashFull:NO];
+            }
+            [activeGroupTileIDs addObject:t.identifier];
+            DKGlassFloorView *gv = self.appGroupGlassViews[t.identifier];
+            if (!gv) {
+                gv = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
+                gv.glassStyle = DKGlassStyleLiquidSquircle;
+                [self.widgetGlassHostView addSubview:gv];
+                self.appGroupGlassViews[t.identifier] = gv;
+            }
+            CGFloat iconInset = MIN(tileInsetVal, MIN(localTileRect.size.width, localTileRect.size.height) * 0.15);
+            CGRect iconRect = CGRectInset(localTileRect, iconInset, iconInset);
+            CGFloat iconSide = MIN(iconRect.size.width, iconRect.size.height);
+            CGFloat mergeMul = t.layer.mergeTargetHighlighted ? 1.12 : 1.0;
+            CGFloat pocketSide = iconSide * (412.0 / 512.0) * (CGFloat)ps * mergeMul;
+            CGFloat cx = CGRectGetMidX(iconRect);
+            CGFloat cy = CGRectGetMidY(iconRect);
+            if (fabsf(liftFrac) > 1e-4f) {
+                if (prefs.orientation == DKOrientationBottom) cy += liftFrac * localTileRect.size.height;
+                else if (prefs.orientation == DKOrientationLeft) cx += liftFrac * localTileRect.size.width;
+                else cx -= liftFrac * localTileRect.size.width;
+            }
+            CGRect pocketFrame = CGRectMake(cx - pocketSide * 0.5, cy - pocketSide * 0.5, pocketSide, pocketSide);
+            gv.darkAppearance = dark;
+            gv.cornerRadius = pocketSide * (94.0 / 412.0);
+            gv.frame = NSRectFromCGRect(pocketFrame);
+            gv.alphaValue = t.layer.opacity;
+            gv.hidden = (pocketSide < 6.0 || t.layer.opacity <= 0.01f);
         }
         outIdx++;
 
@@ -1678,6 +1758,40 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         self.messagesPillCurrentFrame = CGRectZero;
         self.messagesPillLayer.revealProgress = 0.0;
         self.messagesPillLayer.hidden = YES;
+    }
+
+    // Sync live 1:1 Image 2 Liquid Glass capsules for Messages pill & Mini Player, and prune removed App Groups
+    if (self.messagesGlassView) {
+        CGRect msgBox = self.messagesPillLayer.capsuleFrameInSuperlayer;
+        BOOL showMsgGlass = laidOutMessagesPill && !self.messagesPillLayer.hidden &&
+                            msgBox.size.width >= 6.0 && msgBox.size.height >= 6.0;
+        self.messagesGlassView.hidden = !showMsgGlass;
+        if (showMsgGlass) {
+            self.messagesGlassView.darkAppearance = dark;
+            self.messagesGlassView.cornerRadius = self.messagesPillLayer.capsuleCornerRadius;
+            self.messagesGlassView.frame = NSRectFromCGRect(msgBox);
+            self.messagesGlassView.alphaValue = self.messagesPillLayer.opacity;
+        }
+    }
+    if (self.miniPlayerGlassView) {
+        CGRect mpBox = self.miniPlayerLayer.cardFrameInSuperlayer;
+        BOOL showMpGlass = laidOutMiniPlayer && !self.miniPlayerLayer.hidden &&
+                           mpBox.size.width >= 6.0 && mpBox.size.height >= 6.0;
+        self.miniPlayerGlassView.hidden = !showMpGlass;
+        if (showMpGlass) {
+            self.miniPlayerGlassView.darkAppearance = dark;
+            self.miniPlayerGlassView.cornerRadius = self.miniPlayerLayer.cardCornerRadius;
+            self.miniPlayerGlassView.frame = NSRectFromCGRect(mpBox);
+            self.miniPlayerGlassView.alphaValue = self.miniPlayerLayer.opacity;
+        }
+    }
+    if (useNativeGlass && self.appGroupGlassViews.count > 0) {
+        for (NSString *existingID in [self.appGroupGlassViews.allKeys copy]) {
+            if (![activeGroupTileIDs containsObject:existingID]) {
+                [self.appGroupGlassViews[existingID] removeFromSuperview];
+                [self.appGroupGlassViews removeObjectForKey:existingID];
+            }
+        }
     }
 
     [CATransaction commit];
@@ -2092,7 +2206,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     dw.ignoresMouseEvents = YES;
     dw.level = kCGDockWindowLevel + 4;
     NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, sz, sz)];
-    iv.image = tile.icon;
+    iv.image = (tile.kind == DKTileKindAppGroup)
+        ? [DKTile renderAppGroupIconForItems:tile.groupItems darkAppearance:[self isDarkAppearance]]
+        : tile.icon;
     iv.imageScaling = NSImageScaleProportionallyUpOrDown;
     dw.contentView = iv;
     [dw orderFrontRegardless];

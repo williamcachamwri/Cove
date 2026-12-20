@@ -634,7 +634,7 @@ int main(int argc, const char *argv[]) {
             [ctrl relayoutImmediate];
             NSRect grpScr = NSOffsetRect(grpTile.currentFrame, ctrl.dockWindow.frame.origin.x, ctrl.dockWindow.frame.origin.y);
 
-            // Style 1: Glass Grid (11 apps -> 2 pages of 9 + 2, compact iOS 3x3 Liquid Glass squircle!)
+            // Style 1: Glass Grid (11 apps -> 2 pages of 9 + 2, ALWAYS fixed iOS 3x3 Liquid Glass squircle!)
             [ctrl.appGroupController openGroupTile:grpTile
                                   anchorScreenRect:grpScr
                                        orientation:DKOrientationBottom
@@ -652,10 +652,32 @@ int main(int argc, const char *argv[]) {
             assert(ctrl.appGroupController.onHoverTooltip != nil);
             ctrl.appGroupController.onHoverTooltip(@"Notes", NSMakeRect(NSMinX(gridPF) + 20.0, NSMaxY(gridPF) - 80.0, 74.0, 74.0), sc);
             ctrl.appGroupController.onHoverTooltip(nil, NSZeroRect, nil);
+            // Flipping to Page 2 (only 2 apps!) MUST keep exact same fixed 3x3 Liquid Glass frame!
             [ctrl.appGroupController goToPage:1 animated:NO];
             assert(ctrl.appGroupController.currentPage == 1);
+            assert(NSEqualRects(ctrl.appGroupController.panelFrame, gridPF));
             [ctrl.appGroupController dismissAnimated:NO];
             assert(ctrl.appGroupController.isExpanded == NO);
+
+            // Even a brand-new 1-app group MUST open at the full 3x3 square Liquid Glass grid!
+            DKTile *singleAppGrp = [model createAppGroupNamed:@"Solo" withApps:@[grpApps.firstObject] atPinnedIndex:0 style:DKAppGroupOpenStyleGlassGrid];
+            assert(singleAppGrp != nil);
+            [ctrl relayoutImmediate];
+            if (ctrl.floorView.usesNativeGlassEffectView) {
+                assert(singleAppGrp.usesExternalLiquidGlass == YES);
+                assert(ctrl.messagesPillLayer.usesExternalLiquidGlass == YES);
+                assert(ctrl.miniPlayerLayer.usesExternalLiquidGlass == YES);
+            }
+            [ctrl.appGroupController openGroupTile:singleAppGrp
+                                  anchorScreenRect:grpScr
+                                       orientation:DKOrientationBottom
+                                            screen:sc
+                                      defaultStyle:DKAppGroupOpenStyleGlassGrid];
+            NSRect soloPF = ctrl.appGroupController.panelFrame;
+            assert(fabs(soloPF.size.width - gridPF.size.width) < 1.0);
+            assert(fabs(soloPF.size.width - soloPF.size.height) < 1.0);
+            [ctrl.appGroupController dismissAnimated:NO];
+            assert([model removeTile:singleAppGrp]);
 
             // Style 2: Radial Arc (curved fan + empty sky click-through)
             [ctrl.appGroupController openGroupTile:grpTile
