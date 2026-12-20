@@ -1184,5 +1184,43 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     return any;
 }
 
+#pragma mark - Workspace & External AXMinimized Sync
+
+- (void)workspaceDidUnhideApp:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    if (!app) return;
+    pid_t pid = app.processIdentifier;
+    if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
+        [self.delegate windowMinimizeManager:self didChangeHiddenByMinimize:NO forPID:pid];
+    }
+    for (DKMinimizedWindowEntry *e in [self.entries copy]) {
+        if (e.ownerPID == pid && e.hiddenByAppHide) {
+            [self removeEntryLocally:e animated:YES];
+        }
+    }
+}
+
+- (void)workspaceDidTerminateApp:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    if (!app) return;
+    pid_t pid = app.processIdentifier;
+    if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
+        [self.delegate windowMinimizeManager:self didChangeHiddenByMinimize:NO forPID:pid];
+    }
+    for (DKMinimizedWindowEntry *e in [self.entries copy]) {
+        if (e.ownerPID == pid) {
+            [self removeEntryLocally:e animated:YES];
+        }
+    }
+}
+
+- (void)removeEntryLocally:(DKMinimizedWindowEntry *)entry animated:(BOOL)animated {
+    CGWindowID wid = entry.windowID;
+    [self.entries removeObject:entry];
+    if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didRemoveEntryWithWindowID:animated:)]) {
+        [self.delegate windowMinimizeManager:self didRemoveEntryWithWindowID:wid animated:animated];
+    }
+}
+
 
 @end
