@@ -441,7 +441,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
         // the Liquid Glass tooltip capsule (the native CASDFKeyFillHighlightEffect defines the soft rim).
         self.hasShadow = NO;
         self.ignoresMouseEvents = YES;
-        self.level = kCGDockWindowLevel + 2;
+        self.level = kCGDockWindowLevel + 6;
         self.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                   NSWindowCollectionBehaviorStationary |
                                   NSWindowCollectionBehaviorIgnoresCycle;

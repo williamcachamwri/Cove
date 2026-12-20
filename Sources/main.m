@@ -224,7 +224,8 @@
                         @"/System/Applications/TextEdit.app",
                         @"/System/Applications/Photos.app",
                         @"/System/Applications/Music.app",
-                        @"/System/Applications/Maps.app"];
+                        @"/System/Applications/Maps.app",
+                        @"/System/Applications/Calculator.app"];
                 NSMutableArray<DKTileRecord *> *recs = [NSMutableArray array];
                 for (NSString *p in paths) {
                     if ([NSFileManager.defaultManager fileExistsAtPath:p]) {

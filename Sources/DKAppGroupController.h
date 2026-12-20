@@ -6,10 +6,10 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // Presents iOS-style App Groups above Cove's Dock with 9 apps per page and two native styles:
-//   1. DKAppGroupOpenStyleGlassGrid — Liquid Glass squircle container + frosted glass sub-cards
-//      (top-left app icon, bottom-left title, iOS page dots, horizontal swipe/arrow paging)
-//   2. DKAppGroupOpenStyleRadialArc — Curved radial fan of tangentially angled app icons with
-//      translucent tapered light beams and a dark frosted title callout pill with downward beak.
+//   1. DKAppGroupOpenStyleGlassGrid — Compact square iOS 3x3 Liquid Glass squircle with crisp
+//      floating Retina app icons, thick prismatic glass refraction, iOS page dots, and swipe paging.
+//   2. DKAppGroupOpenStyleRadialArc — Curved radial fan of razor-sharp 256px Retina rotated icons
+//      with translucent tapered light beams and Cove's native Liquid Glass hover tooltip.
 @interface DKAppGroupController : NSObject
 
 @property (nonatomic, readonly, getter=isExpanded) BOOL expanded;
@@ -24,6 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onLaunchAppRecord)(DKTileRecord *record);
 @property (nonatomic, copy, nullable) void (^onRemoveAppAtIndex)(DKTile *groupTile, NSUInteger index, BOOL pinBackToDock);
 @property (nonatomic, copy, nullable) void (^onRequestEditGroup)(DKTile *groupTile);
+@property (nonatomic, copy, nullable) void (^onHoverTooltip)(NSString * _Nullable title, NSRect itemScreenRect, NSScreen * _Nullable screen);
 
 - (void)toggleGroupTile:(DKTile *)groupTile
        anchorScreenRect:(NSRect)tileScreenRect

@@ -1048,48 +1048,41 @@ private struct CoveMiniGroupStyleThumbnail: View {
                             .position(x: s.0, y: s.1)
                             .shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
                     }
-
-                    // Dark frosted callout pill above miniature Dock
-                    Capsule(style: .continuous)
-                        .fill(Color(red: 0.10, green: 0.16, blue: 0.36).opacity(0.92))
-                        .frame(width: 24, height: 6.5)
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
-                        .position(x: 36, y: 36)
                 }
             } else {
-                // Translucent Liquid Glass 4x2 sub-card container above miniature Dock
-                let cardColors: [Color] = [
-                    .white, Color(red: 0.22, green: 0.54, blue: 0.98), Color(white: 0.14), Color(white: 0.18),
-                    Color(red: 0.98, green: 0.86, blue: 0.32), .white, Color(red: 0.96, green: 0.58, blue: 0.18), Color(red: 0.24, green: 0.58, blue: 0.98),
+                // Compact iOS 3x3 Liquid Glass squircle with pure crisp floating icons (1:1 Image 2)
+                let iconColors: [Color] = [
+                    .white, Color(red: 0.96, green: 0.28, blue: 0.30), Color(red: 0.14, green: 0.58, blue: 0.86),
+                    Color(red: 0.22, green: 0.22, blue: 0.34), Color(red: 0.52, green: 0.24, blue: 0.86), Color(red: 0.42, green: 0.16, blue: 0.68),
+                    Color(white: 0.14), Color(red: 0.92, green: 0.44, blue: 0.24), Color(red: 0.98, green: 0.84, blue: 0.16),
                 ]
                 VStack(spacing: 2.5) {
-                    ForEach(0..<2, id: \.self) { row in
+                    ForEach(0..<3, id: \.self) { row in
                         HStack(spacing: 2.5) {
-                            ForEach(0..<4, id: \.self) { col in
-                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                    .fill(Color.white.opacity(0.20))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                            .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.4)
-                                    )
-                                    .overlay(alignment: .topLeading) {
-                                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                            .fill(cardColors[row * 4 + col])
-                                            .frame(width: 5.5, height: 5.5)
-                                            .padding(2)
-                                    }
-                                    .frame(width: 11.5, height: 11.5)
+                            ForEach(0..<3, id: \.self) { col in
+                                RoundedRectangle(cornerRadius: 2.2, style: .continuous)
+                                    .fill(iconColors[row * 3 + col])
+                                    .frame(width: 7.5, height: 7.5)
+                                    .shadow(color: .black.opacity(0.20), radius: 0.8, y: 0.5)
                             }
                         }
                     }
                 }
-                .padding(3)
+                .padding(3.5)
                 .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.white.opacity(0.18))
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(red: 0.82, green: 0.46, blue: 0.94).opacity(0.45),
+                                         Color(red: 0.26, green: 0.84, blue: 0.68).opacity(0.42),
+                                         Color(red: 0.32, green: 0.52, blue: 0.98).opacity(0.45)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.50), lineWidth: 0.7)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.75)
                         )
                 )
                 .position(x: 36, y: 21)

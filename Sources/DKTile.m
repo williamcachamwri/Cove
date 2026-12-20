@@ -1268,106 +1268,185 @@
     }];
 }
 
-#pragma mark - 1:1 Image 1 Liquid Glass 2x2 App Group Dock Icon
+#pragma mark - Crisp Retina Liquid Glass 2x2 App Group Dock Icon
+
+static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGFloat pxSize) {
+    NSImage *appIcon = nil;
+    if ([rec.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
+        appIcon = [DKTrashMonitor calendarIconForDate:NSDate.date size:pxSize];
+    } else if (rec.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:rec.path]) {
+        appIcon = [NSWorkspace.sharedWorkspace iconForFile:rec.path];
+    } else if (rec.bundleIdentifier.length > 0) {
+        NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:rec.bundleIdentifier];
+        if (u) appIcon = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+    }
+    if (!appIcon) appIcon = [NSImage imageNamed:NSImageNameApplicationIcon];
+    if (!appIcon) return NULL;
+
+    // Request an explicit high-resolution representation (256px) instead of NSWorkspace's default 32pt rep
+    NSRect proposed = NSMakeRect(0.0, 0.0, pxSize, pxSize);
+    CGImageRef cg = [appIcon CGImageForProposedRect:&proposed
+                                            context:nil
+                                              hints:@{ NSImageHintInterpolation: @(NSImageInterpolationHigh) }];
+    if (cg && CGImageGetWidth(cg) >= (size_t)(pxSize * 0.5)) {
+        CGImageRetain(cg);
+        return cg;
+    }
+
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                    pixelsWide:(NSInteger)pxSize
+                                                                    pixelsHigh:(NSInteger)pxSize
+                                                                 bitsPerSample:8
+                                                               samplesPerPixel:4
+                                                                      hasAlpha:YES
+                                                                      isPlanar:NO
+                                                                colorSpaceName:NSCalibratedRGBColorSpace
+                                                                   bytesPerRow:0
+                                                                  bitsPerPixel:0];
+    if (!rep) return NULL;
+    NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:gc];
+    gc.imageInterpolation = NSImageInterpolationHigh;
+    [appIcon drawInRect:NSMakeRect(0.0, 0.0, pxSize, pxSize)
+               fromRect:NSZeroRect
+              operation:NSCompositingOperationSourceOver
+               fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+    CGImageRef out = rep.CGImage;
+    if (out) CGImageRetain(out);
+    return out;
+}
 
 + (NSImage *)renderAppGroupIconForItems:(NSArray<DKTileRecord *> *)items darkAppearance:(BOOL)dark {
-    const CGFloat dim = 256.0;
-    return [NSImage imageWithSize:NSMakeSize(dim, dim) flipped:NO drawingHandler:^BOOL(NSRect dst) {
-        (void)dst;
-        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+    // True 512x512 pixel Retina backing displayed at 256x256pt so 2x2 mini-icons stay razor-sharp
+    const CGFloat px = 512.0;
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                    pixelsWide:(NSInteger)px
+                                                                    pixelsHigh:(NSInteger)px
+                                                                 bitsPerSample:8
+                                                               samplesPerPixel:4
+                                                                      hasAlpha:YES
+                                                                      isPlanar:NO
+                                                                colorSpaceName:NSCalibratedRGBColorSpace
+                                                                   bytesPerRow:0
+                                                                  bitsPerPixel:0];
+    if (!rep) {
+        return [NSImage imageNamed:NSImageNameFolder];
+    }
 
-        // Authentic macOS squircle inset matching regular Dock app icons (inset 20px, cornerR = 48px)
-        NSRect pocketRect = NSMakeRect(20.0, 20.0, dim - 40.0, dim - 40.0);
-        CGFloat cornerR = 48.0;
-        NSBezierPath *pocket = [NSBezierPath bezierPathWithRoundedRect:pocketRect xRadius:cornerR yRadius:cornerR];
+    NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:gc];
+    gc.imageInterpolation = NSImageInterpolationHigh;
+    CGContextRef ctx = gc.CGContext;
+    CGContextSetShouldAntialias(ctx, true);
+    CGContextSetAllowsAntialiasing(ctx, true);
 
-        // Soft ambient drop shadow behind Liquid Glass folder pocket
-        [NSGraphicsContext saveGraphicsState];
-        NSShadow *sh = [[NSShadow alloc] init];
-        sh.shadowColor = [NSColor colorWithWhite:0.0 alpha:dark ? 0.42 : 0.24];
-        sh.shadowOffset = NSMakeSize(0.0, -5.0);
-        sh.shadowBlurRadius = 14.0;
-        [sh set];
+    // Exact Apple macOS 824/1024 Dock icon squircle footprint (412x412 inside 512x512, cornerR = 94px)
+    CGRect pocketRect = CGRectMake(50.0, 50.0, px - 100.0, px - 100.0);
+    CGFloat cornerR = 94.0;
+    NSBezierPath *pocket = [NSBezierPath bezierPathWithRoundedRect:NSRectFromCGRect(pocketRect)
+                                                           xRadius:cornerR
+                                                           yRadius:cornerR];
 
-        // Crystal-clear Liquid Glass pocket fill matching Image 1's luminous translucent squircle
-        NSGradient *glassFill = nil;
-        if (dark) {
-            glassFill = [[NSGradient alloc] initWithColorsAndLocations:
-                [NSColor colorWithSRGBRed:0.62 green:0.74 blue:0.92 alpha:0.30], 0.0,
-                [NSColor colorWithSRGBRed:0.24 green:0.32 blue:0.48 alpha:0.38], 0.52,
-                [NSColor colorWithSRGBRed:0.42 green:0.56 blue:0.78 alpha:0.32], 1.0,
-                nil];
-        } else {
-            glassFill = [[NSGradient alloc] initWithColorsAndLocations:
-                [NSColor colorWithSRGBRed:0.96 green:0.98 blue:1.00 alpha:0.52], 0.0,
-                [NSColor colorWithSRGBRed:0.74 green:0.84 blue:0.98 alpha:0.34], 0.55,
-                [NSColor colorWithSRGBRed:0.88 green:0.94 blue:1.00 alpha:0.46], 1.0,
-                nil];
-        }
-        [glassFill drawInBezierPath:pocket angle:-68.0];
-        [NSGraphicsContext restoreGraphicsState];
+    // Grounded soft ambient shadow behind the Liquid Glass squircle
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *sh = [[NSShadow alloc] init];
+    sh.shadowColor = [NSColor colorWithWhite:0.0 alpha:dark ? 0.44 : 0.22];
+    sh.shadowOffset = NSMakeSize(0.0, -8.0);
+    sh.shadowBlurRadius = 22.0;
+    [sh set];
 
-        // Inner top-lit glass luminance sheen
-        [NSGraphicsContext saveGraphicsState];
-        [pocket addClip];
-        NSBezierPath *topSheen = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(0.0, dim * 0.58, dim, dim * 0.55)];
-        [[NSColor colorWithWhite:1.0 alpha:dark ? 0.14 : 0.28] setFill];
-        [topSheen fill];
+    // Airy, neutral crystalline Liquid Glass body (ZERO muddy grey tint, ZERO fake curved Aqua sheen!)
+    NSGradient *glassFill = nil;
+    if (dark) {
+        glassFill = [[NSGradient alloc] initWithColorsAndLocations:
+            [NSColor colorWithSRGBRed:0.96 green:0.98 blue:1.00 alpha:0.20], 0.0,
+            [NSColor colorWithSRGBRed:0.74 green:0.82 blue:0.96 alpha:0.11], 0.50,
+            [NSColor colorWithSRGBRed:0.90 green:0.95 blue:1.00 alpha:0.18], 1.0,
+            nil];
+    } else {
+        glassFill = [[NSGradient alloc] initWithColorsAndLocations:
+            [NSColor colorWithSRGBRed:1.00 green:1.00 blue:1.00 alpha:0.62], 0.0,
+            [NSColor colorWithSRGBRed:0.88 green:0.93 blue:1.00 alpha:0.42], 0.50,
+            [NSColor colorWithSRGBRed:0.96 green:0.98 blue:1.00 alpha:0.56], 1.0,
+            nil];
+    }
+    [glassFill drawInBezierPath:pocket angle:-45.0];
+    [NSGraphicsContext restoreGraphicsState];
 
-        // Crisp 2x2 miniature grid of up to the first 4 apps inside the group (1:1 Image 1)
-        NSUInteger count = MIN((NSUInteger)4, items.count);
-        CGFloat pad = 20.0;
-        CGFloat gap = 14.0;
-        CGFloat innerW = pocketRect.size.width - 2.0 * pad;
-        CGFloat cellSz = floor((innerW - gap) * 0.5);
+    // Subtle inner radial crystal luminance around the bevel (mirrors Apple's Liquid Glass refraction)
+    [NSGraphicsContext saveGraphicsState];
+    [pocket addClip];
+    NSBezierPath *innerGlowPath = [NSBezierPath bezierPathWithRoundedRect:NSRectFromCGRect(CGRectInset(pocketRect, 4.0, 4.0))
+                                                                  xRadius:cornerR - 4.0
+                                                                  yRadius:cornerR - 4.0];
+    innerGlowPath.lineWidth = 7.0;
+    [[NSColor colorWithWhite:1.0 alpha:dark ? 0.14 : 0.28] setStroke];
+    [innerGlowPath stroke];
 
-        for (NSUInteger i = 0; i < count; ++i) {
-            DKTileRecord *rec = items[i];
-            NSImage *appIcon = nil;
-            if ([rec.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
-                appIcon = [DKTrashMonitor calendarIconForDate:NSDate.date size:128.0];
-            } else if (rec.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:rec.path]) {
-                appIcon = [NSWorkspace.sharedWorkspace iconForFile:rec.path];
-            } else if (rec.bundleIdentifier.length > 0) {
-                NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:rec.bundleIdentifier];
-                if (u) appIcon = [NSWorkspace.sharedWorkspace iconForFile:u.path];
-            }
-            if (!appIcon) appIcon = [NSImage imageNamed:NSImageNameApplicationIcon];
+    // Razor-sharp 2x2 miniature grid of up to the first 4 apps (256px CGImage per app!)
+    // Accounts for Apple's baked ~10% .icns icon margin so the 4 icons fill the squircle cleanly.
+    NSUInteger count = MIN((NSUInteger)4, items.count);
+    CGFloat pad = 22.0;
+    CGFloat gap = 4.0;
+    CGFloat innerW = pocketRect.size.width - 2.0 * pad;
+    CGFloat cellSz = floor((innerW - gap) * 0.5);
 
-            NSUInteger col = i % 2;
-            NSUInteger row = i / 2; // 0 = top row, 1 = bottom row
-            CGFloat cx = pocketRect.origin.x + pad + col * (cellSz + gap);
-            CGFloat cy = NSMaxY(pocketRect) - pad - (row + 1) * cellSz - row * gap;
-            NSRect cellRect = NSMakeRect(cx, cy, cellSz, cellSz);
+    for (NSUInteger i = 0; i < count; ++i) {
+        CGImageRef cgIcon = DKTileHighResCGImageForRecord(items[i], 256.0);
+        if (!cgIcon) continue;
 
-            [NSGraphicsContext saveGraphicsState];
-            NSShadow *ish = [[NSShadow alloc] init];
-            ish.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.26];
-            ish.shadowOffset = NSMakeSize(0.0, -3.0);
-            ish.shadowBlurRadius = 6.0;
-            [ish set];
-            [appIcon drawInRect:cellRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
-            [NSGraphicsContext restoreGraphicsState];
-        }
-        [NSGraphicsContext restoreGraphicsState];
+        NSUInteger col = i % 2;
+        NSUInteger row = i / 2; // 0 = top row, 1 = bottom row
+        CGFloat cx = pocketRect.origin.x + pad + col * (cellSz + gap);
+        CGFloat cy = CGRectGetMaxY(pocketRect) - pad - (row + 1) * cellSz - row * gap;
+        CGRect cellRect = CGRectMake(cx, cy, cellSz, cellSz);
 
-        // Signature Liquid Glass specular rim (bright diagonal white highlights + crisp hairline contrast)
-        NSBezierPath *outerRim = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pocketRect, 1.5, 1.5)
-                                                                 xRadius:cornerR - 1.5
-                                                                 yRadius:cornerR - 1.5];
-        outerRim.lineWidth = 3.2;
-        [[NSColor colorWithWhite:1.0 alpha:dark ? 0.56 : 0.80] setStroke];
-        [outerRim stroke];
+        CGContextSaveGState(ctx);
+        CGContextSetShadowWithColor(ctx, CGSizeMake(0.0, -5.0), 10.0, [NSColor colorWithWhite:0.0 alpha:0.28].CGColor);
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, cellRect, cgIcon);
+        CGContextRestoreGState(ctx);
+        CGImageRelease(cgIcon);
+    }
+    [NSGraphicsContext restoreGraphicsState];
 
-        NSBezierPath *innerRim = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pocketRect, 3.6, 3.6)
-                                                                 xRadius:cornerR - 3.6
-                                                                 yRadius:cornerR - 3.6];
-        innerRim.lineWidth = 1.2;
-        [[NSColor colorWithWhite:0.0 alpha:dark ? 0.22 : 0.10] setStroke];
-        [innerRim stroke];
+    // Authentic 4-stop diagonal Liquid Glass specular rim (bright top-left & bottom-right prism catch-light)
+    CGContextSaveGState(ctx);
+    CGFloat rimW = 3.5;
+    CGRect rimRect = CGRectInset(pocketRect, rimW * 0.5, rimW * 0.5);
+    CGPathRef rimPath = CGPathCreateWithRoundedRect(rimRect, cornerR - rimW * 0.5, cornerR - rimW * 0.5, NULL);
+    CGContextAddPath(ctx, rimPath);
+    CGContextSetLineWidth(ctx, rimW);
+    CGContextReplacePathWithStrokedPath(ctx);
+    CGContextClip(ctx);
+    CGPathRelease(rimPath);
 
-        return YES;
-    }];
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGFloat locs[4] = { 0.0, 0.34, 0.66, 1.0 };
+    NSArray *rimColors = @[
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:dark ? 0.72 : 0.94].CGColor,
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:dark ? 0.16 : 0.28].CGColor,
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:dark ? 0.10 : 0.20].CGColor,
+        (__bridge id)[NSColor colorWithWhite:1.0 alpha:dark ? 0.52 : 0.78].CGColor,
+    ];
+    CGGradientRef rimGrad = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)rimColors, locs);
+    CGContextDrawLinearGradient(ctx,
+                                rimGrad,
+                                CGPointMake(CGRectGetMinX(pocketRect), CGRectGetMaxY(pocketRect)),
+                                CGPointMake(CGRectGetMaxX(pocketRect), CGRectGetMinY(pocketRect)),
+                                0);
+    CGGradientRelease(rimGrad);
+    CGColorSpaceRelease(cs);
+    CGContextRestoreGState(ctx);
+
+    [NSGraphicsContext restoreGraphicsState];
+
+    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(256.0, 256.0)];
+    [img addRepresentation:rep];
+    return img;
 }
 
 - (void)refreshIconForDarkAppearance:(BOOL)dark trashFull:(BOOL)trashFull {

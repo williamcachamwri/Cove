@@ -381,6 +381,19 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                 s.onRequestOpenSettings();
             }
         };
+        _appGroupController.onHoverTooltip = ^(NSString * _Nullable title, NSRect itemScreenRect, NSScreen * _Nullable screen) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (title.length > 0 && !NSIsEmptyRect(itemScreenRect) && screen) {
+                [s.labelWindow showLabel:title
+                          secondaryLabel:nil
+                             forTileRect:itemScreenRect
+                             orientation:DKOrientationBottom
+                                  screen:screen];
+            } else {
+                [s.labelWindow hideTooltip];
+            }
+        };
 
         _windowPreviewController = [[DKWindowPreviewController alloc] init];
         _windowPreviewController.onVisibilityChanged = ^(BOOL visible) {
@@ -1712,7 +1725,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                         forTileRect:screenTile
                         orientation:prefs.orientation
                              screen:screen];
-    } else if (self.windowPreviewController.isVisible || self.stackController.isExpanded || self.appGroupController.isExpanded) {
+    } else if (self.windowPreviewController.isVisible || self.stackController.isExpanded) {
         [self.labelWindow hideTooltip];
     }
 

@@ -634,7 +634,7 @@ int main(int argc, const char *argv[]) {
             [ctrl relayoutImmediate];
             NSRect grpScr = NSOffsetRect(grpTile.currentFrame, ctrl.dockWindow.frame.origin.x, ctrl.dockWindow.frame.origin.y);
 
-            // Style 1: Glass Grid (11 apps -> 2 pages of 9 + 2)
+            // Style 1: Glass Grid (11 apps -> 2 pages of 9 + 2, compact iOS 3x3 Liquid Glass squircle!)
             [ctrl.appGroupController openGroupTile:grpTile
                                   anchorScreenRect:grpScr
                                        orientation:DKOrientationBottom
@@ -644,6 +644,14 @@ int main(int argc, const char *argv[]) {
             assert(ctrl.appGroupController.activeStyle == DKAppGroupOpenStyleGlassGrid);
             assert(ctrl.appGroupController.totalPages == 2);
             assert(ctrl.appGroupController.currentPage == 0);
+            NSRect gridPF = ctrl.appGroupController.panelFrame;
+            assert(fabs(gridPF.size.width - gridPF.size.height) < 28.0);
+            // Verify Cove's native Liquid Glass tooltip window sits above App Group overlay & fires on hover
+            DKLabelWindow *tipProbe = [[DKLabelWindow alloc] init];
+            assert(tipProbe.level > kCGDockWindowLevel + 4);
+            assert(ctrl.appGroupController.onHoverTooltip != nil);
+            ctrl.appGroupController.onHoverTooltip(@"Notes", NSMakeRect(NSMinX(gridPF) + 20.0, NSMaxY(gridPF) - 80.0, 74.0, 74.0), sc);
+            ctrl.appGroupController.onHoverTooltip(nil, NSZeroRect, nil);
             [ctrl.appGroupController goToPage:1 animated:NO];
             assert(ctrl.appGroupController.currentPage == 1);
             [ctrl.appGroupController dismissAnimated:NO];
