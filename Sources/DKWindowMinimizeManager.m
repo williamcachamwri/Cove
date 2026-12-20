@@ -702,7 +702,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                     }
                 }
                 CFRelease(btnCand);
-            } else if (NO && clickState == 2 &&
+            } else if (clickState == 2 &&
                        pt.y <= topBounds.origin.y + 40.0 &&
                        pt.x >= topBounds.origin.x + 76.0 &&
                        DKShouldDoubleClickTitlebarMinimize()) {
