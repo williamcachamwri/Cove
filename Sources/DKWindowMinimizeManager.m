@@ -939,5 +939,144 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     return cg ? CGImageRetain(cg) : NULL;
 }
 
+- (BOOL)minimizeWindowWithID:(CGWindowID)wid
+                         pid:(pid_t)pid
+                       title:(nullable NSString *)title
+                 fallbackRect:(CGRect)fallbackRect
+                   shiftHeld:(BOOL)shiftHeld
+                 controlHeld:(BOOL)controlHeld
+                  optionHeld:(BOOL)optionHeld
+                 commandHeld:(BOOL)commandHeld {
+    if (wid == kCGNullWindowID || pid <= 0) return NO;
+    if ([self entryForWindowID:wid] != nil) return NO;
+
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app || app.isTerminated) return NO;
+
+    // 1. Exact Quartz window bounds & crisp 2x Retina snapshot BEFORE hiding/minimizing
+    CGRect srcRectQ = fallbackRect;
+    DKWindowBoundsFromCGList(wid, &srcRectQ);
+    if (srcRectQ.size.width < 20.0 || srcRectQ.size.height < 20.0) return NO;
+
+    CGImageRef snapshotCG = [DKGenieOverlayController copyWindowSnapshotForWindowID:wid];
+    if (!snapshotCG) {
+        snapshotCG = DKCreateFallbackWindowSnapshot(srcRectQ, app.icon, title ?: app.localizedName);
+    }
+    if (!snapshotCG) return NO;
+
+    NSImage *thumbImg = [[NSImage alloc] initWithCGImage:snapshotCG
+                                                    size:NSMakeSize(srcRectQ.size.width, srcRectQ.size.height)];
+
+    // 2. Decide clean hiding strategy:
+    //    - If app has only 1 visible standard window: [app hide] vanishes it in 1 frame
+    //      with ZERO competing real-Dock animation -> 100% pure DockClone Genie!
+    //    - If app has 2+ visible windows: minimize ONLY this window via AXMinimized=true
+    //      so the other windows stay visible and untouched!
+    NSInteger visibleCount = DKCountVisibleStandardWindowsForPID(pid);
+    BOOL useAppHide = (visibleCount <= 1);
+
+    DKMinimizedWindowEntry *entry = [[DKMinimizedWindowEntry alloc] init];
+    entry.windowID = wid;
+    entry.ownerPID = pid;
+    entry.bundleIdentifier = app.bundleIdentifier ?: @"";
+    entry.appName = app.localizedName ?: @"Window";
+    entry.windowTitle = (title.length > 0) ? title : entry.appName;
+    entry.originalQuartzRect = srcRectQ;
+    entry.thumbnailImage = thumbImg;
+    entry.appIcon = app.icon;
+    entry.hiddenByAppHide = useAppHide;
+    entry.animating = YES;
+    [self.entries addObject:entry];
+
+    // 3. Mark PID as hidden-by-minimize BEFORE hiding so its Dock icon NEVER dims (0ms flash)
+    if (useAppHide && [self.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
+        [self.delegate windowMinimizeManager:self didChangeHiddenByMinimize:YES forPID:pid];
+    }
+
+    // 4. Add tile to DockClone immediately (Dock smoothly opens space via squeezeAnim 0->1!)
+    if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didAddEntry:animated:)]) {
+        [self.delegate windowMinimizeManager:self didAddEntry:entry animated:YES];
+    }
+
+    // 5. Launch 1:1 reverse-engineered Apple Genie / Scale / Suck GPU animation!
+    //    Hide the real window strictly inside onFirstFrame (after Metal Frame 0 is scheduled)
+    //    so there is 0ms blank flash between the live window and the Metal warp.
+    DKOrientation orient = [self.delegate respondsToSelector:@selector(windowMinimizeManagerDockOrientation:)]
+        ? [self.delegate windowMinimizeManagerDockOrientation:self]
+        : DKOrientationBottom;
+    DKMinimizeEffect effect = [self.delegate respondsToSelector:@selector(windowMinimizeManagerEffect:)]
+        ? [self.delegate windowMinimizeManagerEffect:self]
+        : DKMinimizeEffectGenie;
+    BOOL minimizeToApp = [self.delegate respondsToSelector:@selector(windowMinimizeManagerMinimizeToApp:)]
+        ? [self.delegate windowMinimizeManagerMinimizeToApp:self]
+        : NO;
+    double durMs = DKResolveMinimizeDurationMs(shiftHeld, controlHeld, optionHeld, commandHeld);
+
+    __weak typeof(self) weakSelf = self;
+    [self.genieOverlay playAnimationWithWindowImage:snapshotCG
+                                      srcRectQuartz:srcRectQ
+                               dstRectQuartzProvider:^CGRect{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || ![s.delegate respondsToSelector:@selector(windowMinimizeManager:targetQuartzRectForEntry:)]) {
+            return CGRectZero;
+        }
+        return [s.delegate windowMinimizeManager:s targetQuartzRectForEntry:entry];
+    }
+                                        orientation:orient
+                                             effect:effect
+                                         minimizing:YES
+                                       fadeOutAtEnd:minimizeToApp
+                                         durationMs:durMs
+                                       onFirstFrame:^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (useAppHide) {
+            BOOL hid = [app hide];
+            if (!hid) {
+                AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+                AXUIElementSetMessagingTimeout(appEl, 0.12f);
+                hid = (AXUIElementSetAttributeValue(appEl, kAXHiddenAttribute, kCFBooleanTrue) == kAXErrorSuccess);
+                CFRelease(appEl);
+            }
+            if (!hid && !app.isHidden) {
+                // macOS refuses hiding the sole remaining visible app or certain Accessory helpers;
+                // fall back to AXMinimized so the window never stays orphaned on screen.
+                entry.hiddenByAppHide = NO;
+                if ([s.delegate respondsToSelector:@selector(windowMinimizeManager:didChangeHiddenByMinimize:forPID:)]) {
+                    [s.delegate windowMinimizeManager:s didChangeHiddenByMinimize:NO forPID:pid];
+                }
+                AXUIElementRef axWin = [s copyAXWindowForPID:pid windowID:wid expectedBounds:srcRectQ];
+                if (axWin) {
+                    AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute, kCFBooleanTrue);
+                    CFRelease(axWin);
+                }
+            }
+        } else {
+            AXUIElementRef axWin = [s copyAXWindowForPID:pid windowID:wid expectedBounds:srcRectQ];
+            if (axWin) {
+                AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute, kCFBooleanTrue);
+                CFRelease(axWin);
+            }
+        }
+    }
+                                         onProgress:^(float progress) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s && [s.delegate respondsToSelector:@selector(windowMinimizeManager:didUpdateAnimationProgress:forWindowID:)]) {
+            [s.delegate windowMinimizeManager:s didUpdateAnimationProgress:progress forWindowID:wid];
+        }
+    }
+                                         completion:^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        entry.animating = NO;
+        if ([s.delegate respondsToSelector:@selector(windowMinimizeManager:didUpdateEntry:)]) {
+            [s.delegate windowMinimizeManager:s didUpdateEntry:entry];
+        }
+    }];
+
+    CGImageRelease(snapshotCG);
+    return YES;
+}
+
 
 @end
