@@ -796,5 +796,148 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+#pragma mark - Master Frame Update & Render (Mirrors DockBar.updateWithContext)
+
+- (void)onDisplayLinkTick:(CADisplayLink *)link {
+    (void)link;
+    [self renderFrameAtMs:CACurrentMediaTime() * 1000.0];
+}
+
+- (void)relayoutImmediate {
+    [self renderFrameAtMs:CACurrentMediaTime() * 1000.0];
+}
+
+- (void)renderFrameAtMs:(double)nowMs {
+    NSScreen *screen = [self targetScreen];
+    if (!screen) return;
+
+    double nowSec = nowMs / 1000.0;
+    double dt = (self.lastFrameTimeSec > 0.0) ? (nowSec - self.lastFrameTimeSec) : (1.0 / 60.0);
+    if (dt < 0.001 || dt > 0.05) dt = 1.0 / 60.0;
+    self.lastFrameTimeSec = nowSec;
+
+    BOOL anyAnimating = NO;
+    if (!DKFloatAnimUpdate(&_fishAnim, nowMs)) anyAnimating = YES;
+    if (!DKFloatAnimUpdate(&_autoHideAnim, nowMs)) anyAnimating = YES;
+
+    // Advance silky critically-damped 2nd-order spring for Mini Player reveal / collapse (zero overshoot, zero jitter!)
+    if (fabs(self.miniPlayerSpringPos - self.miniPlayerTarget) > 0.0008 || fabs(self.miniPlayerSpringVel) > 0.002) {
+        BOOL opening = (self.miniPlayerTarget > 0.5);
+        double stiffness = opening ? 210.0 : 185.0;
+        double damping   = opening ? 28.5  : 28.0; // critically damped: silky smooth glide with zero back-and-forth jitter
+        double subDt = dt / 4.0;
+        for (int step = 0; step < 4; ++step) {
+            double force = -stiffness * (self.miniPlayerSpringPos - self.miniPlayerTarget) - damping * self.miniPlayerSpringVel;
+            self.miniPlayerSpringVel += force * subDt;
+            self.miniPlayerSpringPos += self.miniPlayerSpringVel * subDt;
+        }
+        if (self.miniPlayerSpringPos < 0.0) {
+            self.miniPlayerSpringPos = 0.0;
+            if (self.miniPlayerTarget <= 0.001) self.miniPlayerSpringVel = 0.0;
+        } else if (self.miniPlayerSpringPos > 1.0) {
+            self.miniPlayerSpringPos = 1.0;
+            if (self.miniPlayerTarget >= 0.999) self.miniPlayerSpringVel = 0.0;
+        }
+        if (fabs(self.miniPlayerSpringPos - self.miniPlayerTarget) < 0.0012 && fabs(self.miniPlayerSpringVel) < 0.003) {
+            self.miniPlayerSpringPos = self.miniPlayerTarget;
+            self.miniPlayerSpringVel = 0.0;
+        } else {
+            anyAnimating = YES;
+        }
+    }
+
+    if ([self.miniPlayerLayer tickVisualsWithDeltaSeconds:dt]) {
+        anyAnimating = YES;
+    }
+
+    NSArray<DKTile *> *tiles = self.model.allTiles;
+    size_t count = tiles.count;
+    if (count == 0) return;
+
+    DKPreferences *prefs = self.model.preferences;
+    BOOL includeMiniPlayer = prefs.showMiniPlayer && (self.miniPlayerSpringPos > 0.002 || self.miniPlayerTarget > 0.5);
+    float mpScale = (prefs.orientation == DKOrientationBottom) ? DK_MINI_PLAYER_SCALE_H : DK_MINI_PLAYER_SCALE_V;
+    float mpSqueeze = (float)fmin(1.0, fmax(0.0, self.miniPlayerSpringPos));
+    float mpLiveUnits = includeMiniPlayer ? (mpScale * mpSqueeze) : 0.0f;
+
+    // Insert inline Mini Player right before mainSeparatorTile so it glides naturally inside the Dock bar
+    size_t mpInsertIdx = count;
+    if (includeMiniPlayer) {
+        NSUInteger sepIdx = [tiles indexOfObject:self.model.mainSeparatorTile];
+        mpInsertIdx = (sepIdx != NSNotFound) ? (size_t)sepIdx : (count > 1 ? count - 1 : count);
+    }
+    size_t totalSlots = includeMiniPlayer ? (count + 1) : count;
+
+    DKTileLayoutInput *inputs = (DKTileLayoutInput *)calloc(totalSlots, sizeof(DKTileLayoutInput));
+    DKTileLayoutOutput *outputs = (DKTileLayoutOutput *)calloc(totalSlots, sizeof(DKTileLayoutOutput));
+    if (!inputs || !outputs) {
+        free(inputs);
+        free(outputs);
+        return;
+    }
+
+    size_t slot = 0;
+    float insertUnitPos = 0.0f;
+    for (size_t i = 0; i < count; ++i) {
+        if (includeMiniPlayer && i == mpInsertIdx) {
+            DKTile *sepTile = tiles[i];
+            insertUnitPos = sepTile.positionUnitAnim.now;
+            inputs[slot].scale = mpScale;
+            inputs[slot].squeeze = mpSqueeze;
+            inputs[slot].positionUnit = insertUnitPos;
+            inputs[slot].bounceHeight = 0.0f;
+            inputs[slot].notifyBounce = false;
+            inputs[slot].fixedCrossSize = true;
+            slot++;
+        }
+        DKTile *t = tiles[i];
+        if ([t tickAnimationsAtMs:nowMs]) {
+            anyAnimating = YES;
+        }
+        inputs[slot].scale = t.scaleAnim.now;
+        inputs[slot].squeeze = t.squeezeAnim.now;
+        inputs[slot].positionUnit = t.positionUnitAnim.now + ((includeMiniPlayer && i >= mpInsertIdx) ? mpLiveUnits : 0.0f);
+        inputs[slot].bounceHeight = t.bounceHeight;
+        inputs[slot].notifyBounce = (t.bounceMode == DKBounceModeInformational || t.bounceMode == DKBounceModeCritical);
+        inputs[slot].fixedCrossSize = false;
+        slot++;
+    }
+    if (includeMiniPlayer && mpInsertIdx == count) {
+        inputs[slot].scale = mpScale;
+        inputs[slot].squeeze = mpSqueeze;
+        inputs[slot].positionUnit = insertUnitPos;
+        inputs[slot].fixedCrossSize = true;
+        slot++;
+    }
+
+    NSRect sf = screen.frame;
+    DKLayoutParams lp;
+    lp.orientation = prefs.orientation;
+    lp.screenX = (float)sf.origin.x;
+    lp.screenY = (float)sf.origin.y;
+    lp.screenWidth = (float)sf.size.width;
+    lp.screenHeight = (float)sf.size.height;
+    lp.desiredTileSize = prefs.tileSize;
+    lp.actualLargeSize = prefs.largeSize;
+    lp.magnificationOn = prefs.magnification && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    BOOL frozen = self.isMagnificationFrozen;
+    NSPoint effectiveMouse = frozen ? self.frozenMouseScreenPt : self.lastScreenMouse;
+    lp.fishNow = self.fishAnim.now;
+    lp.cursorPrimary = (prefs.orientation == DKOrientationBottom) ? (float)effectiveMouse.x : (float)effectiveMouse.y;
+    lp.cursorValid = frozen ? (self.fishAnim.now > 0.001f) : (self.pointerInsideDock || (self.fishAnim.now > 0.001f));
+    lp.autoHideNow = self.autoHideAnim.now;
+    lp.modernGlass = YES;
+    lp.isRTL = (NSApp.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft);
+
+    DKLayoutResult res;
+    DKLayoutSolve(&lp, inputs, totalSlots, outputs, &res);
+    self.lastLayout = res;
+
+    // Position transparent host window if frame changed
+
+    free(inputs);
+    free(outputs);
+    if (!anyAnimating) [self sleepAnimationLoopIfIdle];
+}
 
 @end
