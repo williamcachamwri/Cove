@@ -1402,6 +1402,25 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (void)presentMenu:(NSMenu *)menu relativeToAnchorRect:(NSRect)anchorRect fallbackEvent:(NSEvent *)event {
     DKOrientation o = self.model.preferences.orientation;
+    SEL beakSel = NSSelectorFromString(@"_popUpMenuRelativeToRect:inView:preferredEdge:");
+    if (!NSIsEmptyRect(anchorRect) && [menu respondsToSelector:beakSel]) {
+        // Exact macOS 27 native _NSPopupMenuWindowPopoverFrame speech-bubble menu with rounded pointer beak!
+        NSRectEdge edge = NSRectEdgeMaxY;
+        NSRect padded = anchorRect;
+        if (o == DKOrientationBottom) {
+            edge = NSRectEdgeMaxY;
+            padded = NSInsetRect(anchorRect, 0.0, -4.0);
+        } else if (o == DKOrientationLeft) {
+            edge = NSRectEdgeMaxX;
+            padded = NSInsetRect(anchorRect, -4.0, 0.0);
+        } else {
+            edge = NSRectEdgeMinX;
+            padded = NSInsetRect(anchorRect, -4.0, 0.0);
+        }
+        ((BOOL (*)(id, SEL, NSRect, NSView *, NSRectEdge))objc_msgSend)(menu, beakSel, padded, self.hostView, edge);
+        return;
+    }
+
     NSSize msz = menu.size;
     if (!NSIsEmptyRect(anchorRect) && msz.height > 10.0) {
         NSRect winF = self.dockWindow.frame;
