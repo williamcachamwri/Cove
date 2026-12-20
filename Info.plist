@@ -4,10 +4,6 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
-	<key>CFBundleLocalizations</key>
-	<array>
-		<string>en</string>
-	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Cove</string>
 	<key>CFBundleExecutable</key>
@@ -20,6 +16,10 @@
 	<string>com.william.cove</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>Cove</string>
 	<key>CFBundlePackageType</key>
@@ -27,26 +27,26 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>244</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
-	<true/>
-	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Cove sends Finder Apple Events (such as Empty Trash) to mirror native macOS Dock behavior.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Cove optionally reads Contacts photos to show real portraits in the inline Messages unread avatars pill.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
 	<key>SUFeedURL</key>
 	<string>https://raw.githubusercontent.com/williamcachamwri/Cove/main/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>rK0mM7YNpohFaGUGi5S2LA756BZgCCaIueYRJ8yiGQM=</string>
-	<key>SUEnableAutomaticChecks</key>
-	<true/>
 	<key>SUScheduledCheckInterval</key>
 	<integer>86400</integer>
-	<key>SUAutomaticallyUpdate</key>
-	<false/>
 </dict>
 </plist>
