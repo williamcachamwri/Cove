@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Apple TV-inspired optical crystal dispersion: crisp luminous white crown melting into subtle lavender-aqua-rose prism edge -->
+    <linearGradient id="orbPrism" x1="18%" y1="12%" x2="82%" y2="96%">
+      <stop offset="0%"   stop-color="#FFFFFF"/>
+      <stop offset="48%"  stop-color="#F7F9FC"/>
+      <stop offset="72%"  stop-color="#D4ECFF"/>
+      <stop offset="88%"  stop-color="#C8C4FF"/>
+      <stop offset="100%" stop-color="#A8F0DF"/>
+    </linearGradient>
+    <radialGradient id="orbSheen" cx="38%" cy="28%" r="65%">
+      <stop offset="0%"   stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="55%"  stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </radialGradient>
+  </defs>
+  <!-- Sculpted floating Liquid Glass orb hovering serenely inside the sheltered Cove -->
+  <circle cx="512" cy="378" r="142" fill="url(#orbPrism)"/>
+  <circle cx="512" cy="378" r="142" fill="url(#orbSheen)"/>
+</svg>

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Horizontal prismatic dispersion echoing Apple TV's crystal edge refraction: lavender -> aqua -> mint -> warm coral -->
+    <linearGradient id="covePrismH" x1="12%" y1="30%" x2="88%" y2="75%">
+      <stop offset="0%"   stop-color="#B9A6FF"/>
+      <stop offset="28%"  stop-color="#9BE2FF"/>
+      <stop offset="55%"  stop-color="#A8F2CB"/>
+      <stop offset="80%"  stop-color="#FFE0A3"/>
+      <stop offset="100%" stop-color="#FF9EA8"/>
+    </linearGradient>
+    <!-- Vertical luminous frosted-white crystal cap so top 55% reads pure pearlescent glass and bottom edge disperses light -->
+    <linearGradient id="coveWhiteCap" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%"   stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="46%"  stop-color="#FFFFFF" stop-opacity="0.82"/>
+      <stop offset="78%"  stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <!-- Smooth sculpted Cove crescent basin cradling the floating orb with clean semicircular terminals -->
+  <path fill="url(#covePrismH)" d="M 188 498 C 164 522 162 560 184 588 C 258 684 378 754 512 754 C 646 754 766 684 840 588 C 862 560 860 522 836 498 C 810 472 768 474 744 504 C 688 574 606 620 512 620 C 418 620 336 574 280 504 C 256 474 214 472 188 498 Z"/>
+  <path fill="url(#coveWhiteCap)" d="M 188 498 C 164 522 162 560 184 588 C 258 684 378 754 512 754 C 646 754 766 684 840 588 C 862 560 860 522 836 498 C 810 472 768 474 744 504 C 688 574 606 620 512 620 C 418 620 336 574 280 504 C 256 474 214 472 188 498 Z"/>
+</svg>
