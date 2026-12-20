@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="finderWhiteGrad" x1="0" y1="0" x2="0.15" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="70%" stop-color="#F2FAFF"/>
+      <stop offset="100%" stop-color="#DCF0FF"/>
+    </linearGradient>
+  </defs>
+  <!-- Exact macOS 26/27 Tahoe floating white right-half Finder face mask -->
+  <path fill="url(#finderWhiteGrad)" d="
+    M 574,186
+    C 618,182 708,182 762,198
+    C 828,218 858,268 862,352
+    L 862,684
+    C 858,768 824,820 750,840
+    C 696,854 618,852 576,838
+    C 538,824 522,762 514,686
+    C 508,630 506,600 504,578
+    L 458,578
+    C 430,578 418,560 422,530
+    C 435,432 458,322 496,246
+    C 516,206 542,189 574,186
+    Z
+  "/>
+</svg>

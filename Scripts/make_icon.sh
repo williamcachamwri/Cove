@@ -23,3 +23,24 @@ xcrun actool "$ICON_BUNDLE" \
 
 echo "Compiled Liquid Glass icon -> $OUT_RES/Assets.car & $OUT_RES/AppIcon.icns"
 ls -lh "$OUT_RES/Assets.car" "$OUT_RES/AppIcon.icns"
+
+# Export Liquid Glass Festive Finder icon from Icon Composer bundle via ictool
+FESTIVE_BUNDLE="Icon/FestiveFinder.icon"
+if [[ -d "$FESTIVE_BUNDLE" ]]; then
+  ICTOOL=""
+  for cand in \
+    "$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool" \
+    "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" \
+    "/Applications/Xcode-beta.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool"; do
+    if [[ -x "$cand" ]]; then
+      ICTOOL="$cand"
+      break
+    fi
+  done
+  if [[ -n "$ICTOOL" ]]; then
+    "$ICTOOL" "$FESTIVE_BUNDLE" --export-image --output-file "$OUT_RES/FestiveFinder.png"     --platform macOS --rendition Default --width 256 --height 256 --scale 2 >/dev/null
+    "$ICTOOL" "$FESTIVE_BUNDLE" --export-image --output-file "$OUT_RES/FestiveFinderDark.png" --platform macOS --rendition Dark    --width 256 --height 256 --scale 2 >/dev/null
+    echo "Exported Liquid Glass Festive Finder -> $OUT_RES/FestiveFinder.png & $OUT_RES/FestiveFinderDark.png"
+    ls -lh "$OUT_RES/FestiveFinder.png" "$OUT_RES/FestiveFinderDark.png"
+  fi
+fi

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="scarfRedGrad" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#F4273B"/>
+      <stop offset="52%" stop-color="#D21226"/>
+      <stop offset="100%" stop-color="#9A0918"/>
+    </linearGradient>
+    <linearGradient id="scarfTailGrad" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0%" stop-color="#E61E33"/>
+      <stop offset="100%" stop-color="#960817"/>
+    </linearGradient>
+    <linearGradient id="scarfGreenGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#22A458"/>
+      <stop offset="100%" stop-color="#116A36"/>
+    </linearGradient>
+    <linearGradient id="scarfCreamGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFF8E2"/>
+      <stop offset="100%" stop-color="#E7CE98"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Draped right scarf tail sitting cleanly inside the icon safe zone with soft fringe tassels -->
+  <path fill="url(#scarfTailGrad)" d="
+    M 624,798
+    L 748,788
+    C 768,832 782,884 786,924
+    C 788,944 776,954 758,954
+    L 660,954
+    C 642,954 630,944 628,926
+    C 624,884 622,838 624,798
+    Z
+  "/>
+  <path fill="url(#scarfGreenGrad)" d="M 627,866 L 774,856 L 780,888 L 629,898 Z"/>
+  <path fill="url(#scarfCreamGrad)" d="M 630,906 L 783,896 L 785,920 L 631,930 Z"/>
+  <!-- Three cute rounded cream fringe tassels along bottom of draped tail -->
+  <rect x="646" y="946" width="22" height="32" rx="11" fill="url(#scarfCreamGrad)"/>
+  <rect x="698" y="946" width="22" height="34" rx="11" fill="url(#scarfCreamGrad)"/>
+  <rect x="748" y="946" width="22" height="32" rx="11" fill="url(#scarfCreamGrad)"/>
+
+  <!-- Cozy curved knitted scarf collar hugging Finder's neck cleanly below the smile -->
+  <path fill="url(#scarfRedGrad)" d="
+    M 134,740
+    C 138,708 168,696 204,708
+    C 304,742 406,758 512,758
+    C 618,758 720,742 820,708
+    C 856,696 886,708 890,740
+    L 894,812
+    C 896,844 872,866 838,876
+    C 732,904 622,916 512,916
+    C 402,916 292,904 186,876
+    C 152,866 128,844 130,812
+    Z
+  "/>
+
+  <!-- Balanced holiday pine-green & cream-gold woven stripes -->
+  <path fill="url(#scarfGreenGrad)" d="M 248,722 L 292,732 L 282,897 L 238,889 Z"/>
+  <path fill="url(#scarfCreamGrad)" d="M 308,735 L 332,739 L 323,903 L 299,899 Z"/>
+  <path fill="url(#scarfGreenGrad)" d="M 466,757 L 512,758 L 512,916 L 466,915 Z"/>
+  <path fill="url(#scarfCreamGrad)" d="M 528,758 L 552,757 L 552,915 L 528,916 Z"/>
+</svg>

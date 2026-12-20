@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="furWhiteGrad" x1="0.3" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="64%" stop-color="#F6F9FE"/>
+      <stop offset="100%" stop-color="#D4E2F3"/>
+    </linearGradient>
+    <radialGradient id="pomGrad" cx="35%" cy="30%" r="66%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="62%" stop-color="#F2F7FD"/>
+      <stop offset="100%" stop-color="#CBD9EC"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Soft pillowy scalloped snow-white fur cuff hugging Finder's brow jauntily -->
+  <path fill="url(#furWhiteGrad)" d="
+    M 152,304
+    C 142,268 172,236 226,222
+    C 288,204 368,188 454,186
+    C 548,184 632,202 692,234
+    C 726,252 734,292 712,318
+    C 692,340 656,338 616,322
+    C 550,296 462,286 368,298
+    C 298,306 238,328 196,338
+    C 168,344 158,328 152,304
+    Z
+  "/>
+
+  <!-- Plump fluffy snow-white pom-pom hanging off the drooping hat tip -->
+  <circle cx="826" cy="356" r="78" fill="url(#pomGrad)"/>
+</svg>

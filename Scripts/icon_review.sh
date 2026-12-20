@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ICON_BUNDLE="Icon/AppIcon.icon"
+ICON_BUNDLE="${2:-Icon/AppIcon.icon}"
 OUT_SHEET="${1:-build/icon_review_sheet.png}"
 mkdir -p "$(dirname "$OUT_SHEET")"
 

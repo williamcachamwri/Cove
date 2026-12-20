@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="knotRedGrad" x1="0.1" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#FF3A4C"/>
+      <stop offset="50%" stop-color="#DC1529"/>
+      <stop offset="100%" stop-color="#9E0A19"/>
+    </linearGradient>
+    <linearGradient id="knotCreamGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFF8E4"/>
+      <stop offset="100%" stop-color="#E6CD96"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Plump sculpted scarf knot sitting naturally on the lower-right collar -->
+  <path fill="url(#knotRedGrad)" d="
+    M 622,746
+    C 656,730 724,726 758,742
+    C 786,756 796,792 786,834
+    C 774,874 740,898 692,900
+    C 644,902 610,876 604,836
+    C 598,794 602,756 622,746
+    Z
+  "/>
+  <path fill="url(#knotCreamGrad)" d="
+    M 662,736 C 680,732 696,732 710,734 L 690,899 C 674,899 658,896 644,890 Z
+  "/>
+</svg>
