@@ -4,6 +4,8 @@
 #import "DKActions.h"
 #import "DKGlassFloorView.h"
 #import "DKStackController.h"
+#import "DKWindowPreviewController.h"
+#import "DKDropShelfController.h"
 #import "DKSystemObserver.h"
 #import "DKNowPlayingMonitor.h"
 #import "DKMiniPlayerLayer.h"
@@ -19,6 +21,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, readonly) DKDockModel *model;
 @property (nonatomic, strong, readonly) DKActions *actions;
 @property (nonatomic, strong, readonly) DKStackController *stackController;
+@property (nonatomic, strong, readonly) DKWindowPreviewController *windowPreviewController;
+@property (nonatomic, strong, readonly) DKDropShelfController *dropShelfController;
 @property (nonatomic, strong, readonly) DKSystemObserver *systemObserver;
 @property (nonatomic, strong, readonly) DKNowPlayingMonitor *nowPlayingMonitor;
 @property (nonatomic, strong, readonly) DKMiniPlayerLayer *miniPlayerLayer;
@@ -47,6 +51,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)beginContextMenuFreezeForTile:(nullable DKTile *)tile atScreenPoint:(NSPoint)screenPt;
 - (void)endContextMenuFreeze;
 - (void)reconcilePointerAtScreenPoint:(NSPoint)screenPt;
+- (void)setAutoHideEnabled:(BOOL)enabled;
+- (void)toggleAutoHide;
+- (void)presentHoverWindowPreviewForTile:(DKTile *)tile;
 
 @end
 

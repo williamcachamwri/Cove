@@ -196,6 +196,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, readwrite) DKDockModel *model;
 @property (nonatomic, strong, readwrite) DKActions *actions;
 @property (nonatomic, strong, readwrite) DKStackController *stackController;
+@property (nonatomic, strong, readwrite) DKWindowPreviewController *windowPreviewController;
+@property (nonatomic, strong, readwrite) DKDropShelfController *dropShelfController;
 @property (nonatomic, strong, readwrite) DKSystemObserver *systemObserver;
 @property (nonatomic, strong, readwrite) DKNowPlayingMonitor *nowPlayingMonitor;
 @property (nonatomic, strong, readwrite) DKMiniPlayerLayer *miniPlayerLayer;
@@ -259,11 +261,16 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign) BOOL draggingSeparatorResize;
 @property (nonatomic, assign) float resizeStartTileSize;
 
-// Autohide delay & global mouse tracking
+// Autohide delay, hover dwell/dismiss & global mouse tracking
 @property (nonatomic, strong, nullable) NSTimer *autoShowDelayTimer;
 @property (nonatomic, strong, nullable) NSTimer *autoHideGraceTimer;
+@property (nonatomic, strong, nullable) NSTimer *hoverPreviewDwellTimer;
+@property (nonatomic, strong, nullable) NSTimer *hoverPreviewDismissTimer;
+@property (nonatomic, strong, nullable) NSTimer *stackHoverDwellTimer;
+@property (nonatomic, strong, nullable) NSTimer *stackHoverDismissTimer;
 @property (nonatomic, strong, nullable) id globalMouseMonitor;
 @property (nonatomic, assign) BOOL autoHideRevealed;
+@property (nonatomic, assign) BOOL previewOpenFreeze;
 
 // CADisplayLink frame-synchronized animation pump (mirrors DockAnimationThread)
 @property (nonatomic, strong, nullable) CADisplayLink *displayLink;
@@ -286,10 +293,97 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         __weak typeof(self) weakSelf = self;
         _stackController.onDismiss = ^{
             __strong typeof(weakSelf) s = weakSelf;
-            if (!s || !s.stackOpenFreeze) return;
-            s.stackOpenFreeze = NO;
-            if (!s.isMagnificationFrozen) {
-                [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+            if (!s) return;
+            [s.stackHoverDismissTimer invalidate];
+            s.stackHoverDismissTimer = nil;
+            if (s.stackOpenFreeze) {
+                s.stackOpenFreeze = NO;
+                if (!s.isMagnificationFrozen) {
+                    [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+                }
+            } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
+                [s scheduleAutoHideIfNeeded];
+            }
+        };
+        _stackController.onPointerEntered = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s.stackHoverDismissTimer invalidate];
+            s.stackHoverDismissTimer = nil;
+            [s.autoHideGraceTimer invalidate];
+            s.autoHideGraceTimer = nil;
+        };
+        _stackController.onPointerExited = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (s.stackController.isExpanded && s.stackController.openedByHover) {
+                [s scheduleHoverStackDismiss];
+            }
+        };
+
+        _windowPreviewController = [[DKWindowPreviewController alloc] init];
+        _windowPreviewController.onVisibilityChanged = ^(BOOL visible) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (visible) {
+                [s.labelWindow hideTooltip];
+                [s.autoHideGraceTimer invalidate];
+                s.autoHideGraceTimer = nil;
+            } else {
+                s.previewOpenFreeze = NO;
+                if (!s.isMagnificationFrozen) {
+                    [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+                }
+            }
+        };
+        _windowPreviewController.onPointerEntered = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s.hoverPreviewDismissTimer invalidate];
+            s.hoverPreviewDismissTimer = nil;
+            [s.autoHideGraceTimer invalidate];
+            s.autoHideGraceTimer = nil;
+            if (!s.previewOpenFreeze) {
+                s.previewOpenFreeze = YES;
+                [s freezeFisheyeInPlaceAtScreenPoint:s.lastScreenMouse];
+            }
+        };
+        _windowPreviewController.onPointerExited = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.previewOpenFreeze = NO;
+            [s scheduleHoverPreviewDismiss];
+        };
+        _windowPreviewController.onRestoreMinimizedWindow = ^BOOL(CGWindowID windowID) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return NO;
+            return [s.windowMinimizeManager restoreMinimizedWindowWithID:windowID shiftHeld:NO controlHeld:NO];
+        };
+
+        _dropShelfController = [[DKDropShelfController alloc] init];
+        _dropShelfController.enabled = model.preferences.showDropShelf;
+        _dropShelfController.dockFloorScreenRectProvider = ^NSRect {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return NSZeroRect;
+            DKFloatRect ff = s.lastLayout.floorFrame;
+            return NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
+        };
+        _dropShelfController.dockOrientationProvider = ^DKOrientation {
+            __strong typeof(weakSelf) s = weakSelf;
+            return s ? s.model.preferences.orientation : DKOrientationBottom;
+        };
+        _dropShelfController.dockScreenProvider = ^NSScreen * _Nullable {
+            __strong typeof(weakSelf) s = weakSelf;
+            return s ? [s targetScreen] : NSScreen.mainScreen;
+        };
+        _dropShelfController.onVisibilityChanged = ^(BOOL visible) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (visible) {
+                [s.autoHideGraceTimer invalidate];
+                s.autoHideGraceTimer = nil;
+            } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
+                [s scheduleAutoHideIfNeeded];
             }
         };
         _systemObserver = [[DKSystemObserver alloc] init];
@@ -402,6 +496,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     if (self.model.observeSystem) {
         [self.messagesMonitor startMonitoring];
         [self.windowMinimizeManager start];
+        [self.dropShelfController startMonitoring];
     }
     [self syncTileSublayers];
     [self relayoutImmediate];
@@ -427,6 +522,14 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.autoShowDelayTimer = nil;
     [self.autoHideGraceTimer invalidate];
     self.autoHideGraceTimer = nil;
+    [self.hoverPreviewDwellTimer invalidate];
+    self.hoverPreviewDwellTimer = nil;
+    [self.hoverPreviewDismissTimer invalidate];
+    self.hoverPreviewDismissTimer = nil;
+    [self.stackHoverDwellTimer invalidate];
+    self.stackHoverDwellTimer = nil;
+    [self.stackHoverDismissTimer invalidate];
+    self.stackHoverDismissTimer = nil;
     [self.twoFingerSafetyTimer invalidate];
     self.twoFingerSafetyTimer = nil;
     [self.miniPlayerHideTimer invalidate];
@@ -434,10 +537,14 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     self.contextMenuOpen = NO;
     self.twoFingerTouchActive = NO;
     self.stackOpenFreeze = NO;
+    self.previewOpenFreeze = NO;
     if (self.globalMouseMonitor) {
         [NSEvent removeMonitor:self.globalMouseMonitor];
         self.globalMouseMonitor = nil;
     }
+    [self.windowPreviewController dismissAnimated:NO];
+    [self.dropShelfController stopMonitoring];
+    [self.dropShelfController dismissAnimated:NO];
     [self.stackController dismiss];
     [self.labelWindow hideTooltip];
     [self.nowPlayingMonitor stopMonitoring];
@@ -673,7 +780,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 #pragma mark - Exact Apple Fisheye, Freeze & Autohide Transitions
 
 - (BOOL)isMagnificationFrozen {
-    return self.contextMenuOpen || self.twoFingerTouchActive || self.stackOpenFreeze;
+    return self.contextMenuOpen || self.twoFingerTouchActive || self.stackOpenFreeze || self.previewOpenFreeze;
 }
 
 - (float)currentFishStrength {
@@ -703,6 +810,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
     self.contextMenuOpen = YES;
     self.menuTile = tile;
+    [self cancelHoverOverlayTimers];
+    [self.windowPreviewController dismissAnimated:NO];
     [self freezeFisheyeInPlaceAtScreenPoint:screenPt];
     [self.labelWindow hideTooltip];
     self.hoveredTile = nil;
@@ -792,7 +901,14 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (void)startAutoHide {
     if (!self.model.preferences.autohide) return;
-    if (self.isMagnificationFrozen || self.stackController.isExpanded || self.draggedTile != nil || self.draggingSeparatorResize) return;
+    if (self.isMagnificationFrozen ||
+        self.stackController.isExpanded ||
+        self.windowPreviewController.isVisible ||
+        self.dropShelfController.isVisible ||
+        self.draggedTile != nil ||
+        self.draggingSeparatorResize) {
+        return;
+    }
     self.autoHideRevealed = NO;
     double nowMs = CACurrentMediaTime() * 1000.0;
     float totalTravel = self.lastLayout.insets.distanceTop + self.lastLayout.tileSize + self.lastLayout.insets.distanceBottom + self.lastLayout.currentFish;
@@ -805,10 +921,167 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     [self wakeupAnimationLoop];
 }
 
+- (void)setAutoHideEnabled:(BOOL)enabled {
+    DKPreferences *p = self.model.preferences;
+    if (p.autohide == enabled) return;
+    p.autohide = enabled;
+    [p save];
+    [self actionsDidChangeDockPreferences:self.actions];
+}
+
+- (void)toggleAutoHide {
+    [self setAutoHideEnabled:!self.model.preferences.autohide];
+}
+
+- (void)scheduleAutoHideIfNeeded {
+    if (!self.model.preferences.autohide || !self.autoHideRevealed) return;
+    if (self.autoHideGraceTimer) return;
+    __weak typeof(self) weakSelf = self;
+    self.autoHideGraceTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.autoHideGraceTimer = nil;
+        [s startAutoHide];
+    }];
+}
+
+- (void)cancelHoverOverlayTimers {
+    [self.hoverPreviewDwellTimer invalidate];
+    self.hoverPreviewDwellTimer = nil;
+    [self.hoverPreviewDismissTimer invalidate];
+    self.hoverPreviewDismissTimer = nil;
+    [self.stackHoverDwellTimer invalidate];
+    self.stackHoverDwellTimer = nil;
+    [self.stackHoverDismissTimer invalidate];
+    self.stackHoverDismissTimer = nil;
+}
+
+- (void)presentHoverWindowPreviewForTile:(DKTile *)tile {
+    if (!tile || tile.kind != DKTileKindApplication || !tile.running || tile.processPID <= 0) return;
+    NSScreen *screen = [self targetScreen];
+    if (!screen) return;
+    if (self.stackController.isExpanded && self.stackController.openedByHover) {
+        [self.stackController dismissAnimated:YES];
+    }
+    NSRect winF = self.dockWindow.frame;
+    NSRect screenTile = NSOffsetRect(tile.currentFrame, winF.origin.x, winF.origin.y);
+    [self.windowPreviewController showPreviewForTile:tile
+                                    anchorScreenRect:screenTile
+                                         orientation:self.model.preferences.orientation
+                                              screen:screen
+                                     minimizeManager:self.windowMinimizeManager];
+}
+
+- (void)scheduleHoverPreviewForTile:(DKTile *)tile {
+    [self.hoverPreviewDwellTimer invalidate];
+    self.hoverPreviewDwellTimer = nil;
+    if (!self.model.preferences.showWindowPreviews) return;
+    if (!tile || tile.kind != DKTileKindApplication || !tile.running || tile.processPID <= 0) return;
+    if (self.stackController.isExpanded && !self.stackController.openedByHover) return;
+    if (self.windowPreviewController.isVisible && self.windowPreviewController.activeTile == tile) {
+        [self.hoverPreviewDismissTimer invalidate];
+        self.hoverPreviewDismissTimer = nil;
+        return;
+    }
+
+    NSTimeInterval delay = self.windowPreviewController.isVisible ? 0.06 : 0.24;
+    __weak typeof(self) weakSelf = self;
+    __weak DKTile *weakTile = tile;
+    self.hoverPreviewDwellTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        DKTile *t = weakTile;
+        if (!s || !t) return;
+        s.hoverPreviewDwellTimer = nil;
+        if (s.hoveredTile != t || s.isMagnificationFrozen || s.draggedTile != nil || s.autoHideAnim.now > 0.2f) {
+            return;
+        }
+        [s presentHoverWindowPreviewForTile:t];
+    }];
+}
+
+- (void)scheduleHoverPreviewDismiss {
+    if (!self.windowPreviewController.isVisible) return;
+    [self.hoverPreviewDismissTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.hoverPreviewDismissTimer = [NSTimer scheduledTimerWithTimeInterval:0.18 repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.hoverPreviewDismissTimer = nil;
+        NSPoint loc = NSEvent.mouseLocation;
+        if ([s.windowPreviewController containsOrBridgesScreenPoint:loc]) {
+            return;
+        }
+        if (s.hoveredTile && s.hoveredTile == s.windowPreviewController.activeTile && s.pointerInsideDock) {
+            return;
+        }
+        [s.windowPreviewController dismissAnimated:YES];
+    }];
+}
+
+- (void)scheduleHoverStackForTile:(DKTile *)tile {
+    [self.stackHoverDwellTimer invalidate];
+    self.stackHoverDwellTimer = nil;
+    if (!self.model.preferences.stackHoverToOpen) return;
+    if (!tile || tile.kind != DKTileKindFolder || tile.path.length == 0) return;
+    if (self.stackController.isExpanded && self.stackController.activeTile == tile) {
+        [self.stackHoverDismissTimer invalidate];
+        self.stackHoverDismissTimer = nil;
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    __weak DKTile *weakTile = tile;
+    self.stackHoverDwellTimer = [NSTimer scheduledTimerWithTimeInterval:0.36 repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        DKTile *t = weakTile;
+        if (!s || !t) return;
+        s.stackHoverDwellTimer = nil;
+        if (s.hoveredTile != t || s.isMagnificationFrozen || s.draggedTile != nil || s.autoHideAnim.now > 0.2f) {
+            return;
+        }
+        NSScreen *screen = [s targetScreen];
+        if (!screen) return;
+        [s.windowPreviewController dismissAnimated:NO];
+        [s.labelWindow hideTooltip];
+        NSRect wf = s.dockWindow.frame;
+        NSRect sr = NSOffsetRect(t.currentFrame, wf.origin.x, wf.origin.y);
+        [s.stackController openStackForTile:t
+                           anchorScreenRect:sr
+                                orientation:s.model.preferences.orientation
+                                     screen:screen
+                              pinnedByClick:NO];
+    }];
+}
+
+- (void)scheduleHoverStackDismiss {
+    if (!self.stackController.isExpanded || !self.stackController.openedByHover) return;
+    [self.stackHoverDismissTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.stackHoverDismissTimer = [NSTimer scheduledTimerWithTimeInterval:0.24 repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.stackHoverDismissTimer = nil;
+        if (!s.stackController.isExpanded || !s.stackController.openedByHover) return;
+        NSPoint loc = NSEvent.mouseLocation;
+        if ([s.stackController containsOrBridgesScreenPoint:loc]) {
+            return;
+        }
+        if (s.hoveredTile && s.hoveredTile == s.stackController.activeTile && s.pointerInsideDock) {
+            return;
+        }
+        [s.stackController dismissAnimated:YES];
+    }];
+}
+
 - (BOOL)isPointAtAutohideTriggerEdge:(NSPoint)screenPt screen:(NSScreen *)screen {
     NSRect sf = screen.frame;
     DKOrientation o = self.model.preferences.orientation;
-    CGFloat edgeTol = 3.0;
+    CGFloat edgeTol = 4.0;
     if (o == DKOrientationBottom) {
         return (screenPt.y <= sf.origin.y + edgeTol) && (screenPt.x >= sf.origin.x && screenPt.x <= NSMaxX(sf));
     } else if (o == DKOrientationLeft) {
@@ -820,9 +1093,12 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (void)handleGlobalMouseMoved:(NSPoint)screenPt {
     if (self.isMagnificationFrozen) {
-        // Keep Dock magnification & hover completely frozen while context menu / 2-finger gesture / stack is active,
-        // even if the pointer moves off the Dock bar.
-        return;
+        if (self.previewOpenFreeze && ![self.windowPreviewController containsOrBridgesScreenPoint:screenPt]) {
+            self.previewOpenFreeze = NO;
+            [self scheduleHoverPreviewDismiss];
+        } else {
+            return;
+        }
     }
     self.lastScreenMouse = screenPt;
     NSScreen *screen = [self targetScreen];
@@ -841,6 +1117,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         generousRect.origin.x -= extraCross;
         generousRect.size.width += extraCross;
     }
+
+    BOOL inPreviewBridge = [self.windowPreviewController containsOrBridgesScreenPoint:screenPt];
+    BOOL inStackBridge = [self.stackController containsOrBridgesScreenPoint:screenPt];
 
     if (self.model.preferences.autohide) {
         if (!self.autoHideRevealed) {
@@ -864,26 +1143,34 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
             }
             return;
         } else {
-            if (NSPointInRect(screenPt, generousRect) || [self isPointAtAutohideTriggerEdge:screenPt screen:screen]) {
+            if (NSPointInRect(screenPt, generousRect) ||
+                [self isPointAtAutohideTriggerEdge:screenPt screen:screen] ||
+                inPreviewBridge ||
+                inStackBridge ||
+                self.dropShelfController.isVisible) {
                 [self.autoHideGraceTimer invalidate];
                 self.autoHideGraceTimer = nil;
-            } else if (!self.autoHideGraceTimer) {
-                __weak typeof(self) weakSelf = self;
-                self.autoHideGraceTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:NO block:^(NSTimer * _Nonnull timer) {
-                    (void)timer;
-                    __strong typeof(weakSelf) s = weakSelf;
-                    if (!s) return;
-                    s.autoHideGraceTimer = nil;
-                    [s startAutoHide];
-                }];
+            } else {
+                [self scheduleAutoHideIfNeeded];
             }
         }
     }
 
     if (NSPointInRect(screenPt, generousRect)) {
         [self dockViewMouseMovedAtScreenPoint:screenPt];
-    } else if (self.pointerInsideDock) {
-        [self dockViewMouseExited];
+    } else if (inPreviewBridge || inStackBridge) {
+        // Keep preview/stack alive smoothly across the pointer bridge without jittering Dock icons
+        [self.labelWindow hideTooltip];
+    } else {
+        if (self.windowPreviewController.isVisible) {
+            [self scheduleHoverPreviewDismiss];
+        }
+        if (self.stackController.isExpanded && self.stackController.openedByHover) {
+            [self scheduleHoverStackDismiss];
+        }
+        if (self.pointerInsideDock) {
+            [self dockViewMouseExited];
+        }
     }
 }
 
@@ -1241,13 +1528,15 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
                                      screen:screen];
             }
         }
-    } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && self.autoHideAnim.now < 0.2f) {
+    } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && !self.windowPreviewController.isVisible && self.autoHideAnim.now < 0.2f) {
         NSRect screenTile = NSOffsetRect(self.hoveredTile.currentFrame, winRect.origin.x, winRect.origin.y);
         [self.labelWindow showLabel:self.hoveredTile.label
                      secondaryLabel:self.hoveredTile.secondaryLabel
                         forTileRect:screenTile
                         orientation:prefs.orientation
                              screen:screen];
+    } else if (self.windowPreviewController.isVisible || self.stackController.isExpanded) {
+        [self.labelWindow hideTooltip];
     }
 
     free(inputs);
@@ -1362,8 +1651,32 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         DKTile *labelTile = (hit && hit.kind != DKTileKindSeparator && hit.kind != DKTileKindRecentSeparator && hit.kind != DKTileKindSpacer) ? hit : nil;
         if (labelTile != self.hoveredTile) {
             self.hoveredTile = labelTile;
+            [self.hoverPreviewDwellTimer invalidate];
+            self.hoverPreviewDwellTimer = nil;
+            [self.stackHoverDwellTimer invalidate];
+            self.stackHoverDwellTimer = nil;
+
             if (!labelTile && !inMiniPlayer && msgAvatarIdx < 0) {
                 [self.labelWindow hideTooltip];
+            }
+
+            if (labelTile && labelTile.kind == DKTileKindApplication && labelTile.running && labelTile.processPID > 0) {
+                [self scheduleHoverPreviewForTile:labelTile];
+                if (self.stackController.isExpanded && self.stackController.openedByHover) {
+                    [self scheduleHoverStackDismiss];
+                }
+            } else if (labelTile && labelTile.kind == DKTileKindFolder && labelTile.path.length > 0) {
+                if (self.windowPreviewController.isVisible) {
+                    [self.windowPreviewController dismissAnimated:YES];
+                }
+                [self scheduleHoverStackForTile:labelTile];
+            } else {
+                if (self.windowPreviewController.isVisible) {
+                    [self scheduleHoverPreviewDismiss];
+                }
+                if (self.stackController.isExpanded && self.stackController.openedByHover) {
+                    [self scheduleHoverStackDismiss];
+                }
             }
         }
         [self relayoutImmediate];
@@ -1387,6 +1700,16 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         }
     }
     self.hoveredTile = nil;
+    [self.hoverPreviewDwellTimer invalidate];
+    self.hoverPreviewDwellTimer = nil;
+    [self.stackHoverDwellTimer invalidate];
+    self.stackHoverDwellTimer = nil;
+    if (self.windowPreviewController.isVisible) {
+        [self scheduleHoverPreviewDismiss];
+    }
+    if (self.stackController.isExpanded && self.stackController.openedByHover) {
+        [self scheduleHoverStackDismiss];
+    }
     [NSCursor.arrowCursor set];
     [self.labelWindow hideTooltip];
     [self stopFishing];
@@ -1436,6 +1759,10 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 
     self.pressedTile = hit;
+    [self cancelHoverOverlayTimers];
+    if (self.windowPreviewController.isVisible) {
+        [self.windowPreviewController dismissAnimated:NO];
+    }
     [hit.layer setPressedDimmed:YES animated:YES];
     if (self.model.preferences.enablePressScale) {
         [hit beginPressScaleAtMs:CACurrentMediaTime() * 1000.0];
@@ -1763,10 +2090,15 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (NSDragOperation)dockViewDraggingUpdated:(id<NSDraggingInfo>)sender {
     NSPoint screenPt = [self.dockWindow convertPointToScreen:sender.draggingLocation];
+    if (self.model.preferences.autohide && !self.autoHideRevealed) {
+        [self startAutoShow];
+    }
     [self dockViewMouseMovedAtScreenPoint:screenPt];
 
     NSArray<NSURL *> *urls = [self fileURLsFromDraggingInfo:sender];
     if (urls.count == 0) return NSDragOperationNone;
+
+    [self.dropShelfController notifyExternalFileDragNearDock];
 
     DKTile *hit = [self tileAtLocalPoint:sender.draggingLocation];
     if (hit && hit.acceptsFileDrop) {
@@ -1930,6 +2262,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (void)actions:(DKActions *)actions didRequestShowFolderStack:(DKTile *)tile {
     (void)actions;
+    [self cancelHoverOverlayTimers];
+    [self.windowPreviewController dismissAnimated:NO];
     [self.labelWindow hideTooltip];
     NSScreen *screen = [self targetScreen];
     if (!screen) return;
@@ -2131,18 +2465,40 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (void)actionsDidChangeDockPreferences:(DKActions *)actions {
     (void)actions;
-    if (!self.model.preferences.autohide) {
+    DKPreferences *p = self.model.preferences;
+    if (!p.autohide) {
+        [self.autoHideGraceTimer invalidate];
+        self.autoHideGraceTimer = nil;
+        [self.autoShowDelayTimer invalidate];
+        self.autoShowDelayTimer = nil;
         [self startAutoShow];
-    } else if (!self.autoHideRevealed) {
-        [self startAutoHide];
+    } else {
+        [self.autoShowDelayTimer invalidate];
+        self.autoShowDelayTimer = nil;
+        if (!self.pointerInsideDock &&
+            !self.isMagnificationFrozen &&
+            !self.stackController.isExpanded &&
+            !self.windowPreviewController.isVisible &&
+            !self.dropShelfController.isVisible) {
+            [self startAutoHide];
+        } else {
+            [self scheduleAutoHideIfNeeded];
+        }
     }
-    if (!self.model.preferences.showMiniPlayer) {
+    if (!p.showWindowPreviews && self.windowPreviewController.isVisible) {
+        [self.windowPreviewController dismissAnimated:YES];
+    }
+    self.dropShelfController.enabled = p.showDropShelf;
+    if (!p.showDropShelf && self.dropShelfController.isVisible && self.dropShelfController.itemCount == 0) {
+        [self.dropShelfController dismissAnimated:YES];
+    }
+    if (!p.showMiniPlayer) {
         [self setMiniPlayerVisible:NO];
     } else if (self.nowPlayingMonitor.currentSnapshot.hasVisibleMetadata) {
         [self setMiniPlayerVisible:YES];
     }
-    self.messagesMonitor.maxThreads = (NSUInteger)MAX(1, MIN(3, self.model.preferences.maxMessagesAvatars));
-    if (!self.model.preferences.showMessagesPill) {
+    self.messagesMonitor.maxThreads = (NSUInteger)MAX(1, MIN(3, p.maxMessagesAvatars));
+    if (!p.showMessagesPill) {
         [self setMessagesPillVisible:NO];
     } else if (self.messagesMonitor.unreadThreads.count > 0) {
         [self setMessagesPillVisible:YES];

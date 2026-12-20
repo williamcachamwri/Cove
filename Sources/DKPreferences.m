@@ -120,6 +120,9 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _showMiniPlayer = YES;
         _showMessagesPill = YES;
         _maxMessagesAvatars = 2;
+        _showWindowPreviews = YES;
+        _showDropShelf = YES;
+        _stackHoverToOpen = YES;
         _hasCompletedOnboarding = NO;
         _minimizeToApplication = NO;
         _showHidden = NO;
@@ -190,6 +193,9 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         NSInteger m = [d integerForKey:@"max-messages-avatars"];
         self.maxMessagesAvatars = MIN(3, MAX(1, m));
     }
+    if ([d objectForKey:@"show-window-previews"]) self.showWindowPreviews = [d boolForKey:@"show-window-previews"];
+    if ([d objectForKey:@"show-drop-shelf"]) self.showDropShelf = [d boolForKey:@"show-drop-shelf"];
+    if ([d objectForKey:@"stack-hover-to-open"]) self.stackHoverToOpen = [d boolForKey:@"stack-hover-to-open"];
     if ([d objectForKey:@"has-completed-onboarding"]) self.hasCompletedOnboarding = [d boolForKey:@"has-completed-onboarding"];
     if ([d objectForKey:@"minimize-to-application"]) self.minimizeToApplication = [d boolForKey:@"minimize-to-application"];
     if ([d objectForKey:@"showhidden"]) self.showHidden = [d boolForKey:@"showhidden"];
@@ -208,6 +214,26 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     for (id item in rawOthers) {
         DKTileRecord *r = [DKTileRecord fromDictionary:item];
         if (r) [others addObject:r];
+    }
+    if (others.count == 0 && ![d boolForKey:@"dk.ensured-downloads-stack"] &&
+        [self.domain isEqualToString:DKPreferencesDomain]) {
+        NSString *dlPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+        BOOL isDir = NO;
+        if ([NSFileManager.defaultManager fileExistsAtPath:dlPath isDirectory:&isDir] && isDir) {
+            DKTileRecord *dl = [[DKTileRecord alloc] init];
+            dl.kind = DKTileKindFolder;
+            dl.path = dlPath;
+            dl.label = @"Downloads";
+            dl.showAs = DKStackShowAsFan;
+            dl.displayAs = DKStackDisplayAsStack;
+            dl.sortBy = DKStackSortByDateAdded;
+            dl.pinned = YES;
+            [others addObject:dl];
+            [d setBool:YES forKey:@"dk.ensured-downloads-stack"];
+            self.persistentOthers = others;
+            [self save];
+            return;
+        }
     }
     self.persistentOthers = others;
 }
@@ -229,6 +255,9 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     [d setBool:self.showMiniPlayer forKey:@"show-mini-player"];
     [d setBool:self.showMessagesPill forKey:@"show-messages-pill"];
     [d setInteger:MIN(3, MAX(1, self.maxMessagesAvatars)) forKey:@"max-messages-avatars"];
+    [d setBool:self.showWindowPreviews forKey:@"show-window-previews"];
+    [d setBool:self.showDropShelf forKey:@"show-drop-shelf"];
+    [d setBool:self.stackHoverToOpen forKey:@"stack-hover-to-open"];
     [d setBool:self.hasCompletedOnboarding forKey:@"has-completed-onboarding"];
     [d setBool:self.minimizeToApplication forKey:@"minimize-to-application"];
     [d setBool:self.showHidden forKey:@"showhidden"];

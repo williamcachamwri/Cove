@@ -32,6 +32,7 @@ Cove reproduces macOS Dock geometry, sine-integrated fisheye magnification, spri
 | --- | --- | --- |
 | Layout solver, fisheye warp, bounce physics, Genie mesh | C11 | `DKGeometry.c`, `DKAnimatedProperty.c`, `DKGenieEffect.c` |
 | Liquid Glass floor, tiles, Stacks, tooltips | Objective-C | `DKGlassFloorView.m`, `DKTile.m`, `DKStackController.m`, `DKDockBarController.m` |
+| Hover Window Preview & Drop Shelf | Objective-C | `DKWindowPreviewController.m`, `DKDropShelfController.m` |
 | Metal Genie / Scale / Suck compositor & EventTap | Objective-C + Metal | `DKGenieOverlayController.m`, `DKWindowMinimizeManager.m` |
 | Inline Now Playing Mini Player | Objective-C | `DKNowPlayingMonitor.m`, `DKMiniPlayerLayer.m`, `MediaRemoteAdapter` |
 | Inline Messages unread avatars pill | Objective-C + SQLite3 | `DKMessagesMonitor.m`, `DKMessagesPillLayer.m` |
@@ -78,6 +79,7 @@ Cove runs strictly in user space, makes zero network calls, and never writes to 
 | Shortcut | Action |
 | --- | --- |
 | `Cmd + ,` | Open Cove Settings |
+| `Option + Cmd + D` | Toggle Auto-Hide Dock On / Off |
 | `Cmd + M` | Minimize frontmost window into Cove |
 | `Shift + Minimize` | Slow-motion Genie / Scale / Suck |
 | `Option + Empty Trash` | Empty Trash without confirmation |

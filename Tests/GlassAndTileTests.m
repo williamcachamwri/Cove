@@ -431,6 +431,110 @@ int main(int argc, const char *argv[]) {
                 [CoveOnboardingBridge.shared jumpToStepForTesting:step];
             }
             printf("  SwiftUI Settings (6 tabs) & Onboarding (Welcome + 4 draggable steps) bridge test passed\n");
+
+            // 11. Verify Hover Window Preview (Live Exposé strip) lifecycle & pointer bridge
+            NSScreen *sc = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+            DKTile *appTile = model.allTiles.firstObject;
+            assert(appTile != nil && sc != nil);
+            NSRect tileScr = NSOffsetRect(appTile.currentFrame, ctrl.dockWindow.frame.origin.x, ctrl.dockWindow.frame.origin.y);
+            DKPreviewWindowInfo *w1 = [[DKPreviewWindowInfo alloc] init];
+            w1.windowID = 9001;
+            w1.ownerPID = NSProcessInfo.processInfo.processIdentifier;
+            w1.title = @"Design Spec.pdf";
+            w1.appName = appTile.label ?: @"Preview";
+            w1.appIcon = appTile.icon;
+            DKPreviewWindowInfo *w2 = [[DKPreviewWindowInfo alloc] init];
+            w2.windowID = 9002;
+            w2.ownerPID = NSProcessInfo.processInfo.processIdentifier;
+            w2.title = @"Release Notes";
+            w2.appName = appTile.label ?: @"Preview";
+            w2.appIcon = appTile.icon;
+            w2.minimized = YES;
+
+            [ctrl.windowPreviewController showPreviewForTile:appTile
+                                            anchorScreenRect:tileScr
+                                                 orientation:DKOrientationBottom
+                                                      screen:sc
+                                                     windows:@[w1, w2]];
+            assert(ctrl.windowPreviewController.isVisible == YES);
+            assert(ctrl.windowPreviewController.displayedCardCount == 2);
+            NSRect prevFrame = ctrl.windowPreviewController.panelFrame;
+            assert(prevFrame.size.width > 400.0 && prevFrame.size.height > 140.0);
+            NSPoint bridgeMid = NSMakePoint(NSMidX(prevFrame), NSMinY(prevFrame) - 4.0);
+            assert([ctrl.windowPreviewController containsOrBridgesScreenPoint:bridgeMid] == YES);
+            [ctrl.windowPreviewController dismissAnimated:NO];
+            assert(ctrl.windowPreviewController.isVisible == NO);
+            printf("  Hover Window Preview Exposé strip test passed (2 cards, %.0fx%.0fpt)\n", prevFrame.size.width, prevFrame.size.height);
+
+            // 12. Verify Transient Drop Shelf lifecycle (empty -> add + dedupe -> remove -> auto-vanish)
+            NSString *shelfTmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cove-shelf-%@", NSUUID.UUID.UUIDString]];
+            [NSFileManager.defaultManager createDirectoryAtPath:shelfTmp withIntermediateDirectories:YES attributes:nil error:nil];
+            NSURL *f1 = [NSURL fileURLWithPath:[shelfTmp stringByAppendingPathComponent:@"photo.png"]];
+            NSURL *f2 = [NSURL fileURLWithPath:[shelfTmp stringByAppendingPathComponent:@"spec.pdf"]];
+            [@"png" writeToURL:f1 atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            [@"pdf" writeToURL:f2 atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+            [ctrl.dropShelfController presentEmptyDropZone];
+            assert(ctrl.dropShelfController.isVisible == YES);
+            assert(ctrl.dropShelfController.itemCount == 0);
+            [ctrl.dropShelfController addFileURLs:@[f1, f2, f1]]; // duplicate f1 ignored
+            assert(ctrl.dropShelfController.itemCount == 2);
+            [ctrl.dropShelfController removeFileURL:f1];
+            assert(ctrl.dropShelfController.itemCount == 1);
+            [ctrl.dropShelfController removeFileURL:f2];
+            assert(ctrl.dropShelfController.itemCount == 0);
+            assert(ctrl.dropShelfController.isVisible == NO);
+            [NSFileManager.defaultManager removeItemAtPath:shelfTmp error:nil];
+            printf("  Transient Drop Shelf lifecycle test passed (empty -> 2 items -> dedupe -> auto-vanish)\n");
+
+            // 13. Verify 1:1 Smart Stack Fan & Grid hover-open -> pin -> dismiss
+            NSString *stackTmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cove-stack-%@", NSUUID.UUID.UUIDString]];
+            [NSFileManager.defaultManager createDirectoryAtPath:stackTmp withIntermediateDirectories:YES attributes:nil error:nil];
+            for (int k = 1; k <= 4; ++k) {
+                NSURL *u = [NSURL fileURLWithPath:[stackTmp stringByAppendingPathComponent:[NSString stringWithFormat:@"item%d.txt", k]]];
+                [@"hello" writeToURL:u atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            }
+            DKTileRecord *dirRec = [[DKTileRecord alloc] init];
+            dirRec.kind = DKTileKindFolder;
+            dirRec.path = stackTmp;
+            dirRec.label = @"Downloads";
+            dirRec.showAs = DKStackShowAsFan;
+            DKTile *dirTile = [DKTile tileFromRecord:dirRec];
+            [ctrl.stackController openStackForTile:dirTile
+                                  anchorScreenRect:NSMakeRect(NSMaxX(sc.visibleFrame) - 120.0, sc.visibleFrame.origin.y + 8.0, 56.0, 56.0)
+                                       orientation:DKOrientationBottom
+                                            screen:sc
+                                     pinnedByClick:NO];
+            assert(ctrl.stackController.isExpanded == YES);
+            assert(ctrl.stackController.openedByHover == YES);
+            [ctrl.stackController pinActiveStack];
+            assert(ctrl.stackController.openedByHover == NO);
+            assert(ctrl.stackController.panelFrame.size.height > 200.0);
+            [ctrl.stackController dismissAnimated:NO];
+            assert(ctrl.stackController.isExpanded == NO);
+
+            dirTile.showAs = DKStackShowAsGrid;
+            [ctrl.stackController openStackForTile:dirTile
+                                  anchorScreenRect:NSMakeRect(NSMaxX(sc.visibleFrame) - 120.0, sc.visibleFrame.origin.y + 8.0, 56.0, 56.0)
+                                       orientation:DKOrientationBottom
+                                            screen:sc
+                                     pinnedByClick:YES];
+            assert(ctrl.stackController.isExpanded == YES);
+            assert(ctrl.stackController.panelFrame.size.width >= 300.0);
+            [ctrl.stackController dismissAnimated:NO];
+            [NSFileManager.defaultManager removeItemAtPath:stackTmp error:nil];
+            printf("  Smart Stack 1:1 Fan & Grid hover/pin lifecycle test passed\n");
+
+            // 14. Verify Auto-Hide Dock ON/OFF toggle + popup guard
+            [ctrl setAutoHideEnabled:YES];
+            assert(prefs.autohide == YES);
+            [ctrl toggleAutoHide];
+            assert(prefs.autohide == NO);
+            [ctrl setAutoHideEnabled:YES];
+            assert(prefs.autohide == YES);
+            [ctrl setAutoHideEnabled:NO];
+            assert(prefs.autohide == NO);
+            printf("  Auto-Hide Dock ON/OFF lifecycle test passed\n");
         }
         [ctrl stop];
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:testDomain];

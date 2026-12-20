@@ -48,6 +48,13 @@
     tourItem.target = self;
     [appMenu addItem:tourItem];
 
+    NSMenuItem *autoHideItem = [[NSMenuItem alloc] initWithTitle:@"Toggle Auto-Hide Dock"
+                                                          action:@selector(toggleAutoHideMenuAction:)
+                                                   keyEquivalent:@"d"];
+    autoHideItem.keyEquivalentModifierMask = NSEventModifierFlagOption | NSEventModifierFlagCommand;
+    autoHideItem.target = self;
+    [appMenu addItem:autoHideItem];
+
     [appMenu addItem:NSMenuItem.separatorItem];
     NSMenuItem *closeItem = [[NSMenuItem alloc] initWithTitle:@"Close Window"
                                                        action:@selector(performClose:)
@@ -78,6 +85,7 @@
 
 - (void)openSettingsMenuAction:(id)sender   { (void)sender; [self showSettingsWindow]; }
 - (void)openOnboardingMenuAction:(id)sender { (void)sender; [self showOnboardingWindow]; }
+- (void)toggleAutoHideMenuAction:(id)sender { (void)sender; [self.controller toggleAutoHide]; }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
@@ -87,7 +95,11 @@
     NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
     BOOL allowSecondary = [args containsObject:@"--open-settings"] ||
                           [args containsObject:@"--open-onboarding"] ||
-                          [args containsObject:@"--preview-messages"];
+                          [args containsObject:@"--preview-messages"] ||
+                          [args containsObject:@"--preview-window-strip"] ||
+                          [args containsObject:@"--preview-drop-shelf"] ||
+                          [args containsObject:@"--preview-downloads-fan"] ||
+                          [args containsObject:@"--preview-downloads-grid"];
 
     NSString *bid = NSBundle.mainBundle.bundleIdentifier;
     if (bid.length > 0 && !allowSecondary) {
@@ -118,6 +130,71 @@
     if ([args containsObject:@"--preview-messages"]) {
         self.preferences.showMessagesPill = YES;
         [self.controller.messagesMonitor injectTestThreads:[DKMessagesMonitor samplePreviewThreads]];
+    }
+    if ([args containsObject:@"--preview-window-strip"]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            DKTile *target = nil;
+            for (DKTile *t in weakSelf.model.allTiles) {
+                if (t.kind == DKTileKindApplication && t.running && t.processPID > 0) {
+                    NSArray<DKPreviewWindowInfo *> *wins = [DKWindowPreviewController enumerateWindowsForPID:t.processPID
+                                                                                                     appName:t.label ?: @""
+                                                                                                     appIcon:t.icon
+                                                                                             minimizeManager:weakSelf.controller.windowMinimizeManager];
+                    if (wins.count > 0) {
+                        target = t;
+                        break;
+                    }
+                }
+            }
+            if (target) {
+                [weakSelf.controller presentHoverWindowPreviewForTile:target];
+            }
+        });
+    }
+    if ([args containsObject:@"--preview-drop-shelf"]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            NSString *dl = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+            NSArray<NSURL *> *files = [DKActions sortedContentsOfFolderAtPath:dl sortBy:DKStackSortByDateAdded];
+            if (files.count > 0) {
+                NSUInteger n = MIN((NSUInteger)3, files.count);
+                [weakSelf.controller.dropShelfController addFileURLs:[files subarrayWithRange:NSMakeRange(0, n)]];
+            } else {
+                [weakSelf.controller.dropShelfController presentEmptyDropZone];
+            }
+        });
+    }
+    if ([args containsObject:@"--preview-downloads-fan"] || [args containsObject:@"--preview-downloads-grid"]) {
+        BOOL forceGrid = [args containsObject:@"--preview-downloads-grid"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            DKTile *folder = nil;
+            for (DKTile *t in weakSelf.model.allTiles) {
+                if (t.kind == DKTileKindFolder && t.path.length > 0) {
+                    folder = t;
+                    break;
+                }
+            }
+            if (!folder) {
+                DKTileRecord *tmpRec = [[DKTileRecord alloc] init];
+                tmpRec.kind = DKTileKindFolder;
+                tmpRec.path = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+                tmpRec.label = @"Downloads";
+                tmpRec.sortBy = DKStackSortByDateAdded;
+                folder = [DKTile tileFromRecord:tmpRec];
+            }
+            if (folder) {
+                folder.showAs = forceGrid ? DKStackShowAsGrid : DKStackShowAsFan;
+                NSScreen *sc = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+                NSRect wf = weakSelf.controller.dockWindow.frame;
+                NSRect sr = NSIsEmptyRect(folder.currentFrame)
+                    ? NSMakeRect(NSMaxX(sc.visibleFrame) - 140.0, sc.visibleFrame.origin.y + 12.0, 56.0, 56.0)
+                    : NSOffsetRect(folder.currentFrame, wf.origin.x, wf.origin.y);
+                [weakSelf.controller.stackController openStackForTile:folder
+                                                     anchorScreenRect:sr
+                                                          orientation:weakSelf.preferences.orientation
+                                                               screen:sc
+                                                        pinnedByClick:YES];
+            }
+        });
     }
 
     if ([args containsObject:@"--open-settings"]) {

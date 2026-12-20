@@ -21,6 +21,9 @@
 "Welcome Tour…" = "Welcome Tour…";
 "Quit Cove" = "Quit Cove";
 "Show Unread Messages Avatars" = "Show Unread Messages Avatars";
+"Show Hover Window Previews" = "Show Hover Window Previews";
+"Show Drop Shelf on File Drag" = "Show Drop Shelf on File Drag";
+"Open Folder Stacks on Hover" = "Open Folder Stacks on Hover";
 "Remove from Dock" = "Remove from Dock";
 "Keep in Dock" = "Keep in Dock";
 "Show in Finder" = "Show in Finder";

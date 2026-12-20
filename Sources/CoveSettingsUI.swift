@@ -270,10 +270,14 @@ private enum CoveSearchCatalog {
         .init(tab: .appearance, section: "Position & Size", title: "Icon Size", keywords: ["tile", "scale", "pixels", "pt"]),
         .init(tab: .appearance, section: "Position & Size", title: "Magnification", keywords: ["fisheye", "hover", "zoom", "wave"]),
         .init(tab: .appearance, section: "Position & Size", title: "Magnified Size", keywords: ["large", "zoom", "max"]),
+        .init(tab: .appearance, section: "Position & Size", title: "Automatically Hide and Show Dock", keywords: ["autohide", "auto hide", "hide", "show", "edge"]),
         .init(tab: .appearance, section: "Indicators & Apps", title: "Show Indicators for Open Apps", keywords: ["dot", "running", "active"]),
         .init(tab: .appearance, section: "Indicators & Apps", title: "Show Suggested and Recent Apps", keywords: ["recents", "history"]),
         .init(tab: .appearance, section: "Indicators & Apps", title: "Dim Hidden Application Icons", keywords: ["hidden", "opacity", "blur", "dim"]),
 
+        .init(tab: .behavior, section: "Dock Tools", title: "Hover Window Previews", keywords: ["expose", "thumbnails", "windows", "preview", "close", "hover"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Drop Shelf on File Drag", keywords: ["yoink", "dropover", "shelf", "drag", "drop", "files", "hold"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Open Folder Stacks on Hover", keywords: ["downloads", "stack", "fan", "grid", "quicklook", "hover"]),
         .init(tab: .behavior, section: "Window Minimize", title: "Minimize Effect", keywords: ["genie", "scale", "suck", "metal", "animation"]),
         .init(tab: .behavior, section: "Window Minimize", title: "Minimize Windows into App Icon", keywords: ["fold", "collapse"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Automatically Hide and Show Cove", keywords: ["autohide", "edge"]),
@@ -362,6 +366,9 @@ final class CoveSettingsStore: ObservableObject {
     @Published var autohideDelay: Double = 0.2
     @Published var launchAnimation: Bool = true
     @Published var pressScale: Bool = false
+    @Published var showWindowPreviews: Bool = true
+    @Published var showDropShelf: Bool = true
+    @Published var stackHoverToOpen: Bool = true
 
     @Published var showMiniPlayer: Bool = true
     @Published var nowPlayingSummary: String = "Idle — play audio in any app to reveal the Mini Player"
@@ -443,6 +450,9 @@ final class CoveSettingsStore: ObservableObject {
             autohideDelay = Double(p.autohideDelay)
             launchAnimation = p.launchAnimation
             pressScale = p.enablePressScale
+            showWindowPreviews = p.showWindowPreviews
+            showDropShelf = p.showDropShelf
+            stackHoverToOpen = p.stackHoverToOpen
             showMiniPlayer = p.showMiniPlayer
             showMessagesPill = p.showMessagesPill
             maxMessagesAvatars = max(1, min(3, p.maxMessagesAvatars))
@@ -486,6 +496,9 @@ final class CoveSettingsStore: ObservableObject {
         p.autohideDelay = Float(autohideDelay)
         p.launchAnimation = launchAnimation
         p.enablePressScale = pressScale
+        p.showWindowPreviews = showWindowPreviews
+        p.showDropShelf = showDropShelf
+        p.stackHoverToOpen = stackHoverToOpen
         p.showMiniPlayer = showMiniPlayer
         p.showMessagesPill = showMessagesPill
         p.maxMessagesAvatars = max(1, min(3, maxMessagesAvatars))
@@ -1461,6 +1474,15 @@ struct CovePreferencesView: View {
                         }
                     }
                 }
+
+                CoveSettingRow(
+                    title: "Automatically Hide and Show Dock",
+                    description: "Slide Cove off-screen when unused and reveal smoothly at the screen edge (⌥⌘D)."
+                ) {
+                    Toggle("", isOn: $store.autohide)
+                        .labelsHidden()
+                        .onChange(of: store.autohide) { _, _ in store.applyAndSave() }
+                }
             }
 
             Section("Indicators & Apps") {
@@ -1493,6 +1515,35 @@ struct CovePreferencesView: View {
 
     private var behaviorPage: some View {
         Form {
+            Section("Dock Tools") {
+                CoveSettingRow(
+                    title: "Hover Window Previews",
+                    description: "Show a live Exposé thumbnail strip above open apps on hover. Click to jump to a window or press × to close it."
+                ) {
+                    Toggle("", isOn: $store.showWindowPreviews)
+                        .labelsHidden()
+                        .onChange(of: store.showWindowPreviews) { _, _ in store.applyAndSave() }
+                }
+
+                CoveSettingRow(
+                    title: "Drop Shelf on File Drag",
+                    description: "Reveal a transient Liquid Glass tray near the Dock when dragging files or images so you can switch Spaces and drag them out."
+                ) {
+                    Toggle("", isOn: $store.showDropShelf)
+                        .labelsHidden()
+                        .onChange(of: store.showDropShelf) { _, _ in store.applyAndSave() }
+                }
+
+                CoveSettingRow(
+                    title: "Open Folder Stacks on Hover",
+                    description: "Expand Downloads and folder Smart Stacks with crisp QuickLook thumbnails and direct drag-out on hover or click."
+                ) {
+                    Toggle("", isOn: $store.stackHoverToOpen)
+                        .labelsHidden()
+                        .onChange(of: store.stackHoverToOpen) { _, _ in store.applyAndSave() }
+                }
+            }
+
             Section("Window Minimize") {
                 CoveSettingRow(
                     title: "Minimize Effect",

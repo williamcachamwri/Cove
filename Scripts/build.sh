@@ -24,7 +24,7 @@ sdk_path=$(xcrun --show-sdk-path)
 common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror -ISources "-I$out/obj" "${flags[@]}")
 c_flags=(-std=c11 "${common_flags[@]}")
 objc_flags=(-fobjc-arc "${common_flags[@]}")
-link_flags=(-framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework QuartzCore -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift)
+link_flags=(-framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift)
 
 objects=()
 
@@ -119,7 +119,7 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKMessagesMonitor.o" "$out/obj/DKMessagesPillLayer.o" \
     "$out/obj/DKGenieOverlayController.o" "$out/obj/DKWindowMinimizeManager.o" \
     "$out/obj/DKDockModel.o" "$out/obj/DKActions.o" \
-    "$out/obj/DKStackController.o" "$out/obj/DKSystemObserver.o" \
+    "$out/obj/DKStackController.o" "$out/obj/DKWindowPreviewController.o" "$out/obj/DKDropShelfController.o" "$out/obj/DKSystemObserver.o" \
     "$out/obj/DKDockBarController.o" \
     "${link_flags[@]}" -o "$out/GlassAndTileTests"
   "$out/GlassAndTileTests"

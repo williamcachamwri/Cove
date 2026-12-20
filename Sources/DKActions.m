@@ -155,6 +155,18 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     msgIt.state = p.showMessagesPill ? NSControlStateValueOn : NSControlStateValueOff;
     [menu addItem:msgIt];
 
+    NSMenuItem *prevIt = [self itemWithTitle:NSLocalizedString(@"Show Hover Window Previews", nil) tag:DKMenuCommandToggleWindowPreviews keyEquivalent:@"" alternate:NO];
+    prevIt.state = p.showWindowPreviews ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:prevIt];
+
+    NSMenuItem *shelfIt = [self itemWithTitle:NSLocalizedString(@"Show Drop Shelf on File Drag", nil) tag:DKMenuCommandToggleDropShelf keyEquivalent:@"" alternate:NO];
+    shelfIt.state = p.showDropShelf ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:shelfIt];
+
+    NSMenuItem *stackHoverIt = [self itemWithTitle:NSLocalizedString(@"Open Folder Stacks on Hover", nil) tag:DKMenuCommandToggleStackHover keyEquivalent:@"" alternate:NO];
+    stackHoverIt.state = p.stackHoverToOpen ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:stackHoverIt];
+
     [menu addItem:NSMenuItem.separatorItem];
     if (!AXIsProcessTrusted()) {
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Enable Accessibility for Genie Minimize…", nil)
@@ -909,6 +921,24 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
             if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
             return YES;
 
+        case DKMenuCommandToggleWindowPreviews:
+            p.showWindowPreviews = !p.showWindowPreviews;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandToggleDropShelf:
+            p.showDropShelf = !p.showDropShelf;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandToggleStackHover:
+            p.stackHoverToOpen = !p.stackHoverToOpen;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
         case DKMenuCommandOpenCoveSettings:
             if ([self.delegate respondsToSelector:@selector(actionsDidRequestOpenSettings:)]) {
                 [self.delegate actionsDidRequestOpenSettings:self];
@@ -928,7 +958,7 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
         case DKMenuCommandImportFromDock: {
             NSAlert *alert = [[NSAlert alloc] init];
             alert.messageText = NSLocalizedString(@"Import Layout from macOS Dock?", nil);
-            alert.informativeText = NSLocalizedString(@"This replaces DockClone's pinned items with your current macOS Dock layout without modifying com.apple.dock.", nil);
+            alert.informativeText = NSLocalizedString(@"This replaces Cove's pinned items with your current macOS Dock layout without modifying com.apple.dock.", nil);
             [alert addButtonWithTitle:NSLocalizedString(@"Import", nil)];
             [alert addButtonWithTitle:NSLocalizedString(@"Cancel", nil)];
             if ([alert runModal] == NSAlertFirstButtonReturn) {

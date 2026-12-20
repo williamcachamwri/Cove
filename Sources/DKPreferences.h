@@ -39,6 +39,9 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) BOOL showMiniPlayer;        // Inline Now Playing Mini Player (auto-hides when idle)
 @property (nonatomic, assign) BOOL showMessagesPill;      // Inline Messages unread contact avatars pill
 @property (nonatomic, assign) NSInteger maxMessagesAvatars; // 1..3 unread avatars shown beside Messages (default 2)
+@property (nonatomic, assign) BOOL showWindowPreviews;    // Hover live Exposé window thumbnail strip above running apps
+@property (nonatomic, assign) BOOL showDropShelf;         // Transient Liquid Glass drag-and-drop shelf near Dock
+@property (nonatomic, assign) BOOL stackHoverToOpen;      // Open folder Smart Stacks on hover dwell in addition to click
 @property (nonatomic, assign) BOOL hasCompletedOnboarding; // Guided first-launch tour completed
 @property (nonatomic, assign) BOOL minimizeToApplication;
 @property (nonatomic, assign) BOOL showHidden;            // com.apple.dock "showhidden" (default NO: hidden apps stay full opacity)

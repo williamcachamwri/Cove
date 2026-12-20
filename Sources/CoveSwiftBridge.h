@@ -4,4 +4,6 @@
 #import "DKActions.h"
 #import "DKNowPlayingMonitor.h"
 #import "DKMessagesMonitor.h"
+#import "DKWindowPreviewController.h"
+#import "DKDropShelfController.h"
 #import "DKDockBarController.h"
