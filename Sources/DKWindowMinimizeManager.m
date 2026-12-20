@@ -395,5 +395,88 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     [self.entries removeAllObjects];
 }
 
+#pragma mark - Lightweight Dedicated EventTap Thread
+
+- (void)startEventTapThread {
+    if (self.tapThread) return;
+    atomic_store(&_tapActive, YES);
+    self.tapThread = [[NSThread alloc] initWithTarget:self selector:@selector(eventTapThreadMain) object:nil];
+    self.tapThread.name = @"com.dockclone.minimize-eventtap";
+    self.tapThread.qualityOfService = NSQualityOfServiceUserInteractive;
+    [self.tapThread start];
+}
+
+- (void)stopEventTapThread {
+    atomic_store(&_tapActive, NO);
+    os_unfair_lock_lock(&_tapLock);
+    CFMachPortRef tap = _eventTap ? (CFMachPortRef)CFRetain(_eventTap) : NULL;
+    CFRunLoopRef rl = _tapRunLoop ? (CFRunLoopRef)CFRetain(_tapRunLoop) : NULL;
+    os_unfair_lock_unlock(&_tapLock);
+
+    if (tap) {
+        CGEventTapEnable(tap, false);
+        CFRelease(tap);
+    }
+    if (rl) {
+        CFRunLoopStop(rl);
+        CFRelease(rl);
+    }
+    self.tapThread = nil;
+}
+
+- (void)eventTapThreadMain {
+    @autoreleasepool {
+        CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventKeyDown);
+        CFMachPortRef tap = CGEventTapCreate(kCGHIDEventTap,
+                                             kCGHeadInsertEventTap,
+                                             kCGEventTapOptionDefault,
+                                             mask,
+                                             DKMinimizeEventTapCallback,
+                                             (__bridge void *)self);
+        if (!tap) {
+            tap = CGEventTapCreate(kCGSessionEventTap,
+                                   kCGHeadInsertEventTap,
+                                   kCGEventTapOptionDefault,
+                                   mask,
+                                   DKMinimizeEventTapCallback,
+                                   (__bridge void *)self);
+        }
+        if (!tap) {
+            atomic_store(&_tapActive, NO);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.tapThread = nil;
+            });
+            return;
+        }
+        CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+        CFRunLoopRef rl = CFRunLoopGetCurrent();
+
+        os_unfair_lock_lock(&_tapLock);
+        _eventTap = tap;
+        _tapRunLoop = (CFRunLoopRef)CFRetain(rl);
+        os_unfair_lock_unlock(&_tapLock);
+
+        CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
+        CGEventTapEnable(tap, true);
+
+        while (atomic_load(&_tapActive)) {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
+        }
+
+        os_unfair_lock_lock(&_tapLock);
+        _eventTap = NULL;
+        CFRunLoopRef savedRL = _tapRunLoop;
+        _tapRunLoop = NULL;
+        os_unfair_lock_unlock(&_tapLock);
+
+        CGEventTapEnable(tap, false);
+        CFRunLoopRemoveSource(rl, src, kCFRunLoopCommonModes);
+        CFRelease(src);
+        CFMachPortInvalidate(tap);
+        CFRelease(tap);
+        if (savedRL) CFRelease(savedRL);
+    }
+}
+
 
 @end
