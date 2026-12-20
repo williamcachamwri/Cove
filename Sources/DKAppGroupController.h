@@ -28,6 +28,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onDropFilesOntoApp)(DKTileRecord *record, NSArray<NSURL *> *fileURLs);
 @property (nonatomic, copy, nullable) void (^onRequestEditGroup)(DKTile *groupTile);
 @property (nonatomic, copy, nullable) void (^onHoverTooltip)(NSString * _Nullable title, NSRect itemScreenRect, NSScreen * _Nullable screen);
+@property (nonatomic, copy, nullable) NSString * _Nullable (^badgeProvider)(DKTileRecord *record);
+
+- (void)refreshDisplayedBadges;
 
 - (void)toggleGroupTile:(DKTile *)groupTile
        anchorScreenRect:(NSRect)tileScreenRect

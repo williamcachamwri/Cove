@@ -104,6 +104,9 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
 
 @property (nonatomic, strong) CALayer *iconLayer;
 @property (nonatomic, strong, nullable) CALayer *runningDot;
+@property (nonatomic, strong, nullable) DKStatusLabelLayer *badgeLayer;
+
+- (void)setBadgeText:(nullable NSString *)text scale:(CGFloat)scale;
 
 @property (nonatomic, copy, nullable) void (^onActivate)(DKTileRecord *rec);
 @property (nonatomic, copy, nullable) void (^onRemove)(NSUInteger idx, BOOL pinBack);
@@ -174,6 +177,27 @@ static NSString *DKGroupDisplayTitleForRecord(DKTileRecord *rec) {
         [self addTrackingArea:ta];
     }
     return self;
+}
+
+- (void)setBadgeText:(nullable NSString *)text scale:(CGFloat)scale {
+    if (text.length == 0) {
+        self.badgeLayer.hidden = YES;
+        self.badgeLayer.text = nil;
+        return;
+    }
+    if (!self.badgeLayer) {
+        DKStatusLabelLayer *bl = [[DKStatusLabelLayer alloc] init];
+        [self.iconLayer addSublayer:bl];
+        self.badgeLayer = bl;
+    }
+    self.badgeLayer.text = text;
+    CGFloat iconSz = MIN(self.iconLayer.bounds.size.width, self.iconLayer.bounds.size.height);
+    [self.badgeLayer layoutForTileSize:iconSz scale:(scale >= 1.0 ? scale : 2.0)];
+    CGSize bs = self.badgeLayer.bounds.size;
+    self.badgeLayer.position = CGPointMake(
+        CGRectGetMaxX(self.iconLayer.bounds) - bs.width * 0.34,
+        CGRectGetMaxY(self.iconLayer.bounds) - bs.height * 0.34
+    );
 }
 
 - (BOOL)acceptsFirstMouse:(nullable NSEvent *)event { (void)event; return YES; }
@@ -1041,6 +1065,14 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
     }
 }
 
+- (void)refreshDisplayedBadges {
+    if (!self.expanded || !self.badgeProvider) return;
+    CGFloat scale = self.panel.backingScaleFactor > 0 ? self.panel.backingScaleFactor : 2.0;
+    for (DKGroupIconCellView *cell in self.gridCells) {
+        [cell setBadgeText:self.badgeProvider(cell.record) scale:scale];
+    }
+}
+
 #pragma mark - Style 1 Implementation: 1:1 Image 2 Fixed 3x3 Liquid Glass Squircle (9 apps/page)
 
 + (NSUInteger)crossPageTargetIndexForPointInGrid:(NSPoint)ptInGrid
@@ -1314,6 +1346,9 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
                                                                             record:allItems[startIdx + i]
                                                                        globalIndex:startIdx + i
                                                                              scale:scale];
+            if (self.badgeProvider) {
+                [cell setBadgeText:self.badgeProvider(allItems[startIdx + i]) scale:scale];
+            }
             cell.onActivate = ^(DKTileRecord *rec) {
                 __strong typeof(weakSelf) s = weakSelf;
                 if (!s || s.isScrollAnimatingOrDragging || s.reorderingCell != nil) return;
@@ -1936,6 +1971,17 @@ static CGFloat DKRubberBandClamp(CGFloat value, CGFloat minVal, CGFloat maxVal, 
         icLayer.shadowColor = NSColor.blackColor.CGColor;
         icLayer.shadowOpacity = 0.30f;
         icLayer.shadowRadius = 8.0;
+        if (self.badgeProvider) {
+            NSString *bText = self.badgeProvider(pageItems[i]);
+            if (bText.length > 0) {
+                DKStatusLabelLayer *bl = [[DKStatusLabelLayer alloc] init];
+                bl.text = bText;
+                [bl layoutForTileSize:iconSz scale:scale];
+                CGSize bs = bl.bounds.size;
+                bl.position = CGPointMake(iconSz - bs.width * 0.34, iconSz - bs.height * 0.34);
+                [icLayer addSublayer:bl];
+            }
+        }
         icLayer.shadowOffset = CGSizeMake(0.0, -4.0);
         icLayer.zPosition = 4.0;
 
