@@ -1162,5 +1162,22 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+- (void)dockViewMouseExited {
+    if (self.isMagnificationFrozen || self.draggedTile || self.draggingSeparatorResize) return;
+    self.pointerInsideDock = NO;
+    if (self.pointerInsideMiniPlayer) {
+        self.pointerInsideMiniPlayer = NO;
+        self.miniPlayerLayer.hoveredRegion = DKMiniPlayerHitNone;
+        if (self.miniPlayerTarget > 0.5 &&
+            (!self.nowPlayingMonitor.currentSnapshot || !self.nowPlayingMonitor.currentSnapshot.playing)) {
+            [self scheduleMiniPlayerHideAfterDelay:0.9];
+        }
+    }
+    self.hoveredTile = nil;
+    [NSCursor.arrowCursor set];
+    [self.labelWindow hideTooltip];
+    [self stopFishing];
+}
+
 
 @end
