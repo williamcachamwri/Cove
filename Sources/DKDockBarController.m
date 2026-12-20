@@ -2596,13 +2596,27 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                     atScreenPoint:(NSPoint)screenPt
                          localPt:(NSPoint)localPt
                     fallbackEvent:(nullable NSEvent *)event {
+    [self presentContextMenuForTile:hit
+                       inMiniPlayer:inMiniPlayer
+                      atScreenPoint:screenPt
+                           localPt:localPt
+                      fallbackEvent:event
+         includeHiddenNativeActions:NO];
+}
+
+- (void)presentContextMenuForTile:(nullable DKTile *)hit
+                     inMiniPlayer:(BOOL)inMiniPlayer
+                    atScreenPoint:(NSPoint)screenPt
+                         localPt:(NSPoint)localPt
+                    fallbackEvent:(nullable NSEvent *)event
+       includeHiddenNativeActions:(BOOL)includeHidden {
     // Freeze magnification animation, fishCenter, hover & autohide right where they are
     // (mirrors -[Tile showMenu:fromKeyboard:options:] @ 0x10002fd2c + DockBar.menuTile).
     [self beginContextMenuFreezeForTile:hit atScreenPoint:screenPt];
 
     NSMenu *menu = inMiniPlayer
         ? [self contextMenuForMiniPlayer]
-        : (hit ? [self.actions contextMenuForTile:hit] : [self.actions dockSettingsMenu]);
+        : (hit ? [self.actions contextMenuForTile:hit includeHiddenNativeActions:includeHidden] : [self.actions dockSettingsMenu]);
     menu.delegate = self;
     [menu update];
 
@@ -3059,7 +3073,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
     BOOL inMiniPlayer = (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame));
     DKTile *hit = inMiniPlayer ? nil : [self tileAtLocalPoint:localPt];
-    [self presentContextMenuForTile:hit inMiniPlayer:inMiniPlayer atScreenPoint:screenPt localPt:localPt fallbackEvent:event];
+    // Shift + Right-Click invokes Tier 2 on-demand hidden native Dock menu merge (0% flash on normal right-click!)
+    BOOL includeHidden = ((event.modifierFlags & NSEventModifierFlagShift) != 0);
+    [self presentContextMenuForTile:hit
+                       inMiniPlayer:inMiniPlayer
+                      atScreenPoint:screenPt
+                           localPt:localPt
+                      fallbackEvent:event
+         includeHiddenNativeActions:includeHidden];
 }
 
 - (void)dockViewScrollWheel:(NSEvent *)event {
@@ -3432,6 +3453,19 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.liveUnresponsivePIDs = unresponsivePIDs ?: [NSSet set];
     self.liveUnresponsiveBundleIDs = unresponsiveBundleIDs ?: [NSSet set];
     [self applyLiveUnresponsive];
+}
+
+- (void)actions:(DKActions *)actions didRequestReloadMenuWithHiddenActionsForTile:(DKTile *)tile {
+    (void)actions;
+    if (!tile) return;
+    NSPoint localPt = NSMakePoint(NSMidX(tile.currentFrame), NSMidY(tile.currentFrame));
+    NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
+    [self presentContextMenuForTile:tile
+                       inMiniPlayer:NO
+                      atScreenPoint:screenPt
+                           localPt:localPt
+                      fallbackEvent:nil
+         includeHiddenNativeActions:YES];
 }
 
 - (void)actions:(DKActions *)actions didRequestShowFolderStack:(DKTile *)tile {

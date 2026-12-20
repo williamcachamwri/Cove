@@ -1,4 +1,5 @@
 #import "DKActions.h"
+#import "DKAppMenuProvider.h"
 #import "DKSystemObserver.h"
 #import <CoreServices/CoreServices.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -303,8 +304,28 @@ static NSArray<NSDictionary *> *DKOpenWindowSummariesForPID(pid_t pid, NSUIntege
         AXUIElementRef appEl = AXUIElementCreateApplication(pid);
         if (appEl) {
             AXUIElementSetMessagingTimeout(appEl, 0.1f);
-            CFTypeRef winsVal = NULL;
             DKActionAXGetWindowFn getWID = (DKActionAXGetWindowFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+
+            // Identify active/main window ID for exact Dock.app ✓ checkmark
+            CGWindowID mainWID = kCGNullWindowID;
+            NSString *mainTitle = nil;
+            CFTypeRef mainWinVal = NULL;
+            if (AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute, &mainWinVal) != kAXErrorSuccess || !mainWinVal) {
+                AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &mainWinVal);
+            }
+            if (mainWinVal && CFGetTypeID(mainWinVal) == AXUIElementGetTypeID()) {
+                if (getWID) getWID((AXUIElementRef)mainWinVal, &mainWID);
+                CFTypeRef mtv = NULL;
+                if (AXUIElementCopyAttributeValue((AXUIElementRef)mainWinVal, kAXTitleAttribute, &mtv) == kAXErrorSuccess && mtv) {
+                    if (CFGetTypeID(mtv) == CFStringGetTypeID()) {
+                        mainTitle = [(__bridge NSString *)mtv stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    }
+                    CFRelease(mtv);
+                }
+            }
+            if (mainWinVal) CFRelease(mainWinVal);
+
+            CFTypeRef winsVal = NULL;
             if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
                 if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
                     CFArrayRef arr = (CFArrayRef)winsVal;
@@ -346,10 +367,14 @@ static NSArray<NSDictionary *> *DKOpenWindowSummariesForPID(pid_t pid, NSUIntege
                             [seenWIDs addObject:@(wid)];
                         }
                         if (title.length == 0) continue;
+                        BOOL isActive = !isMin &&
+                            ((mainWID != kCGNullWindowID && wid == mainWID) ||
+                             (mainWID == kCGNullWindowID && mainTitle.length > 0 && [title isEqualToString:mainTitle]));
                         [results addObject:@{
                             @"title": title,
                             @"wid": @(wid),
                             @"minimized": @(isMin),
+                            @"active": @(isActive),
                         }];
                     }
                 }
@@ -600,6 +625,50 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
 }
 
 - (NSMenu *)contextMenuForTile:(DKTile *)tile {
+    return [self contextMenuForTile:tile includeHiddenNativeActions:NO];
+}
+
+- (void)appendCustomItems:(NSArray<DKAppCustomMenuItem *> *)customItems
+                   toMenu:(NSMenu *)menu
+               seenTitles:(NSMutableSet<NSString *> *)seenTitles {
+    for (DKAppCustomMenuItem *ci in customItems) {
+        if (ci.isSeparator) {
+            if (menu.numberOfItems > 0 && !menu.itemArray.lastObject.isSeparatorItem) {
+                [menu addItem:NSMenuItem.separatorItem];
+            }
+            continue;
+        }
+        if (ci.title.length == 0) continue;
+        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:ci.title
+                                                    action:@selector(menuExecuteCustomAppItem:)
+                                             keyEquivalent:@""];
+        mi.target = self;
+        mi.enabled = ci.isEnabled;
+        mi.state = ci.state;
+        if (ci.icon) mi.image = ci.icon;
+        mi.representedObject = ci;
+        [menu addItem:mi];
+        [seenTitles addObject:ci.title];
+    }
+}
+
+- (void)menuExecuteCustomAppItem:(NSMenuItem *)sender {
+    DKAppCustomMenuItem *item = sender.representedObject;
+    if (![item isKindOfClass:[DKAppCustomMenuItem class]]) return;
+    [DKAppMenuProvider executeCustomMenuItem:item];
+}
+
+- (void)menuLoadHiddenAppActions:(NSMenuItem *)sender {
+    DKTile *tile = [sender.representedObject isKindOfClass:[DKTile class]] ? sender.representedObject : self.activeMenuTile;
+    if (!tile) return;
+    if ([self.delegate respondsToSelector:@selector(actions:didRequestReloadMenuWithHiddenActionsForTile:)]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.delegate actions:self didRequestReloadMenuWithHiddenActionsForTile:tile];
+        });
+    }
+}
+
+- (NSMenu *)contextMenuForTile:(DKTile *)tile includeHiddenNativeActions:(BOOL)includeHidden {
     self.activeMenuTile = tile;
 
     if (tile.kind == DKTileKindSeparator || tile.kind == DKTileKindRecentSeparator) {
@@ -649,17 +718,6 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Remove from Dock", nil) tag:DKMenuCommandRemoveFromDock keyEquivalent:@"" alternate:NO]];
         return menu;
-    }
-
-    // Broken tile (? overlay): attempt recovery check before ignoring click
-    if (tile.broken && tile.path.length > 0) {
-        if ([NSFileManager.defaultManager fileExistsAtPath:tile.path]) {
-            tile.broken = NO;
-            [tile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:self.model.trashMonitor.isTrashFull];
-        } else {
-            NSBeep();
-            return;
-        }
     }
 
     if (tile.kind == DKTileKindFolder) {
@@ -767,11 +825,13 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
 
     // Application / Process / Finder menus (matching DockMenus.plist "process", "fileapp", "finder-running")
     BOOL notResponding = [self isTileNotResponding:tile];
+    NSRunningApplication *runApp = tile.running ? [self runningAppForTile:tile] : nil;
+    pid_t appPID = runApp ? runApp.processIdentifier : tile.processPID;
+    NSMutableSet<NSString *> *seenMenuTitles = [NSMutableSet set];
 
-    // 1. Live open windows + Cove-minimized windows list at top (exact macOS Dock behavior)
+    // 1. Live open windows + Cove-minimized windows list at top (exact macOS Dock behavior:
+    //    hollow diamond ◇ for minimized, ✓ checkmark for frontmost active window)
     if (tile.running && !notResponding) {
-        NSRunningApplication *runApp = [self runningAppForTile:tile];
-        pid_t appPID = runApp ? runApp.processIdentifier : tile.processPID;
         NSMutableArray<NSDictionary *> *winEntries = [NSMutableArray array];
         NSMutableSet<NSNumber *> *addedWIDs = [NSMutableSet set];
         if (appPID > 0) {
@@ -793,7 +853,8 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
             for (NSDictionary *w in winEntries) {
                 NSString *wTitle = [w[@"title"] isKindOfClass:[NSString class]] ? w[@"title"] : @"Window";
                 BOOL isMin = [w[@"minimized"] boolValue];
-                NSString *display = isMin ? [NSString stringWithFormat:@"◆ %@", wTitle] : wTitle;
+                BOOL isActive = [w[@"active"] boolValue] && !isMin && tile.activeFrontmost;
+                NSString *display = isMin ? [NSString stringWithFormat:@"◇ %@", wTitle] : wTitle;
                 if (display.length > 52) {
                     display = [[display substringToIndex:51] stringByAppendingString:@"…"];
                 }
@@ -801,6 +862,7 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
                                                             action:@selector(menuOpenSpecificWindow:)
                                                      keyEquivalent:@""];
                 wi.target = self;
+                wi.state = isActive ? NSControlStateValueOn : NSControlStateValueOff;
                 wi.representedObject = @{
                     @"pid": @(appPID),
                     @"wid": w[@"wid"] ?: @0,
@@ -808,8 +870,35 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
                     @"tile": tile,
                 };
                 [menu addItem:wi];
+                [seenMenuTitles addObject:wTitle];
+                [seenMenuTitles addObject:display];
             }
             [menu addItem:NSMenuItem.separatorItem];
+        }
+    }
+
+    // 1b. Hybrid Per-App Custom Dock Menu Engine (Tier 1 default + Tier 2 on-demand via Shift+Right-Click)
+    if (!notResponding) {
+        NSArray<DKAppCustomMenuItem *> *tier1 = [DKAppMenuProvider tier1MenuItemsForTile:tile
+                                                                              runningPID:appPID
+                                                                           notResponding:notResponding];
+        if (tier1.count > 0) {
+            [self appendCustomItems:tier1 toMenu:menu seenTitles:seenMenuTitles];
+            if (menu.numberOfItems > 0 && !menu.itemArray.lastObject.isSeparatorItem) {
+                [menu addItem:NSMenuItem.separatorItem];
+            }
+        }
+
+        if (includeHidden && tile.running && AXIsProcessTrusted()) {
+            NSArray<DKAppCustomMenuItem *> *tier2 = [DKAppMenuProvider tier2HiddenDockMenuItemsForTile:tile
+                                                                                            runningPID:appPID
+                                                                                        excludingTitles:seenMenuTitles];
+            if (tier2.count > 0) {
+                [self appendCustomItems:tier2 toMenu:menu seenTitles:seenMenuTitles];
+                if (menu.numberOfItems > 0 && !menu.itemArray.lastObject.isSeparatorItem) {
+                    [menu addItem:NSMenuItem.separatorItem];
+                }
+            }
         }
     }
 
@@ -835,9 +924,22 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
                     @"tile": tile,
                 };
                 [menu addItem:di];
+                [seenMenuTitles addObject:docURL.lastPathComponent];
             }
             [menu addItem:NSMenuItem.separatorItem];
         }
+    }
+
+    // Tier 2 on-demand trigger for non-Finder running apps (zero stock-Dock flash unless user invokes it)
+    if (!tile.isFinder && tile.running && !notResponding && !includeHidden && AXIsProcessTrusted()) {
+        NSMenuItem *moreIt = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"More App Actions…", nil)
+                                                        action:@selector(menuLoadHiddenAppActions:)
+                                                 keyEquivalent:@""];
+        moreIt.target = self;
+        moreIt.tag = DKMenuCommandLoadHiddenAppMenu;
+        moreIt.representedObject = tile;
+        [menu addItem:moreIt];
+        [menu addItem:NSMenuItem.separatorItem];
     }
 
     if (tile.isFinder) {
@@ -848,10 +950,16 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
             [menu addItem:nr];
             [menu addItem:NSMenuItem.separatorItem];
         }
+        // Exact macOS 26/27 Finder Options submenu above Show All Windows & Hide
+        NSMenuItem *optItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Options", nil) action:nil keyEquivalent:@""];
+        optItem.tag = DKMenuCommandOptions;
+        NSMenu *optSub = [[NSMenu alloc] initWithTitle:optItem.title];
+        [optSub addItem:[self itemWithTitle:NSLocalizedString(@"System Dock & Spaces Settings…", nil) tag:DKMenuCommandDockSettings keyEquivalent:@"" alternate:NO]];
+        optItem.submenu = optSub;
+        [menu addItem:optItem];
+        [menu addItem:NSMenuItem.separatorItem];
+
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Show All Windows", nil) tag:DKMenuCommandShowAllWindows keyEquivalent:@"" alternate:NO]];
-        if (!notResponding) {
-            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Minimize", nil) tag:DKMenuCommandMinimizeWindow keyEquivalent:@"" alternate:NO]];
-        }
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide", nil) tag:DKMenuCommandHide keyEquivalent:@"" alternate:NO]];
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Hide Others", nil) tag:DKMenuCommandHideOthers keyEquivalent:@"" alternate:YES]];
         // Exact Dock.app behavior: when Finder is not responding, promote Relaunch to a primary item (no Option key)
@@ -887,9 +995,6 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
 
     if (tile.running) {
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Show All Windows", nil) tag:DKMenuCommandShowAllWindows keyEquivalent:@"" alternate:NO]];
-        if (!tile.hiddenApp && !notResponding) {
-            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Minimize", nil) tag:DKMenuCommandMinimizeWindow keyEquivalent:@"" alternate:NO]];
-        }
         if (tile.hiddenApp) {
             [menu addItem:[self itemWithTitle:NSLocalizedString(@"Show", nil) tag:DKMenuCommandShow keyEquivalent:@"" alternate:NO]];
         } else {

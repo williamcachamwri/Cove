@@ -23,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)actionsDidRequestOpenAppGroupsSettings:(DKActions *)actions;
 - (void)actionsDidRequestOpenOnboarding:(DKActions *)actions;
 - (void)actionsDidRequestQuitApp:(DKActions *)actions;
+- (void)actions:(DKActions *)actions didRequestReloadMenuWithHiddenActionsForTile:(DKTile *)tile;
 @end
 
 // Mirrors DockMenus.plist (ev_89cc609d...) command IDs 1000..10000 and all tile click/drop/menu actions.
@@ -35,6 +36,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Builds exact context menu matching DockMenus.plist templates & command tags (with Option-key dynamic alternates)
 - (NSMenu *)contextMenuForTile:(DKTile *)tile;
+- (NSMenu *)contextMenuForTile:(DKTile *)tile includeHiddenNativeActions:(BOOL)includeHidden;
 - (NSMenu *)dockSettingsMenu;
 
 // Primary click action (Cmd+Click reveals in Finder, regular click activates/launches/opens folder stack/opens app group/opens trash)

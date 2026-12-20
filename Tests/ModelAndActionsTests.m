@@ -3,6 +3,7 @@
 #import <stdio.h>
 #import "DKPreferences.h"
 #import "DKDockModel.h"
+#import "DKAppMenuProvider.h"
 #import "DKActions.h"
 
 @interface DKTestActionsDelegate : NSObject <DKActionsDelegate>
@@ -243,12 +244,14 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert([loginOptItem.submenu itemWithTag:DKMenuCommandOpenAtLogin] != nil);
     NSMenuItem *minItem = nil;
     for (NSMenuItem *it in loginMenu.itemArray) {
-        if ([it.title isEqualToString:@"◆ Mock Minimized Doc"]) {
+        if ([it.title isEqualToString:@"◇ Mock Minimized Doc"]) {
             minItem = it;
             break;
         }
     }
     assert(minItem != nil);
+    // Exact DockMenus.plist fidelity: non-standard Minimize item is omitted from app menus
+    assert([loginMenu itemWithTag:DKMenuCommandMinimizeWindow] == nil);
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
     [minItem.target performSelector:minItem.action withObject:minItem];
@@ -257,6 +260,55 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(actDel.restoredWID == 987654);
     assert(actDel.restoredPID == 424242);
     actions.delegate = nil;
+
+    // Verify Finder menu includes Finder Options submenu + Tier 1 Finder actions + no Minimize item
+    NSMenu *finderMenu = [actions contextMenuForTile:model.finderTile];
+    assert([finderMenu itemWithTag:DKMenuCommandOptions] != nil);
+    assert([finderMenu itemWithTag:DKMenuCommandShowAllWindows] != nil);
+    assert([finderMenu itemWithTag:DKMenuCommandHide] != nil);
+    assert([finderMenu itemWithTag:DKMenuCommandMinimizeWindow] == nil);
+    assert(finderMenu.numberOfItems >= 8);
+
+    // Block 1: Hybrid Per-App Custom Menu Engine parsers (Finder FXRecentFolders, Chromium Profiles, VS Code Workspaces, Standard Title Filter)
+    NSString *rfDirB = [tempDir stringByAppendingPathComponent:@"zFolder"];
+    NSString *rfDirA = [tempDir stringByAppendingPathComponent:@"aFolder"];
+    [NSFileManager.defaultManager createDirectoryAtPath:rfDirB withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:rfDirA withIntermediateDirectories:YES attributes:nil error:nil];
+    NSData *bmA = [[NSURL fileURLWithPath:rfDirA] bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
+    NSData *bmB = [[NSURL fileURLWithPath:rfDirB] bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
+    NSString *mockFinderPlist = [tempDir stringByAppendingPathComponent:@"mock_finder.plist"];
+    NSDictionary *finderPlistDict = @{
+        @"FXRecentFolders": @[
+            @{ @"name": @"zFolder", @"file-bookmark": bmB ?: [NSData data] },
+            @{ @"name": @"aFolder", @"file-bookmark": bmA ?: [NSData data] },
+            @{ @"name": @"GhostMissing", @"path": [tempDir stringByAppendingPathComponent:@"does_not_exist_999"] },
+        ],
+    };
+    [finderPlistDict writeToFile:mockFinderPlist atomically:YES];
+    NSArray<NSDictionary<NSString *, id> *> *parsedRF = [DKAppMenuProvider finderRecentFoldersFromPlistPath:mockFinderPlist maxCount:10];
+    assert(parsedRF.count == 2);
+    assert([parsedRF[0][@"name"] isEqualToString:@"aFolder"]);
+    assert([parsedRF[1][@"name"] isEqualToString:@"zFolder"]);
+
+    NSString *mockLocalState = [tempDir stringByAppendingPathComponent:@"Local State"];
+    NSString *lsJSON = @"{\"profile\":{\"info_cache\":{\"Profile 1\":{\"name\":\"Work\"},\"Default\":{\"name\":\"Personal\"}}}}";
+    [lsJSON writeToFile:mockLocalState atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSArray<NSDictionary<NSString *, NSString *> *> *profiles = [DKAppMenuProvider chromiumProfilesFromLocalStatePath:mockLocalState maxCount:6];
+    assert(profiles.count == 2);
+    assert([profiles[0][@"name"] isEqualToString:@"Personal"]);
+    assert([profiles[1][@"name"] isEqualToString:@"Work"]);
+
+    NSString *mockStorage = [tempDir stringByAppendingPathComponent:@"storage.json"];
+    NSString *stJSON = [NSString stringWithFormat:@"{\"openedPathsList\":{\"entries\":[{\"folderUri\":\"%@\"}]}}",
+                        [NSURL fileURLWithPath:rfDirA].absoluteString];
+    [stJSON writeToFile:mockStorage atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSArray<NSURL *> *wsList = [DKAppMenuProvider vscodeRecentWorkspacesFromStoragePath:mockStorage maxCount:6];
+    assert(wsList.count == 1);
+    assert([wsList[0].lastPathComponent isEqualToString:@"aFolder"]);
+
+    assert([DKAppMenuProvider isStandardDockSystemMenuTitle:@"Options"] == YES);
+    assert([DKAppMenuProvider isStandardDockSystemMenuTitle:@"Tùy chọn"] == YES);
+    assert([DKAppMenuProvider isStandardDockSystemMenuTitle:@"New Incognito Window"] == NO);
 
     // Live Clock icon & Broken (?) tile detection + automatic recovery
     NSImage *clockImg = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:YES];

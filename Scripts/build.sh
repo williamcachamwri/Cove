@@ -138,7 +138,7 @@ if [[ ${2:-} == test ]]; then
   xcrun clang "${objc_flags[@]}" Tests/ModelAndActionsTests.m \
     "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" \
     "$out/obj/DKPreferences.o" "$out/obj/DKTrashMonitor.o" \
-    "$out/obj/DKTile.o" "$out/obj/DKDockModel.o" "$out/obj/DKSystemObserver.o" "$out/obj/DKActions.o" \
+    "$out/obj/DKTile.o" "$out/obj/DKDockModel.o" "$out/obj/DKSystemObserver.o" "$out/obj/DKAppMenuProvider.o" "$out/obj/DKActions.o" \
     "${link_flags[@]}" "$test_rpath" -o "$out/ModelAndActionsTests"
   tmpdir=$(mktemp -d)
   "$out/ModelAndActionsTests" "$tmpdir"
@@ -153,7 +153,7 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKNowPlayingMonitor.o" "$out/obj/DKMiniPlayerLayer.o" \
     "$out/obj/DKMessagesMonitor.o" "$out/obj/DKMessagesPillLayer.o" \
     "$out/obj/DKGenieOverlayController.o" "$out/obj/DKMinimizeStage.o" "$out/obj/DKWindowMinimizeManager.o" \
-    "$out/obj/DKDockModel.o" "$out/obj/DKActions.o" \
+    "$out/obj/DKDockModel.o" "$out/obj/DKAppMenuProvider.o" "$out/obj/DKActions.o" \
     "$out/obj/DKStackController.o" "$out/obj/DKAppGroupController.o" "$out/obj/DKWindowPreviewController.o" "$out/obj/DKDropShelfController.o" "$out/obj/DKSystemObserver.o" \
     "$out/obj/DKSparkleUpdater.o" "$out/obj/DKDockBarController.o" \
     "${link_flags[@]}" "$test_rpath" -o "$out/GlassAndTileTests"
