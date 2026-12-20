@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-20
+
+### Bug Fixes
+- harden release workflow, window recovery, now playing, and messages (ea0940a)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.0] - 2026-12-20
 
 ### Features

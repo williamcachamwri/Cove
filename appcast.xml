@@ -6,6 +6,22 @@
     <description>Cove native macOS Liquid Glass Dock updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.1</title>
+      <sparkle:version>247</sparkle:version>
+      <sparkle:shortVersionString>1.0.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 20 Dec 2026 14:34:21 +0000</pubDate>
+      <description><![CDATA[
+        <style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h3 { font-size: 14px; margin: 12px 0 6px; } ul { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; }</style>
+        <h3>🐛 Bug Fixes</h3><ul><li>harden release workflow, window recovery, now playing, and messages (ea0940a)</li></ul><h3>Contributors</h3><ul><li>@williamcachamwri</li></ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/williamcachamwri/Cove/releases/download/v1.0.1/Cove-v1.0.1-arm64.dmg"
+        sparkle:edSignature="B56BGyB0mu7B6TjFYT76Vhj2TolAa5vOCO6otIp8Xbip8nlajNXcH/hrUl6+MpQ6c4ZIjWFYltIpkuV2UegBDA=="
+        length="4480564"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.0.0</title>
       <sparkle:version>244</sparkle:version>
       <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
