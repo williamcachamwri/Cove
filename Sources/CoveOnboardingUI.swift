@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import EventKit
 import SwiftUI
 
 // MARK: - Snapzy 1:1 Dark Liquid Glass Onboarding Tokens
@@ -1424,6 +1425,7 @@ final class CoveOnboardingModel: ObservableObject {
     @Published var accessibilityGranted: Bool = false
     @Published var screenRecordingGranted: Bool = false
     @Published var fullDiskAccessGranted: Bool = false
+    @Published var calendarGranted: Bool = false
 
     @Published var orientation: Int = 0
     @Published var tileSize: Double = 54
@@ -1470,7 +1472,8 @@ final class CoveOnboardingModel: ObservableObject {
     func refreshPermissions() {
         accessibilityGranted = AXIsProcessTrusted()
         screenRecordingGranted = CGPreflightScreenCaptureAccess()
-        fullDiskAccessGranted = controller?.messagesMonitor.hasFullDiskAccess ?? false
+        fullDiskAccessGranted = controller?.messagesMonitor.probeFullDiskAccess() ?? false
+        calendarGranted = DKCalendarPeekController.hasCalendarAccess()
     }
 
     func applyLivePreferences() {
@@ -1540,8 +1543,18 @@ final class CoveOnboardingModel: ObservableObject {
     }
 
     func openFullDiskAccess() {
+        _ = controller?.messagesMonitor.probeFullDiskAccess()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
             NSWorkspace.shared.open(url)
+        }
+        refreshPermissions()
+    }
+
+    func requestCalendar() {
+        DKCalendarPeekController.requestCalendarAccess { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshPermissions()
+            }
         }
     }
 
@@ -1948,17 +1961,17 @@ struct CoveOnboardingView: View {
             }
 
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: CoveSpace.xxl, alignment: .top), count: 3),
-                spacing: CoveSpace.xxl
+                columns: Array(repeating: GridItem(.flexible(), spacing: CoveSpace.xl, alignment: .top), count: 4),
+                spacing: CoveSpace.xl
             ) {
                 snapzyPermissionCard(
                     title: "Accessibility",
                     isRequired: true,
-                    promise: "Intercepts window minimize cleanly and syncs Mini Player Like controls.",
+                    promise: "Intercepts minimize cleanly and syncs Mini Player Like controls.",
                     assurances: [
-                        "Zero duplicate Genie, Scale, or Suck animations",
-                        "Sub-millisecond event tap cache for Finder",
-                        "Never logs or inspects keystrokes",
+                        "Zero duplicate Genie animations",
+                        "Sub-millisecond Finder event tap",
+                        "Never logs keystrokes",
                     ],
                     granted: model.accessibilityGranted,
                     actionTitle: "Grant Access",
@@ -1970,9 +1983,9 @@ struct CoveOnboardingView: View {
                     isRequired: true,
                     promise: "Captures crisp 2x Retina window textures right before Genie runs.",
                     assurances: [
-                        "Held in memory briefly during animation only",
-                        "Nothing is ever written to disk or sent",
-                        "Graceful fallback if left disabled",
+                        "Held briefly in memory only",
+                        "Nothing written to disk or sent",
+                        "Graceful fallback if disabled",
                     ],
                     granted: model.screenRecordingGranted,
                     actionTitle: "Grant Access",
@@ -1984,13 +1997,27 @@ struct CoveOnboardingView: View {
                     isRequired: false,
                     promise: "Reads unread threads from Messages in strict read-only mode.",
                     assurances: [
-                        "Strictly SQLITE_OPEN_READONLY on chat.db",
-                        "Powers circular unread contact avatars",
-                        "Never modifies or copies messages",
+                        "SQLITE_OPEN_READONLY on chat.db",
+                        "Powers unread contact avatars",
+                        "Never modifies messages",
                     ],
                     granted: model.fullDiskAccessGranted,
-                    actionTitle: "Open Settings",
+                    actionTitle: "Grant Access",
                     action: model.openFullDiskAccess
+                )
+
+                snapzyPermissionCard(
+                    title: "Calendar",
+                    isRequired: false,
+                    promise: "Shows your live schedule in Calendar Quick-Peek & Inline Dock Pill.",
+                    assurances: [
+                        "Read-only EventKit access",
+                        "Event dots & meeting links",
+                        "Toggle Popover or Inline style",
+                    ],
+                    granted: model.calendarGranted,
+                    actionTitle: "Grant Access",
+                    action: model.requestCalendar
                 )
             }
 

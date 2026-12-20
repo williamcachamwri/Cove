@@ -1,5 +1,6 @@
 import AppKit
 import Contacts
+import EventKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -184,6 +185,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
     case appGroups
     case miniPlayer
     case messages
+    case calendar
     case permissions
     case about
 
@@ -192,7 +194,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
     /// Unlabelled whitespace-separated sidebar groups (exact Snapzy `PreferencesTab.groups`).
     static let groups: [[CovePreferencesTab]] = [
         [.appearance, .behavior, .appGroups],
-        [.miniPlayer, .messages],
+        [.miniPlayer, .messages, .calendar],
         [.permissions],
         [.about],
     ]
@@ -206,6 +208,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         case .appGroups:   return "App Groups"
         case .miniPlayer:  return "Mini Player"
         case .messages:    return "Messages"
+        case .calendar:    return "Calendar"
         case .permissions: return "Permissions"
         case .about:       return "About"
         }
@@ -218,6 +221,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         case .appGroups:   return "square.grid.2x2.fill"
         case .miniPlayer:  return "music.note"
         case .messages:    return "message.fill"
+        case .calendar:    return "calendar"
         case .permissions: return "lock.shield.fill"
         case .about:       return "info.circle.fill"
         }
@@ -230,6 +234,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         case .appGroups:   return CovePreferencesIconTint(hue: 196, saturation: 0.62)
         case .miniPlayer:  return CovePreferencesIconTint(hue: 350, saturation: 0.62)
         case .messages:    return CovePreferencesIconTint(hue: 150, saturation: 0.60)
+        case .calendar:    return CovePreferencesIconTint(hue: 4, saturation: 0.68)
         case .permissions: return CovePreferencesIconTint(hue: 18, saturation: 0.64)
         case .about:       return .blue
         }
@@ -303,9 +308,16 @@ private enum CoveSearchCatalog {
         .init(tab: .messages, section: "Unread Contact Avatars", title: "Maximum Avatars", keywords: ["count", "limit", "contacts"]),
         .init(tab: .messages, section: "Unread Contact Avatars", title: "Preview Unread Pill on Dock", keywords: ["sample", "test", "preview"]),
 
+        .init(tab: .calendar, section: "Calendar Integration", title: "Enable Calendar Widget", keywords: ["calendar", "schedule", "events", "quick peek", "dock"]),
+        .init(tab: .calendar, section: "Calendar Integration", title: "Display Style", keywords: ["popover", "hover", "inline", "dock", "pill", "capsule"]),
+        .init(tab: .calendar, section: "Display Details", title: "Show Event Countdown", keywords: ["countdown", "next", "upcoming", "timer"]),
+        .init(tab: .calendar, section: "Display Details", title: "Show Lunar Date", keywords: ["lunar", "am lich", "chinese", "vietnamese"]),
+        .init(tab: .calendar, section: "Display Details", title: "Preview Sample Events on Dock", keywords: ["sample", "preview", "test", "calendar"]),
+
         .init(tab: .permissions, section: "Permissions", title: "Accessibility", keywords: ["event tap", "genie", "tcc", "like"]),
         .init(tab: .permissions, section: "Permissions", title: "Screen Recording", keywords: ["capture", "window", "snapshot", "genie"]),
-        .init(tab: .permissions, section: "Permissions", title: "Full Disk Access", keywords: ["messages", "chat.db", "sqlite"]),
+        .init(tab: .permissions, section: "Permissions", title: "Full Disk Access", keywords: ["messages", "chat.db", "sqlite", "full disk"]),
+        .init(tab: .permissions, section: "Permissions", title: "Calendar", keywords: ["calendar", "eventkit", "events", "schedule"]),
         .init(tab: .permissions, section: "Permissions", title: "Contacts", keywords: ["photos", "avatars", "names"]),
 
         .init(tab: .about, section: "About", title: "Guided Setup", keywords: ["onboarding", "welcome", "tour"]),
@@ -424,11 +436,20 @@ final class CoveSettingsStore: ObservableObject {
     @Published var maxMessagesAvatars: Int = 2
     @Published var previewMessagesPill: Bool = false
 
+    @Published var showCalendarWidget: Bool = true
+    @Published var calendarDisplayStyle: Int = Int(DKCalendarDisplayStylePopover.rawValue)
+    @Published var calendarShowCountdown: Bool = true
+    @Published var calendarShowLunarDate: Bool = false
+    @Published var previewCalendarEvents: Bool = false
+
     // Live TCC status
     @Published var accessibilityGranted: Bool = false
     @Published var screenRecordingGranted: Bool = false
     @Published var fullDiskAccessGranted: Bool = false
+    @Published var calendarGranted: Bool = false
+    @Published var calendarAccessDenied: Bool = false
     @Published var contactsGranted: Bool = false
+    @Published var contactsAccessDenied: Bool = false
     @Published var isCheckingPermissions: Bool = false
 
     var canGoBack: Bool { !backStack.isEmpty }
@@ -508,6 +529,10 @@ final class CoveSettingsStore: ObservableObject {
             showMiniPlayer = p.showMiniPlayer
             showMessagesPill = p.showMessagesPill
             maxMessagesAvatars = max(1, min(3, p.maxMessagesAvatars))
+            showCalendarWidget = p.showCalendarWidget
+            calendarDisplayStyle = Int(p.calendarDisplayStyle.rawValue)
+            calendarShowCountdown = p.calendarShowCountdown
+            calendarShowLunarDate = p.calendarShowLunarDate
         }
         refreshLiveStatus()
         refreshAppGroups()
@@ -686,8 +711,12 @@ final class CoveSettingsStore: ObservableObject {
         isCheckingPermissions = true
         accessibilityGranted = AXIsProcessTrusted()
         screenRecordingGranted = CGPreflightScreenCaptureAccess()
-        fullDiskAccessGranted = controller?.messagesMonitor.hasFullDiskAccess ?? false
+        fullDiskAccessGranted = controller?.messagesMonitor.probeFullDiskAccess() ?? false
+        calendarGranted = DKCalendarPeekController.hasCalendarAccess()
+        calendarAccessDenied = DKCalendarPeekController.isCalendarAccessDenied()
         contactsGranted = controller?.messagesMonitor.hasContactsAccess ?? false
+        let cnStatus = CNContactStore.authorizationStatus(for: .contacts)
+        contactsAccessDenied = (cnStatus == .denied || cnStatus == .restricted)
 
         if let snap = controller?.nowPlayingMonitor.currentSnapshot, snap.hasVisibleMetadata {
             let right = !snap.artist.isEmpty ? snap.artist : (snap.preferredBundleIdentifier ?? "Now Playing")
@@ -727,6 +756,10 @@ final class CoveSettingsStore: ObservableObject {
         p.showMiniPlayer = showMiniPlayer
         p.showMessagesPill = showMessagesPill
         p.maxMessagesAvatars = max(1, min(3, maxMessagesAvatars))
+        p.showCalendarWidget = showCalendarWidget
+        p.calendarDisplayStyle = DKCalendarDisplayStyle(rawValue: UInt32(calendarDisplayStyle))
+        p.calendarShowCountdown = calendarShowCountdown
+        p.calendarShowLunarDate = calendarShowLunarDate
         p.save()
         ctrl.model.syncRunningApplications()
         ctrl.actionsDidChangeDockPreferences(ctrl.actions)
@@ -758,6 +791,28 @@ final class CoveSettingsStore: ObservableObject {
         }
     }
 
+    func toggleCalendarPreview(_ enabled: Bool) {
+        previewCalendarEvents = enabled
+        guard let ctrl = controller else { return }
+        if enabled {
+            if !showCalendarWidget {
+                showCalendarWidget = true
+                applyAndSave()
+            }
+            let sample = DKCalendarPeekController.samplePreviewEvents(for: Date())
+            ctrl.calendarPeekController.injectTestTodayEvents(sample)
+            ctrl.actionsDidChangeDockPreferences(ctrl.actions)
+            if calendarDisplayStyle == Int(DKCalendarDisplayStylePopover.rawValue),
+               let calTile = ctrl.model.tile(forBundleIdentifier: "com.apple.iCal") {
+                ctrl.presentCalendarPeek(for: calTile)
+            }
+        } else {
+            ctrl.calendarPeekController.injectTestTodayEvents(nil)
+            ctrl.calendarPeekController.dismiss(animated: true)
+            ctrl.actionsDidChangeDockPreferences(ctrl.actions)
+        }
+    }
+
     func openAccessibility() {
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         AXIsProcessTrustedWithOptions(opts)
@@ -770,10 +825,33 @@ final class CoveSettingsStore: ObservableObject {
     }
 
     func openFullDiskAccess() {
+        // Trigger a live TCC read probe first so macOS registers Cove in Full Disk Access
+        _ = controller?.messagesMonitor.probeFullDiskAccess()
         openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+        refreshLiveStatus()
+    }
+
+    func requestCalendar() {
+        DKCalendarPeekController.requestCalendarAccess { [weak self] granted in
+            Task { @MainActor in
+                guard let self else { return }
+                self.refreshLiveStatus()
+                if granted {
+                    self.controller?.calendarPeekController.refreshTodayEventsNow()
+                    if let ctrl = self.controller {
+                        ctrl.actionsDidChangeDockPreferences(ctrl.actions)
+                    }
+                }
+            }
+        }
     }
 
     func requestContacts() {
+        let st = CNContactStore.authorizationStatus(for: .contacts)
+        if st == .denied || st == .restricted {
+            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts")
+            return
+        }
         CNContactStore().requestAccess(for: .contacts) { [weak self] _, _ in
             DispatchQueue.main.async {
                 self?.controller?.messagesMonitor.refreshNow()
@@ -1115,6 +1193,157 @@ private struct CoveMiniGroupStyleThumbnail: View {
                     .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(Color.white.opacity(0.55), lineWidth: 0.5))
                     .frame(width: 44, height: 6.5)
                     .padding(.bottom, 2.5)
+            }
+        }
+    }
+}
+
+private struct CoveMiniCalendarStyleThumbnail: View {
+    let isInline: Bool
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.14, green: 0.22, blue: 0.56), Color(red: 0.08, green: 0.14, blue: 0.36)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            CoveMiniWave(crest: 0.50, trough: 0.78)
+                .fill(Color.white.opacity(0.10))
+
+            if isInline {
+                // Inline Liquid Glass Calendar capsule directly inside the Dock bar
+                VStack {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 2.5) {
+                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                            .fill(Color(red: 0.24, green: 0.62, blue: 0.98))
+                            .frame(width: 6.5, height: 6.5)
+                        // Expanded inline Calendar capsule wrapping red-header Calendar icon + event text lines
+                        HStack(spacing: 3) {
+                            VStack(spacing: 0) {
+                                Rectangle().fill(Color(red: 1.0, green: 0.27, blue: 0.23)).frame(height: 2.2)
+                                Rectangle().fill(Color.white).frame(height: 4.3)
+                            }
+                            .frame(width: 6.5, height: 6.5)
+                            .clipShape(RoundedRectangle(cornerRadius: 1.6, style: .continuous))
+
+                            RoundedRectangle(cornerRadius: 0.8)
+                                .fill(Color(red: 0.12, green: 0.60, blue: 1.0))
+                                .frame(width: 1.4, height: 6.0)
+
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Capsule().fill(Color.white.opacity(0.92)).frame(width: 16, height: 1.6)
+                                Capsule().fill(Color(red: 1.0, green: 0.36, blue: 0.32)).frame(width: 11, height: 1.3)
+                            }
+                        }
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 3.2, style: .continuous)
+                                .fill(Color.white.opacity(0.24))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 3.2, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.5)
+                                )
+                        )
+                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                            .fill(Color(red: 0.32, green: 0.82, blue: 0.44))
+                            .frame(width: 6.5, height: 6.5)
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.white.opacity(0.22))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.5)
+                            )
+                    )
+                    .padding(.bottom, 5)
+                }
+            } else {
+                // Floating 2-zone Liquid Glass Calendar Quick-Peek popover above Dock Calendar icon
+                VStack(spacing: 4) {
+                    HStack(spacing: 4) {
+                        // Left mini month grid
+                        VStack(spacing: 2) {
+                            HStack(spacing: 1.5) {
+                                Capsule().fill(Color(red: 1.0, green: 0.32, blue: 0.28)).frame(width: 10, height: 1.8)
+                                Spacer(minLength: 0)
+                            }
+                            ForEach(0..<3, id: \.self) { row in
+                                HStack(spacing: 2) {
+                                    ForEach(0..<4, id: \.self) { col in
+                                        Circle()
+                                            .fill((row == 1 && col == 2) ? Color(red: 1.0, green: 0.27, blue: 0.23) : Color.white.opacity(0.55))
+                                            .frame(width: 2.5, height: 2.5)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(width: 19)
+
+                        Rectangle()
+                            .fill(Color.white.opacity(0.22))
+                            .frame(width: 0.5, height: 16)
+
+                        // Right agenda bars
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 2) {
+                                Capsule().fill(Color(red: 0.16, green: 0.62, blue: 1.0)).frame(width: 1.5, height: 5)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Capsule().fill(Color.white.opacity(0.90)).frame(width: 12, height: 1.5)
+                                    Capsule().fill(Color.white.opacity(0.45)).frame(width: 8, height: 1.2)
+                                }
+                            }
+                            HStack(spacing: 2) {
+                                Capsule().fill(Color(red: 0.24, green: 0.82, blue: 0.44)).frame(width: 1.5, height: 5)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Capsule().fill(Color.white.opacity(0.85)).frame(width: 10, height: 1.5)
+                                    Capsule().fill(Color.white.opacity(0.45)).frame(width: 7, height: 1.2)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.white.opacity(0.20))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6)
+                            )
+                    )
+                    .padding(.top, 5)
+
+                    Spacer(minLength: 0)
+
+                    // Bottom Dock strip with highlighted Calendar icon
+                    HStack(spacing: 3) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
+                        VStack(spacing: 0) {
+                            Rectangle().fill(Color(red: 1.0, green: 0.27, blue: 0.23)).frame(height: 1.8)
+                            Rectangle().fill(Color.white).frame(height: 3.4)
+                        }
+                        .frame(width: 5.5, height: 5.2)
+                        .clipShape(RoundedRectangle(cornerRadius: 1.4, style: .continuous))
+                        RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color.white.opacity(0.28))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.50), lineWidth: 0.5)
+                            )
+                    )
+                    .padding(.bottom, 3)
+                }
             }
         }
     }
@@ -2040,6 +2269,8 @@ struct CovePreferencesView: View {
                 miniPlayerPage
             case .messages:
                 messagesPage
+            case .calendar:
+                calendarPage
             case .permissions:
                 permissionsPage
             case .about:
@@ -2454,7 +2685,7 @@ struct CovePreferencesView: View {
                     description: "Read-only SQLITE_OPEN_READONLY access to ~/Library/Messages/chat.db",
                     granted: store.fullDiskAccessGranted,
                     isRequired: false,
-                    actionTitle: "Open Settings",
+                    actionTitle: store.fullDiskAccessGranted ? "Open Settings" : "Grant",
                     action: store.openFullDiskAccess
                 )
 
@@ -2464,12 +2695,114 @@ struct CovePreferencesView: View {
                     description: "Optional — resolves real photos and display names instead of silhouettes",
                     granted: store.contactsGranted,
                     isRequired: false,
-                    actionTitle: "Grant",
+                    actionTitle: store.contactsAccessDenied ? "Open Settings" : "Grant",
                     action: store.requestContacts
                 )
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - Calendar Tab (Hover Popover vs Inline in Dock)
+
+    private var calendarPage: some View {
+        Form {
+            Section("Calendar Integration") {
+                CoveSettingRow(
+                    title: "Enable Calendar Widget",
+                    description: "Inspect your month calendar, upcoming events, and meeting links right from Cove without opening Calendar.app."
+                ) {
+                    Toggle("", isOn: $store.showCalendarWidget)
+                        .labelsHidden()
+                        .onChange(of: store.showCalendarWidget) { _, _ in store.applyAndSave() }
+                }
+
+                if store.showCalendarWidget {
+                    CoveSettingRow(
+                        title: "Display Style",
+                        description: "Choose between a floating Liquid Glass popover on hover/scroll or an always-visible capsule nestled directly inside the Dock like Messages and Mini Player.",
+                        alignment: .top
+                    ) {
+                        HStack(spacing: 12) {
+                            CoveVisualOptionTile(
+                                title: "Hover Popover",
+                                isSelected: store.calendarDisplayStyle == Int(DKCalendarDisplayStylePopover.rawValue)
+                            ) {
+                                store.calendarDisplayStyle = Int(DKCalendarDisplayStylePopover.rawValue)
+                                store.applyAndSave()
+                            } thumbnail: {
+                                CoveMiniCalendarStyleThumbnail(isInline: false)
+                            }
+
+                            CoveVisualOptionTile(
+                                title: "Inline in Dock",
+                                isSelected: store.calendarDisplayStyle == Int(DKCalendarDisplayStyleInlineDock.rawValue)
+                            ) {
+                                store.calendarDisplayStyle = Int(DKCalendarDisplayStyleInlineDock.rawValue)
+                                store.applyAndSave()
+                            } thumbnail: {
+                                CoveMiniCalendarStyleThumbnail(isInline: true)
+                            }
+                        }
+                    }
+
+                    Text(store.calendarDisplayStyle == Int(DKCalendarDisplayStyleInlineDock.rawValue)
+                         ? "Inline in Dock wraps your Calendar icon inside a 1:1 Liquid Glass capsule showing your next event and live countdown. Click the text area to open the full month popover or join a meeting link."
+                         : "Hover Popover keeps your Dock compact and blooms a 1:1 Liquid Glass two-column month & agenda popover when hovering or swiping up on the Calendar icon.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if store.showCalendarWidget {
+                Section("Display Details") {
+                    CoveSettingRow(
+                        title: "Show Event Countdown",
+                        description: "Display live relative time (e.g. Next · in 18m or Now) for today's upcoming events."
+                    ) {
+                        Toggle("", isOn: $store.calendarShowCountdown)
+                            .labelsHidden()
+                            .onChange(of: store.calendarShowCountdown) { _, _ in store.applyAndSave() }
+                    }
+
+                    CoveSettingRow(
+                        title: "Show Lunar Date",
+                        description: "Display the Lunar Calendar date (Âm lịch) quietly in the Calendar footer or empty-day capsule."
+                    ) {
+                        Toggle("", isOn: $store.calendarShowLunarDate)
+                            .labelsHidden()
+                            .onChange(of: store.calendarShowLunarDate) { _, _ in store.applyAndSave() }
+                    }
+
+                    CoveSettingRow(
+                        title: "Preview Sample Events on Dock",
+                        description: "Injects realistic sample events so you can test both Hover Popover and Inline in Dock live."
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { store.previewCalendarEvents },
+                            set: { store.toggleCalendarPreview($0) }
+                        ))
+                        .labelsHidden()
+                    }
+                }
+            }
+
+            Section("Data Access") {
+                snapzyPermissionRow(
+                    icon: "calendar.badge.clock",
+                    name: "Calendar",
+                    description: "Read-only EventKit access for real upcoming events, calendar dot colors, and meeting links.",
+                    granted: store.calendarGranted,
+                    isRequired: false,
+                    actionTitle: store.calendarAccessDenied ? "Open Settings" : "Grant",
+                    action: store.requestCalendar
+                )
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            store.refreshLiveStatus()
+        }
     }
 
     // MARK: - Permissions Tab (Exact Snapzy PermissionsSettingsView 1:1)
@@ -2487,7 +2820,7 @@ struct CovePreferencesView: View {
                     description: "Required for zero-duplicate Genie, Scale, and Suck minimize and Mini Player Like sync.",
                     granted: store.accessibilityGranted,
                     isRequired: true,
-                    actionTitle: "Open Settings",
+                    actionTitle: store.accessibilityGranted ? "Open Settings" : "Grant",
                     action: store.openAccessibility
                 )
 
@@ -2497,27 +2830,37 @@ struct CovePreferencesView: View {
                     description: "Required for crisp 2x Retina window snapshots during Genie minimize animations.",
                     granted: store.screenRecordingGranted,
                     isRequired: true,
-                    actionTitle: "Open Settings",
+                    actionTitle: store.screenRecordingGranted ? "Open Settings" : "Grant",
                     action: store.openScreenRecording
                 )
 
                 snapzyPermissionRow(
                     icon: "externaldrive.fill.badge.checkmark",
                     name: "Full Disk Access",
-                    description: "Optional for the live unread Messages contact avatars pill.",
+                    description: "Optional — verifies and reads ~/Library/Messages/chat.db in strict read-only mode for the Messages pill.",
                     granted: store.fullDiskAccessGranted,
                     isRequired: false,
-                    actionTitle: "Open Settings",
+                    actionTitle: store.fullDiskAccessGranted ? "Open Settings" : "Grant",
                     action: store.openFullDiskAccess
+                )
+
+                snapzyPermissionRow(
+                    icon: "calendar.badge.clock",
+                    name: "Calendar",
+                    description: "Optional — powers live schedule, event dots, and meeting links in Calendar Quick-Peek & Inline Dock Pill.",
+                    granted: store.calendarGranted,
+                    isRequired: false,
+                    actionTitle: (store.calendarGranted || store.calendarAccessDenied) ? "Open Settings" : "Grant",
+                    action: store.requestCalendar
                 )
 
                 snapzyPermissionRow(
                     icon: "person.crop.circle.fill",
                     name: "Contacts",
-                    description: "Optional for contact photos and names inside the Messages pill.",
+                    description: "Optional — resolves real contact photos and names inside the Messages pill.",
                     granted: store.contactsGranted,
                     isRequired: false,
-                    actionTitle: "Grant",
+                    actionTitle: (store.contactsGranted || store.contactsAccessDenied) ? "Open Settings" : "Grant",
                     action: store.requestContacts
                 )
 
@@ -2543,6 +2886,14 @@ struct CovePreferencesView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            store.refreshLiveStatus()
+        }
+        .onReceive(Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()) { _ in
+            if store.selectedTab == .permissions {
+                store.refreshLiveStatus()
+            }
+        }
     }
 
     private func statusPill(label: String, icon: String, color: Color) -> some View {
@@ -2738,6 +3089,9 @@ public final class CoveSettingsBridge: NSObject, NSWindowDelegate {
     public func windowWillClose(_ notification: Notification) {
         if let store, store.previewMessagesPill {
             store.toggleMessagesPreview(false)
+        }
+        if let store, store.previewCalendarEvents {
+            store.toggleCalendarPreview(false)
         }
         DispatchQueue.main.async { [weak self] in
             if !CoveOnboardingBridge.shared.isVisible {

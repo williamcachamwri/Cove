@@ -185,13 +185,38 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Messages/chat.db"];
 }
 
-- (BOOL)hasFullDiskAccess {
-    int fd = open(self.chatDatabasePath.fileSystemRepresentation, O_RDONLY);
-    if (fd >= 0) {
-        close(fd);
-        return YES;
+- (BOOL)probeFullDiskAccess {
+    NSArray<NSString *> *probes = @[
+        self.chatDatabasePath,
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Safari/Bookmarks.plist"],
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Safari/CloudTabs.db"],
+        @"/Library/Application Support/com.apple.TCC/TCC.db",
+    ];
+    BOOL sawProtectedFile = NO;
+    for (NSString *path in probes) {
+        int fd = open(path.fileSystemRepresentation, O_RDONLY);
+        if (fd >= 0) {
+            close(fd);
+            return YES;
+        }
+        if (errno == EPERM || errno == EACCES) {
+            sawProtectedFile = YES;
+        }
+    }
+    if (!sawProtectedFile) {
+        // Fallback directory probe on ~/Library/Messages if none of the specific files exist yet
+        NSString *msgDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Messages"];
+        NSError *err = nil;
+        NSArray *entries = [NSFileManager.defaultManager contentsOfDirectoryAtPath:msgDir error:&err];
+        if (entries != nil && err == nil) {
+            return YES;
+        }
     }
     return NO;
+}
+
+- (BOOL)hasFullDiskAccess {
+    return [self probeFullDiskAccess];
 }
 
 - (BOOL)hasContactsAccess {
