@@ -347,6 +347,10 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
            selector:@selector(workspaceDidTerminateApp:)
                name:NSWorkspaceDidTerminateApplicationNotification
              object:nil];
+    [wc addObserver:self
+           selector:@selector(workspaceDidActivateApp:)
+               name:NSWorkspaceDidActivateApplicationNotification
+             object:nil];
 
     if (AXIsProcessTrusted()) {
         [self startEventTapThread];
@@ -782,7 +786,8 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         }
     }
 
-    // 3. Fast fallback AX element hit-test (30ms cap) for ViewBridge / Catalyst / titlebar double-click
+    // 3. Fast fallback AX element hit-test (30ms cap) for ViewBridge / Catalyst / titlebar double-click.
+    //    Never chain a second sysWide timeout if appEl timed out (keeps total tap latency far below WindowServer limit).
     if (!matchedMinimize && !cacheDecided && (inTrafficZone || isTitleDoubleClick)) {
         AXUIElementRef hitEl = NULL;
         AXUIElementRef appEl = AXUIElementCreateApplication(topPID);
@@ -790,9 +795,9 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         AXError err = AXUIElementCopyElementAtPosition(appEl, (float)pt.x, (float)pt.y, &hitEl);
         CFRelease(appEl);
 
-        if ((err != kAXErrorSuccess || !hitEl)) {
+        if ((err != kAXErrorSuccess || !hitEl) && err != kAXErrorCannotComplete) {
             AXUIElementRef sysWide = AXUIElementCreateSystemWide();
-            AXUIElementSetMessagingTimeout(sysWide, 0.030f);
+            AXUIElementSetMessagingTimeout(sysWide, 0.025f);
             err = AXUIElementCopyElementAtPosition(sysWide, (float)pt.x, (float)pt.y, &hitEl);
             CFRelease(sysWide);
         }
@@ -1001,18 +1006,16 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     AXUIElementRef match = NULL;
     AXUIElementRef rectMatch = NULL;
 
-    // Helper check across kAXWindowsAttribute, kAXFocusedWindowAttribute, and kAXMainWindowAttribute
-    CFTypeRef winsVal = NULL;
-    if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
-        if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
-            CFArrayRef arr = (CFArrayRef)winsVal;
-            CFIndex n = CFArrayGetCount(arr);
-            for (CFIndex i = 0; i < n; ++i) {
-                AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
-                if (DKWindowIDFromAXWindow(w) == wid) {
-                    match = (AXUIElementRef)CFRetain(w);
-                    break;
-                }
+    // Fast path first: kAXFocusedWindowAttribute / kAXMainWindowAttribute resolve in ~0.2ms even on Finder
+    // (whereas kAXWindowsAttribute on Finder takes ~67ms and would miss a 30ms HID EventTap budget!).
+    CFStringRef fastAttrs[2] = { kAXFocusedWindowAttribute, kAXMainWindowAttribute };
+    for (int i = 0; i < 2 && !match; ++i) {
+        CFTypeRef v = NULL;
+        if (AXUIElementCopyAttributeValue(appEl, fastAttrs[i], &v) == kAXErrorSuccess && v) {
+            AXUIElementRef w = (AXUIElementRef)v;
+            if (DKWindowIDFromAXWindow(w) == wid) {
+                match = w;
+            } else {
                 if (!rectMatch && expectedBounds.size.width > 10.0) {
                     CGRect r = CGRectZero;
                     if (DKAXCopyRect(w, &r) &&
@@ -1020,23 +1023,27 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                         fabs(r.origin.y - expectedBounds.origin.y) <= 6.0 &&
                         fabs(r.size.width - expectedBounds.size.width) <= 8.0 &&
                         fabs(r.size.height - expectedBounds.size.height) <= 8.0) {
-                        rectMatch = (AXUIElementRef)CFRetain(w);
+                        rectMatch = w;
+                        w = NULL;
                     }
                 }
+                if (w) CFRelease(w);
             }
         }
-        CFRelease(winsVal);
     }
 
     if (!match) {
-        CFStringRef attrs[2] = { kAXFocusedWindowAttribute, kAXMainWindowAttribute };
-        for (int i = 0; i < 2 && !match; ++i) {
-            CFTypeRef v = NULL;
-            if (AXUIElementCopyAttributeValue(appEl, attrs[i], &v) == kAXErrorSuccess && v) {
-                AXUIElementRef w = (AXUIElementRef)v;
-                if (DKWindowIDFromAXWindow(w) == wid) {
-                    match = w;
-                } else {
+        CFTypeRef winsVal = NULL;
+        if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
+            if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
+                CFArrayRef arr = (CFArrayRef)winsVal;
+                CFIndex n = CFArrayGetCount(arr);
+                for (CFIndex i = 0; i < n; ++i) {
+                    AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                    if (DKWindowIDFromAXWindow(w) == wid) {
+                        match = (AXUIElementRef)CFRetain(w);
+                        break;
+                    }
                     if (!rectMatch && expectedBounds.size.width > 10.0) {
                         CGRect r = CGRectZero;
                         if (DKAXCopyRect(w, &r) &&
@@ -1044,13 +1051,12 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                             fabs(r.origin.y - expectedBounds.origin.y) <= 6.0 &&
                             fabs(r.size.width - expectedBounds.size.width) <= 8.0 &&
                             fabs(r.size.height - expectedBounds.size.height) <= 8.0) {
-                            rectMatch = w;
-                            w = NULL;
+                            rectMatch = (AXUIElementRef)CFRetain(w);
                         }
                     }
-                    if (w) CFRelease(w);
                 }
             }
+            CFRelease(winsVal);
         }
     }
 
@@ -1167,7 +1173,9 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
         }
         AXUIElementRef axWin = [self copyAXWindowForPID:pid windowID:wid expectedBounds:srcRectQ];
         if (axWin) {
-            AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute, kCFBooleanTrue);
+            if (!DKAXCopyBool(axWin, kAXMinimizedAttribute)) {
+                AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute, kCFBooleanTrue);
+            }
             CFRelease(axWin);
         }
         return YES;
@@ -1404,6 +1412,51 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
             [self removeEntryLocally:e animated:YES];
         }
     }
+}
+
+- (void)workspaceDidActivateApp:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    if (!app || app.isTerminated || DKIsProtectedSystemProcess(app)) return;
+    pid_t pid = app.processIdentifier;
+    if (pid <= 0 || pid == NSProcessInfo.processInfo.processIdentifier) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.syncQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.running || !AXIsProcessTrusted()) return;
+        AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+        AXUIElementSetMessagingTimeout(appEl, 0.12f);
+        CFTypeRef wVal = NULL;
+        if (AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &wVal) == kAXErrorSuccess && wVal) {
+            AXUIElementRef w = (AXUIElementRef)wVal;
+            CGWindowID wid = DKWindowIDFromAXWindow(w);
+            CGRect wb = CGRectZero;
+            if (wid != kCGNullWindowID && (DKWindowBoundsFromCGList(wid, &wb) || DKAXCopyRect(w, &wb))) {
+                DKCachedMinButtonInfo *info = [[DKCachedMinButtonInfo alloc] init];
+                info.windowID = wid;
+                info.ownerPID = pid;
+                info.windowBounds = wb;
+                info.fullScreen = DKAXCopyBool(w, CFSTR("AXFullScreen"));
+                info.minimized = DKAXCopyBool(w, kAXMinimizedAttribute);
+                info.title = DKAXCopyString(w, kAXTitleAttribute);
+                info.cachedAt = CACurrentMediaTime();
+                AXUIElementRef minBtn = DKAXCopyMinimizeButtonForWindow(w);
+                if (minBtn) {
+                    CGRect br = CGRectZero;
+                    if (DKAXCopyBoolDefault(minBtn, kAXEnabledAttribute, YES) &&
+                        DKAXCopyRectMinSize(minBtn, &br, 6.0)) {
+                        info.buttonRect = br;
+                        info.enabled = YES;
+                    }
+                    CFRelease(minBtn);
+                }
+                os_unfair_lock_lock(&s->_cacheLock);
+                s.buttonCacheByWID[@(wid)] = info;
+                os_unfair_lock_unlock(&s->_cacheLock);
+            }
+            CFRelease(wVal);
+        }
+        CFRelease(appEl);
+    });
 }
 
 - (void)workspaceDidTerminateApp:(NSNotification *)note {

@@ -398,6 +398,31 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     return nil;
 }
 
+static BOOL DKHasVisibleStandardWindowForPID(pid_t pid) {
+    if (pid <= 0) return NO;
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    if (!list) return NO;
+    BOOL found = NO;
+    NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)list;
+    for (NSDictionary *w in wins) {
+        if ([w[(id)kCGWindowOwnerPID] intValue] != pid) continue;
+        if ([w[(id)kCGWindowLayer] integerValue] != 0) continue;
+        if ([w[(id)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        CGRect b = CGRectZero;
+        if (w[(id)kCGWindowBounds] &&
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b) &&
+            b.size.width >= 100.0 && b.size.height >= 60.0) {
+            found = YES;
+            break;
+        }
+    }
+    CFRelease(list);
+    return found;
+}
+
 - (void)openOrActivateApplicationTile:(DKTile *)tile {
     NSRunningApplication *running = [self runningAppForTile:tile];
     if (running) {
@@ -405,16 +430,20 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
             [self.delegate respondsToSelector:@selector(actions:didRequestStopBounceForTile:)]) {
             [self.delegate actions:self didRequestStopBounceForTile:tile];
         }
-        if (running.isHidden) {
+        BOOL wasHidden = running.isHidden;
+        if (wasHidden) {
             [running unhide];
         }
         [running activateWithOptions:NSApplicationActivateAllWindows];
-        // Also send reopen via NSWorkspace so apps like Finder/Safari open a new window if none visible
-        NSURL *appURL = running.bundleURL ?: (tile.path.length > 0 ? [NSURL fileURLWithPath:tile.path] : nil);
-        if (appURL) {
-            NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
-            cfg.activates = YES;
-            [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL configuration:cfg completionHandler:nil];
+        // Only send reopen AppleEvent via NSWorkspace when the app has no visible window on screen
+        // so Finder never spawns or re-animates a duplicate window when activating an existing one.
+        if (!wasHidden && !DKHasVisibleStandardWindowForPID(running.processIdentifier)) {
+            NSURL *appURL = running.bundleURL ?: (tile.path.length > 0 ? [NSURL fileURLWithPath:tile.path] : nil);
+            if (appURL) {
+                NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+                cfg.activates = YES;
+                [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL configuration:cfg completionHandler:nil];
+            }
         }
         return;
     }
