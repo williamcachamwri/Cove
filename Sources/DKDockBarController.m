@@ -1217,5 +1217,27 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
     }
 }
 
+- (void)beginDraggingTile:(DKTile *)tile atScreenPoint:(NSPoint)screenPt {
+    self.draggedTile = tile;
+    [self.labelWindow hideTooltip];
+    [self.stackController dismiss];
+
+    CGFloat sz = MAX(48.0, MIN(96.0, tile.currentFrame.size.width));
+    NSPanel *dw = [[NSPanel alloc] initWithContentRect:NSMakeRect(screenPt.x - sz * 0.5, screenPt.y - sz * 0.5, sz, sz)
+                                             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+    dw.opaque = NO;
+    dw.backgroundColor = NSColor.clearColor;
+    dw.ignoresMouseEvents = YES;
+    dw.level = kCGDockWindowLevel + 4;
+    NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, sz, sz)];
+    iv.image = tile.icon;
+    iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+    dw.contentView = iv;
+    [dw orderFrontRegardless];
+    self.tileDragWindow = dw;
+}
+
 
 @end
