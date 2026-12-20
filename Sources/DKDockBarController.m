@@ -126,7 +126,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
         self.wantsLayer = YES;
         self.layer.masksToBounds = NO;
         _tilesOverlayView = [[DKTilesOverlayView alloc] initWithFrame:self.bounds];
-        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeURL]];
     }
     return self;
 }
@@ -297,6 +297,15 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, nullable) NSTimer *mergeDwellTimer;
 @property (nonatomic, assign) BOOL draggingSeparatorResize;
 @property (nonatomic, assign) float resizeStartTileSize;
+
+// External drag-to-pin live gap preview & drop-target highlight state
+@property (nonatomic, assign) BOOL externalDragGapActive;
+@property (nonatomic, assign) NSUInteger externalDragGapIndex;
+@property (nonatomic, assign) double externalDragGapSpringPos;
+@property (nonatomic, assign) double externalDragGapSpringVel;
+@property (nonatomic, assign) double externalDragGapTarget;
+@property (nonatomic, weak, nullable) DKTile *externalDragHighlightTile;
+
 
 // Autohide delay, hover dwell/dismiss & global mouse tracking
 @property (nonatomic, strong, nullable) NSTimer *autoShowDelayTimer;
@@ -1084,6 +1093,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         self.localKeyMonitor = nil;
     }
     [self cancelSpringLoading];
+    [self clearExternalDragVisualState];
     [self setTrashShowingEjectState:NO];
     [self clearKeyboardFocus];
     [self.windowPreviewController dismissAnimated:NO];
@@ -2032,6 +2042,34 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
     }
 
+    // Advance critically-damped spring for live external drag-to-pin gap opening
+    if (fabs(self.externalDragGapSpringPos - self.externalDragGapTarget) > 0.0008 || fabs(self.externalDragGapSpringVel) > 0.002) {
+        double stiffness = 240.0;
+        double damping   = 30.0;
+        double subDt = dt / 4.0;
+        for (int step = 0; step < 4; ++step) {
+            double force = -stiffness * (self.externalDragGapSpringPos - self.externalDragGapTarget) - damping * self.externalDragGapSpringVel;
+            self.externalDragGapSpringVel += force * subDt;
+            self.externalDragGapSpringPos += self.externalDragGapSpringVel * subDt;
+        }
+        if (self.externalDragGapSpringPos < 0.0) {
+            self.externalDragGapSpringPos = 0.0;
+            if (self.externalDragGapTarget <= 0.001) self.externalDragGapSpringVel = 0.0;
+        } else if (self.externalDragGapSpringPos > 1.0) {
+            self.externalDragGapSpringPos = 1.0;
+            if (self.externalDragGapTarget >= 0.999) self.externalDragGapSpringVel = 0.0;
+        }
+        if (fabs(self.externalDragGapSpringPos - self.externalDragGapTarget) < 0.0012 && fabs(self.externalDragGapSpringVel) < 0.003) {
+            self.externalDragGapSpringPos = self.externalDragGapTarget;
+            self.externalDragGapSpringVel = 0.0;
+            if (self.externalDragGapTarget <= 0.001) {
+                self.externalDragGapActive = NO;
+            }
+        } else {
+            anyAnimating = YES;
+        }
+    }
+
     // Pause live 1-second Clock updates while Dock is completely auto-hidden to keep 0% idle CPU
     [self.model setLiveClockPaused:(self.autoHideAnim.now >= 0.99f)];
 
@@ -2044,6 +2082,12 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     float mpScale = (prefs.orientation == DKOrientationBottom) ? DK_MINI_PLAYER_SCALE_H : DK_MINI_PLAYER_SCALE_V;
     float mpSqueeze = (float)fmin(1.0, fmax(0.0, self.miniPlayerSpringPos));
     float mpLiveUnits = includeMiniPlayer ? (mpScale * mpSqueeze) : 0.0f;
+
+    BOOL includeDragGap = (self.externalDragGapActive || self.externalDragGapSpringPos > 0.004) &&
+                          (self.externalDragGapIndex <= count);
+    float dragGapSqueeze = (float)fmin(1.0, fmax(0.0, self.externalDragGapSpringPos));
+    float dragGapUnits = includeDragGap ? dragGapSqueeze : 0.0f;
+    size_t dragGapIdx = includeDragGap ? (size_t)self.externalDragGapIndex : SIZE_MAX;
 
     NSUInteger msgTileIdx = NSNotFound;
     for (NSUInteger i = 0; i < count; ++i) {
@@ -2069,7 +2113,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         NSUInteger sepIdx = [tiles indexOfObject:self.model.mainSeparatorTile];
         mpInsertIdx = (sepIdx != NSNotFound) ? (size_t)sepIdx : (count > 1 ? count - 1 : count);
     }
-    size_t totalSlots = count + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0);
+    size_t totalSlots = count + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeDragGap ? 1 : 0);
 
     DKTileLayoutInput *inputs = (DKTileLayoutInput *)calloc(totalSlots, sizeof(DKTileLayoutInput));
     DKTileLayoutOutput *outputs = (DKTileLayoutOutput *)calloc(totalSlots, sizeof(DKTileLayoutOutput));
@@ -2083,6 +2127,17 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     float extraUnitsSoFar = 0.0f;
     float insertUnitPos = 0.0f;
     for (size_t i = 0; i < count; ++i) {
+        if (includeDragGap && i == dragGapIdx) {
+            DKTile *refTile = tiles[i];
+            inputs[slot].scale = 1.0f;
+            inputs[slot].squeeze = dragGapSqueeze;
+            inputs[slot].positionUnit = refTile.positionUnitAnim.now + extraUnitsSoFar;
+            inputs[slot].bounceHeight = 0.0f;
+            inputs[slot].notifyBounce = false;
+            inputs[slot].fixedCrossSize = false;
+            slot++;
+            extraUnitsSoFar += dragGapUnits;
+        }
         if (includeMiniPlayer && i == mpInsertIdx) {
             DKTile *sepTile = tiles[i];
             insertUnitPos = sepTile.positionUnitAnim.now + extraUnitsSoFar;
@@ -2123,6 +2178,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             slot++;
             extraUnitsSoFar += msgLiveUnits;
         }
+    }
+    if (includeDragGap && dragGapIdx == count) {
+        inputs[slot].scale = 1.0f;
+        inputs[slot].squeeze = dragGapSqueeze;
+        inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
+        inputs[slot].fixedCrossSize = false;
+        slot++;
     }
     if (includeMiniPlayer && mpInsertIdx == count) {
         inputs[slot].scale = mpScale;
@@ -2192,6 +2254,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
     NSMutableSet<NSString *> *activeGroupTileIDs = useNativeGlass ? [NSMutableSet set] : nil;
     for (size_t i = 0; i < count; ++i) {
+        if (includeDragGap && i == dragGapIdx) {
+            outIdx++; // Skip empty live drag-to-pin gap slot
+        }
         if (includeMiniPlayer && i == mpInsertIdx) {
             DKFloatRect mfr = outputs[outIdx].frame;
             CGRect localMpRect = CGRectMake(
@@ -3137,58 +3202,213 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
 #pragma mark - External Drag and Drop (NSDraggingDestination)
 
+- (void)setExternalDragHighlightTileInternal:(nullable DKTile *)tile {
+    if (self.externalDragHighlightTile == tile) return;
+    if (self.externalDragHighlightTile) {
+        self.externalDragHighlightTile.layer.mergeTargetHighlighted = NO;
+    }
+    self.externalDragHighlightTile = tile;
+    if (tile) {
+        tile.layer.mergeTargetHighlighted = YES;
+    }
+}
+
+- (void)setExternalDragGapOpen:(BOOL)open atIndex:(NSUInteger)index {
+    if (open) {
+        self.externalDragGapActive = YES;
+        self.externalDragGapIndex = index;
+        self.externalDragGapTarget = 1.0;
+    } else {
+        self.externalDragGapTarget = 0.0;
+    }
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.externalDragGapSpringPos = self.externalDragGapTarget;
+        self.externalDragGapSpringVel = 0.0;
+        if (!open) self.externalDragGapActive = NO;
+    } else {
+        [self wakeupAnimationLoop];
+    }
+}
+
+- (void)clearExternalDragVisualState {
+    [self setExternalDragHighlightTileInternal:nil];
+    [self setExternalDragGapOpen:NO atIndex:0];
+}
+
 - (NSArray<NSURL *> *)fileURLsFromDraggingInfo:(id<NSDraggingInfo>)sender {
     NSPasteboard *pb = sender.draggingPasteboard;
     NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
     return urls ?: @[];
 }
 
+- (nullable NSURL *)webURLFromDraggingInfo:(id<NSDraggingInfo>)sender outTitle:(NSString * _Nullable * _Nullable)outTitle {
+    if (outTitle) *outTitle = nil;
+    NSPasteboard *pb = sender.draggingPasteboard;
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:nil];
+    for (NSURL *u in urls) {
+        if (!u.isFileURL) {
+            NSString *scheme = u.scheme.lowercaseString;
+            if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) {
+                if (outTitle) {
+                    NSString *t = [pb stringForType:@"public.url-name"];
+                    if (t.length == 0) t = [pb stringForType:NSPasteboardTypeString];
+                    if ([t isEqualToString:u.absoluteString]) t = nil;
+                    *outTitle = t;
+                }
+                return u;
+            }
+        }
+    }
+    return nil;
+}
+
+- (NSUInteger)externalPinIndexForLocalPoint:(NSPoint)localPt inAppsSection:(BOOL)inApps {
+    NSArray<DKTile *> *tiles = self.model.allTiles;
+    DKOrientation orient = self.model.preferences.orientation;
+    NSRange range = inApps ? [self.model appsSectionRange] : [self.model othersSectionRange];
+    NSUInteger minIdx = range.location;
+    NSUInteger maxIdx = range.location + range.length;
+    if (maxIdx > tiles.count) maxIdx = tiles.count;
+    if (minIdx > maxIdx) minIdx = maxIdx;
+
+    NSUInteger insertIdx = maxIdx;
+    for (NSUInteger i = minIdx; i < maxIdx; ++i) {
+        NSRect f = tiles[i].currentFrame;
+        if (NSIsEmptyRect(f)) continue;
+        if (orient == DKOrientationBottom) {
+            if (NSMidX(f) > localPt.x) {
+                insertIdx = i;
+                break;
+            }
+        } else {
+            // Vertical docks lay out index 0 at the TOP (highest AppKit Y) downward
+            if (NSMidY(f) < localPt.y) {
+                insertIdx = i;
+                break;
+            }
+        }
+    }
+    return insertIdx;
+}
+
+- (nullable DKTile *)dropTargetTileForFileURLs:(NSArray<NSURL *> *)urls
+                                  atLocalPoint:(NSPoint)localPt
+                                 allAppBundles:(BOOL)allApps
+                                    allVolumes:(BOOL)allVolumes {
+    DKTile *hit = [self tileAtLocalPoint:localPt];
+    if (!hit || !hit.acceptsFileDrop) return nil;
+
+    if (hit.kind == DKTileKindTrash) {
+        return hit;
+    }
+
+    // Dragging an .app bundle over the Dock should ALWAYS pin into the Apps section (never open an app with another app!)
+    if (allApps) {
+        return nil;
+    }
+
+    // Only accept file drop onto a Folder or App when hovering its inner pocket (outer edges part to pin!)
+    NSRect f = hit.currentFrame;
+    NSRect dropPocket = NSInsetRect(f, f.size.width * 0.18, f.size.height * 0.14);
+    if (!NSPointInRect(localPt, dropPocket)) {
+        return nil;
+    }
+
+    if (hit.kind == DKTileKindFolder) {
+        return allVolumes ? nil : hit;
+    }
+
+    if (hit.kind == DKTileKindApplication || hit.kind == DKTileKindRecentApp) {
+        // Exact Dock.app behavior: accept if app supports file UTType OR user holds Cmd+Option to force-open!
+        NSEventModifierFlags mods = NSEvent.modifierFlags;
+        BOOL forceOpen = ((mods & (NSEventModifierFlagCommand | NSEventModifierFlagOption)) ==
+                          (NSEventModifierFlagCommand | NSEventModifierFlagOption));
+        if (forceOpen) return hit;
+
+        NSURL *appURL = (hit.path.length > 0)
+            ? [NSURL fileURLWithPath:hit.path]
+            : (hit.bundleIdentifier.length > 0 ? [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:hit.bundleIdentifier] : nil);
+        if (appURL && [DKActions applicationAtURL:appURL canOpenFileURLs:urls]) {
+            return hit;
+        }
+    }
+    return nil;
+}
+
 - (NSDragOperation)dockViewDraggingUpdated:(id<NSDraggingInfo>)sender {
-    NSPoint screenPt = [self.dockWindow convertPointToScreen:sender.draggingLocation];
+    NSPoint localPt = sender.draggingLocation;
+    NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
     if ([self effectiveAutoHideEnabled] && !self.autoHideRevealed) {
         [self startAutoShow];
     }
     [self dockViewMouseMovedAtScreenPoint:screenPt];
 
     NSArray<NSURL *> *urls = [self fileURLsFromDraggingInfo:sender];
-    if (urls.count == 0) {
+    NSString *webTitle = nil;
+    NSURL *webURL = (urls.count == 0) ? [self webURLFromDraggingInfo:sender outTitle:&webTitle] : nil;
+
+    if (urls.count == 0 && !webURL) {
         [self cancelSpringLoading];
+        [self clearExternalDragVisualState];
         [self setTrashShowingEjectState:NO];
         return NSDragOperationNone;
+    }
+
+    // Web URL drag -> live gap preview in Others section (creates DKTileKindURL)
+    if (webURL) {
+        [self cancelSpringLoading];
+        [self setTrashShowingEjectState:NO];
+        [self setExternalDragHighlightTileInternal:nil];
+        NSUInteger gapIdx = [self externalPinIndexForLocalPoint:localPt inAppsSection:NO];
+        [self setExternalDragGapOpen:YES atIndex:gapIdx];
+        [self relayoutImmediate];
+        return NSDragOperationCopy;
     }
 
     [self.dropShelfController notifyExternalFileDragNearDock];
 
     BOOL allVolumes = YES;
+    BOOL allApps = YES;
     for (NSURL *u in urls) {
-        if (![DKActions isRemovableVolumeURL:u]) {
-            allVolumes = NO;
-            break;
-        }
+        if (![DKActions isRemovableVolumeURL:u]) allVolumes = NO;
+        if (![u.pathExtension.lowercaseString isEqualToString:@"app"]) allApps = NO;
     }
     [self setTrashShowingEjectState:allVolumes];
 
-    DKTile *hit = [self tileAtLocalPoint:sender.draggingLocation];
-    [self updateSpringLoadingForTile:hit atScreenPoint:screenPt];
+    DKTile *dropTarget = [self dropTargetTileForFileURLs:urls
+                                            atLocalPoint:localPt
+                                           allAppBundles:allApps
+                                              allVolumes:allVolumes];
+    [self updateSpringLoadingForTile:dropTarget atScreenPoint:screenPt];
 
     // Check live Spacebar press during drag (Dock.app 0x10006d280 CGSInputModifierKeyState)
-    if (hit && self.springTargetTile == hit && CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, 49)) {
+    if (dropTarget && self.springTargetTile == dropTarget && CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, 49)) {
         [self triggerSpringActionImmediately];
     }
 
-    if (hit && hit.acceptsFileDrop) {
-        if (hit.kind == DKTileKindTrash && allVolumes) {
+    if (dropTarget) {
+        [self setExternalDragGapOpen:NO atIndex:0];
+        [self setExternalDragHighlightTileInternal:dropTarget];
+        [self relayoutImmediate];
+        if (dropTarget.kind == DKTileKindTrash && allVolumes) {
             return NSDragOperationMove;
         }
-        return (hit.kind == DKTileKindTrash || hit.kind == DKTileKindFolder) ? NSDragOperationMove : NSDragOperationCopy;
+        return (dropTarget.kind == DKTileKindTrash || dropTarget.kind == DKTileKindFolder) ? NSDragOperationMove : NSDragOperationCopy;
     }
-    return NSDragOperationCopy; // pin dropped app/folder/file to Dock
+
+    // Pin mode: open live insertion gap in Apps section (for .app) or Others section (for files/folders)
+    [self setExternalDragHighlightTileInternal:nil];
+    NSUInteger gapIdx = [self externalPinIndexForLocalPoint:localPt inAppsSection:allApps];
+    [self setExternalDragGapOpen:YES atIndex:gapIdx];
+    [self relayoutImmediate];
+    return NSDragOperationCopy;
 }
 
 - (void)dockViewDraggingExited:(id<NSDraggingInfo>)sender {
     (void)sender;
     [self cancelSpringLoading];
     self.springCompletedTile = nil;
+    [self clearExternalDragVisualState];
     [self setTrashShowingEjectState:NO];
     [self dockViewMouseExited];
 }
@@ -3196,29 +3416,50 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 - (BOOL)dockViewPerformDragOperation:(id<NSDraggingInfo>)sender {
     [self cancelSpringLoading];
     self.springCompletedTile = nil;
+    NSPoint localPt = sender.draggingLocation;
+    NSUInteger plannedGapIdx = self.externalDragGapActive ? self.externalDragGapIndex : NSNotFound;
+
     NSArray<NSURL *> *urls = [self fileURLsFromDraggingInfo:sender];
+    NSString *webTitle = nil;
+    NSURL *webURL = (urls.count == 0) ? [self webURLFromDraggingInfo:sender outTitle:&webTitle] : nil;
+
+    [self clearExternalDragVisualState];
+    [self setTrashShowingEjectState:NO];
+
+    if (webURL) {
+        NSUInteger insertIdx = (plannedGapIdx != NSNotFound)
+            ? plannedGapIdx
+            : [self externalPinIndexForLocalPoint:localPt inAppsSection:NO];
+        DKTile *added = [self.model addWebURL:webURL title:webTitle atOverallIndex:insertIdx];
+        [self dockViewMouseExited];
+        return added != nil;
+    }
+
     if (urls.count == 0) {
-        [self setTrashShowingEjectState:NO];
         return NO;
     }
 
-    DKTile *hit = [self tileAtLocalPoint:sender.draggingLocation];
-    if (hit && hit.acceptsFileDrop) {
-        BOOL handled = [self.actions handleFileDrop:urls ontoTile:hit confirmTrash:YES];
-        [self setTrashShowingEjectState:NO];
+    BOOL allVolumes = YES;
+    BOOL allApps = YES;
+    for (NSURL *u in urls) {
+        if (![DKActions isRemovableVolumeURL:u]) allVolumes = NO;
+        if (![u.pathExtension.lowercaseString isEqualToString:@"app"]) allApps = NO;
+    }
+
+    DKTile *dropTarget = [self dropTargetTileForFileURLs:urls
+                                            atLocalPoint:localPt
+                                           allAppBundles:allApps
+                                              allVolumes:allVolumes];
+    if (dropTarget) {
+        BOOL handled = [self.actions handleFileDrop:urls ontoTile:dropTarget confirmTrash:YES];
         [self dockViewMouseExited];
         return handled;
     }
-    [self setTrashShowingEjectState:NO];
 
-    // Pin dropped URLs into Dock at nearest index
-    NSUInteger insertIdx = self.model.allTiles.count;
-    for (NSUInteger i = 0; i < self.model.allTiles.count; ++i) {
-        if (NSMidX(self.model.allTiles[i].currentFrame) > sender.draggingLocation.x) {
-            insertIdx = i;
-            break;
-        }
-    }
+    // Pin dropped URLs into Dock at exact gap slot
+    NSUInteger insertIdx = (plannedGapIdx != NSNotFound)
+        ? plannedGapIdx
+        : [self externalPinIndexForLocalPoint:localPt inAppsSection:allApps];
     BOOL anyAdded = NO;
     for (NSURL *u in urls) {
         if ([self.model addFileURL:u atOverallIndex:insertIdx]) {

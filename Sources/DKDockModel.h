@@ -49,6 +49,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)removeTile:(DKTile *)tile;
 - (BOOL)moveTile:(DKTile *)tile toOverallIndex:(NSUInteger)targetIndex;
 - (nullable DKTile *)addFileURL:(NSURL *)url atOverallIndex:(NSUInteger)targetIndex;
+- (nullable DKTile *)addWebURL:(NSURL *)url title:(nullable NSString *)title atOverallIndex:(NSUInteger)targetIndex;
 - (DKTile *)addSpacerSmall:(BOOL)small inOthersSection:(BOOL)inOthers;
 
 // Exact Dock.app unpinned launch/death lifecycle helpers & exiting-tile cleanup

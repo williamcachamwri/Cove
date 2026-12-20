@@ -394,6 +394,15 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(model.recentSeparatorTile == nil);
     reloaded.showRecents = YES;
 
+    // Block 3: Web URL pinning (DKTileKindURL) & .app-onto-.app pin protection
+    NSURL *webURL = [NSURL URLWithString:@"https://apple.com"];
+    DKTile *urlTile = [model addWebURL:webURL title:@"Apple" atOverallIndex:model.allTiles.count];
+    assert(urlTile != nil && urlTile.kind == DKTileKindURL);
+    assert([urlTile.label isEqualToString:@"Apple"]);
+    assert([model addWebURL:[NSURL URLWithString:@"ftp://example.com"] title:@"Bad" atOverallIndex:0] == nil);
+    assert([DKActions applicationAtURL:[NSURL fileURLWithPath:@"/System/Applications/TextEdit.app"]
+                       canOpenFileURLs:@[[NSURL fileURLWithPath:@"/System/Applications/Calculator.app"]]] == NO);
+
     // Block 4: Live Clock icon & Broken (?) tile detection + automatic recovery
     NSImage *clockImg = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:YES];
     assert(clockImg != nil && clockImg.size.width >= 256.0 && clockImg.size.height >= 256.0);

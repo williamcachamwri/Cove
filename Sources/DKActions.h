@@ -45,6 +45,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 // File drop action onto a tile (app: open files with app; folder: move/open; trash: confirm & trash)
 - (BOOL)handleFileDrop:(NSArray<NSURL *> *)fileURLs ontoTile:(DKTile *)tile confirmTrash:(BOOL)confirmTrash;
++ (BOOL)applicationAtURL:(NSURL *)appURL canOpenFileURLs:(NSArray<NSURL *> *)fileURLs;
 
 // Execute any DKMenuCommand tag directly (also used by unit tests)
 - (BOOL)executeCommand:(DKMenuCommand)command forTile:(nullable DKTile *)tile;

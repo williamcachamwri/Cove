@@ -1092,10 +1092,24 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
 - (void)performPrimaryActionForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags {
     if (!tile) return;
 
-    // Command-Click reveals app/file/folder in Finder (matching Dock behavior)
-    if ((flags & NSEventModifierFlagCommand) && tile.path.length > 0 && tile.kind != DKTileKindTrash) {
+    BOOL cmdHeld = (flags & NSEventModifierFlagCommand) != 0;
+    BOOL optHeld = (flags & NSEventModifierFlagOption) != 0;
+
+    // Pure Command-Click (without Option) reveals app/file/folder in Finder (matching Dock.app)
+    if (cmdHeld && !optHeld && tile.path.length > 0 && tile.kind != DKTileKindTrash) {
         [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:tile.path]]];
         return;
+    }
+
+    // Broken tile (? overlay): attempt recovery check before ignoring click
+    if (tile.broken && tile.path.length > 0) {
+        if ([NSFileManager.defaultManager fileExistsAtPath:tile.path]) {
+            tile.broken = NO;
+            [tile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:self.model.trashMonitor.isTrashFull];
+        } else {
+            NSBeep();
+            return;
+        }
     }
 
     if (tile.kind == DKTileKindFolder) {
@@ -1138,6 +1152,42 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }
 
     if (tile.kind == DKTileKindApplication || tile.kind == DKTileKindRecentApp) {
+        // Exact Dock.app modifier-click muscle memory:
+        // - Cmd + Option + Click -> Single-App Focus (activate clicked app & hide all others)
+        // - Option + Click frontmost app -> Hide it
+        // - Option + Click another app -> Hide current frontmost app & switch to clicked app
+        if (cmdHeld && optHeld) {
+            NSRunningApplication *target = [self runningAppForTile:tile];
+            pid_t targetPID = target ? target.processIdentifier : 0;
+            pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
+            for (NSRunningApplication *a in NSWorkspace.sharedWorkspace.runningApplications) {
+                if (a.activationPolicy == NSApplicationActivationPolicyRegular &&
+                    a.processIdentifier != selfPID &&
+                    a.processIdentifier != targetPID &&
+                    !(tile.bundleIdentifier.length > 0 && [a.bundleIdentifier isEqualToString:tile.bundleIdentifier])) {
+                    [a hide];
+                }
+            }
+            if ([self.delegate respondsToSelector:@selector(actions:didRequestRestoreHiddenAppForTile:modifierFlags:)] &&
+                [self.delegate actions:self didRequestRestoreHiddenAppForTile:tile modifierFlags:flags]) {
+                return;
+            }
+            [self openOrActivateApplicationTile:tile];
+            return;
+        }
+        if (optHeld && !cmdHeld) {
+            NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+            NSRunningApplication *target = [self runningAppForTile:tile];
+            BOOL clickedIsFront = (front != nil && target != nil && front.processIdentifier == target.processIdentifier);
+            if (clickedIsFront) {
+                [target hide];
+                return;
+            }
+            if (front && front.activationPolicy == NSApplicationActivationPolicyRegular &&
+                front.processIdentifier != NSProcessInfo.processInfo.processIdentifier) {
+                [front hide];
+            }
+        }
         if ([self.delegate respondsToSelector:@selector(actions:didRequestRestoreHiddenAppForTile:modifierFlags:)] &&
             [self.delegate actions:self didRequestRestoreHiddenAppForTile:tile modifierFlags:flags]) {
             return;
@@ -2057,6 +2107,30 @@ static void DKUnmountDoneCallback(DKDADiskRef disk, DKDADissenterRef dissenter, 
         // Exact Dock.app 0x100051a6c: kDADiskUnmountOptionWhole (0x1)
         unmountFn(target, 0x1u, DKUnmountDoneCallback, ctx);
     });
+}
+
++ (BOOL)applicationAtURL:(NSURL *)appURL canOpenFileURLs:(NSArray<NSURL *> *)fileURLs {
+    if (!appURL.isFileURL || fileURLs.count == 0) return NO;
+    for (NSURL *f in fileURLs) {
+        if (!f.isFileURL) return NO;
+        // Never treat dropping a .app onto another .app as "open with" unless forced with Cmd+Option
+        if ([f.pathExtension.lowercaseString isEqualToString:@"app"]) {
+            return NO;
+        }
+        Boolean accepts = false;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        OSStatus err = LSCanURLAcceptURL((__bridge CFURLRef)f,
+                                         (__bridge CFURLRef)appURL,
+                                         kLSRolesAll,
+                                         kLSAcceptDefault,
+                                         &accepts);
+#pragma clang diagnostic pop
+        if (err == noErr && accepts) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 #pragma mark - Folder Sorting

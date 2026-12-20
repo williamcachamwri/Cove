@@ -1104,6 +1104,38 @@
     }
 }
 
+- (nullable DKTile *)addWebURL:(NSURL *)url title:(nullable NSString *)title atOverallIndex:(NSUInteger)targetIndex {
+    if (!url || url.isFileURL) return nil;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return nil;
+    NSString *urlStr = url.absoluteString;
+    if (urlStr.length == 0) return nil;
+
+    for (DKTile *t in self.otherTiles) {
+        if (t.kind == DKTileKindURL && [t.urlString isEqualToString:urlStr]) {
+            return t;
+        }
+    }
+
+    DKTile *t = [[DKTile alloc] initWithKind:DKTileKindURL];
+    t.urlString = urlStr;
+    NSString *cleanTitle = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    t.label = (cleanTitle.length > 0) ? cleanTitle : (url.host.length > 0 ? url.host : urlStr);
+    t.pinned = YES;
+    [t refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+
+    NSUInteger sepIdx = [self.composedTiles indexOfObjectIdenticalTo:self.mainSeparatorTile];
+    NSInteger localIdx = (sepIdx == NSNotFound)
+        ? (NSInteger)self.otherTiles.count
+        : ((NSInteger)targetIndex - (NSInteger)(sepIdx + 1));
+    if (localIdx < 0) localIdx = 0;
+    if (localIdx > (NSInteger)self.otherTiles.count) localIdx = (NSInteger)self.otherTiles.count;
+    [self.otherTiles insertObject:t atIndex:(NSUInteger)localIdx];
+    [self persistLayout];
+    [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
+    return t;
+}
+
 - (DKTile *)addSpacerSmall:(BOOL)small inOthersSection:(BOOL)inOthers {
     DKTile *sp = [[DKTile alloc] initWithKind:DKTileKindSpacer];
     sp.smallSpacer = small;
