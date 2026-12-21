@@ -22,7 +22,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // Mirrors DockBar + DockAnimationThread + DockVisibility + DragController + TileDragWindow.
-@interface DKDockBarController : NSObject <DKDockModelDelegate, DKActionsDelegate, DKSystemObserverDelegate, DKNowPlayingMonitorDelegate, DKMessagesMonitorDelegate, DKWeatherMonitorDelegate, DKWindowMinimizeManagerDelegate, NSMenuDelegate>
+@interface DKDockBarController : NSObject <NSMenuDelegate>
 
 @property (nonatomic, strong, readonly) DKDockModel *model;
 @property (nonatomic, strong, readonly) DKActions *actions;
@@ -59,10 +59,18 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onRequestOpenAppGroupsSettings)(void);
 @property (nonatomic, copy, nullable) void (^onRequestOpenOnboarding)(void);
 
+// Dock.app 1:1 Spring-Loading (com.apple.springing.*), Trash->Eject, & Keyboard Focus (Control+F3)
+@property (nonatomic, readonly, getter=isKeyboardFocusActive) BOOL keyboardFocusActive;
+@property (nonatomic, readonly, getter=isTrashShowingEject) BOOL trashShowingEject;
+@property (nonatomic, readonly) BOOL springingEnabled;
+@property (nonatomic, readonly) NSTimeInterval springingDelay;
+
+// System sleep / wake / lock-screen recovery state
+@property (nonatomic, readonly, getter=isSystemAsleepOrLocked) BOOL systemAsleepOrLocked;
+
 - (instancetype)initWithModel:(DKDockModel *)model;
 - (void)start;
 - (void)stop;
-- (void)relayoutImmediate;
 
 // Explicit freeze lifecycle (matches DockBar.menuTile @ 0x10002fd2c & touch magnification freeze)
 - (void)beginContextMenuFreezeForTile:(nullable DKTile *)tile atScreenPoint:(NSPoint)screenPt;
@@ -70,28 +78,21 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)reconcilePointerAtScreenPoint:(NSPoint)screenPt;
 - (void)setAutoHideEnabled:(BOOL)enabled;
 - (void)toggleAutoHide;
+- (NSRect)dockInteractiveScreenRect;
+- (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt;
+- (void)handleSystemWillSleep:(nullable NSNotification *)note;
+- (void)handleSystemDidWake:(nullable NSNotification *)note;
+
+@end
+
+@interface DKDockBarController (Widgets) <DKNowPlayingMonitorDelegate, DKMessagesMonitorDelegate, DKWeatherMonitorDelegate>
 - (void)presentHoverWindowPreviewForTile:(DKTile *)tile;
 - (void)presentCalendarPeekForTile:(DKTile *)tile;
 - (void)presentWeatherPeekForTile:(nullable DKTile *)tile;
-- (BOOL)moveWidgetPillWithKey:(NSString *)pillKey toDockIndex:(NSInteger)dockIndex;
-- (NSRect)dockInteractiveScreenRect;
-- (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt;
-- (NSTimeInterval)menuPopupInterval;
-- (BOOL)hasPendingLongPressMenuTimer;
+@end
 
-// Dock.app 1:1 Spring-Loading (com.apple.springing.*), Trash->Eject, & Keyboard Focus (Control+F3)
-@property (nonatomic, readonly, getter=isKeyboardFocusActive) BOOL keyboardFocusActive;
-@property (nonatomic, readonly, getter=isTrashShowingEject) BOOL trashShowingEject;
-@property (nonatomic, readonly) BOOL springingEnabled;
-@property (nonatomic, readonly) NSTimeInterval springingDelay;
-- (void)focusDockWithKeyboard;
-- (void)clearKeyboardFocus;
-- (BOOL)handleKeyboardEvent:(NSEvent *)event;
-
-// System sleep / wake / lock-screen recovery & responsive multi-pill layout compression (unit-testable)
-@property (nonatomic, readonly, getter=isSystemAsleepOrLocked) BOOL systemAsleepOrLocked;
-- (void)handleSystemWillSleep:(nullable NSNotification *)note;
-- (void)handleSystemDidWake:(nullable NSNotification *)note;
+@interface DKDockBarController (Layout)
+- (void)relayoutImmediate;
 + (void)computeResponsivePillScalesForScreenPrimary:(CGFloat)screenPrimary
                                     desiredTileSize:(float)desiredTileSize
                                       baseTileUnits:(float)baseTileUnits
@@ -119,7 +120,18 @@ NS_ASSUME_NONNULL_BEGIN
                                         outMsgScale:(float *)outMsgScale
                                         outCalScale:(float *)outCalScale
                                     outWeatherScale:(float * _Nullable)outWeatherScale;
+@end
 
+@interface DKDockBarController (Interaction)
+- (BOOL)moveWidgetPillWithKey:(NSString *)pillKey toDockIndex:(NSInteger)dockIndex;
+- (NSTimeInterval)menuPopupInterval;
+- (BOOL)hasPendingLongPressMenuTimer;
+@end
+
+@interface DKDockBarController (SystemDelegates) <DKDockModelDelegate, DKActionsDelegate, DKSystemObserverDelegate, DKWindowMinimizeManagerDelegate>
+- (void)focusDockWithKeyboard;
+- (void)clearKeyboardFocus;
+- (BOOL)handleKeyboardEvent:(NSEvent *)event;
 @end
 
 NS_ASSUME_NONNULL_END

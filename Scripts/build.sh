@@ -165,7 +165,9 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKGenieOverlayController.o" "$out/obj/DKMinimizeStage.o" "$out/obj/DKWindowMinimizeManager.o" \
     "$out/obj/DKDockModel.o" "$out/obj/DKAppMenuProvider.o" "$out/obj/DKActions.o" \
     "$out/obj/DKStackController.o" "$out/obj/DKAppGroupController.o" "$out/obj/DKWindowPreviewController.o" "$out/obj/DKCalendarPeekController.o" "$out/obj/DKCalendarPillLayer.o" "$out/obj/DKWeatherMonitor.o" "$out/obj/DKWeatherPeekController.o" "$out/obj/DKWeatherPillLayer.o" "$out/obj/DKDropShelfController.o" "$out/obj/DKSystemObserver.o" \
-    "$out/obj/DKSparkleUpdater.o" "$out/obj/DKDockBarController.o" \
+    "$out/obj/DKSparkleUpdater.o" \
+    "$out/obj/DKDockSupportViews.o" "$out/obj/DKDockBarController.o" "$out/obj/DKDockBarController+Widgets.o" \
+    "$out/obj/DKDockBarController+Layout.o" "$out/obj/DKDockBarController+Interaction.o" "$out/obj/DKDockBarController+SystemDelegates.o" \
     "${link_flags[@]}" "$test_rpath" -o "$out/GlassAndTileTests"
   "$out/GlassAndTileTests"
 fi
