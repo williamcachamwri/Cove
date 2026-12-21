@@ -24,7 +24,12 @@ app="$out/Cove.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks" "$out/obj"
 
 sdk_path=$(xcrun --show-sdk-path)
-common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror -ISources "-I$out/obj" -Fbuild/Sparkle "${flags[@]}")
+include_flags=()
+while IFS= read -r dir; do
+  include_flags+=("-I$dir")
+done < <(find Sources -type d | LC_ALL=C sort)
+
+common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror "${include_flags[@]}" "-I$out/obj" -Fbuild/Sparkle "${flags[@]}")
 c_flags=(-std=c11 "${common_flags[@]}")
 objc_flags=(-fobjc-arc "${common_flags[@]}")
 link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework CoreImage -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -framework EventKit -framework CoreLocation -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift -Wl,-rpath,@executable_path/../Frameworks)
@@ -32,33 +37,38 @@ link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework Swif
 objects=()
 
 # 1. Compile SwiftUI Settings & Onboarding ONLY (Snapzy 1:1 UI) and generate ObjC header
+swift_sources=()
+while IFS= read -r src; do
+  swift_sources+=("$src")
+done < <(find Sources/UI -name '*.swift' | LC_ALL=C sort)
+
 swift_obj="$out/obj/CoveSwiftUI.o"
 xcrun swiftc -parse-as-library -whole-module-optimization \
   -target arm64-apple-macosx26.0 \
   -sdk "$sdk_path" \
   -g "${swift_flags[@]}" \
-  -ISources \
+  "${include_flags[@]}" \
   -F build/Sparkle \
-  -import-objc-header Sources/CoveSwiftBridge.h \
+  -import-objc-header Sources/App/CoveSwiftBridge.h \
   -module-name CoveSwiftUI \
   -emit-object -emit-objc-header -emit-objc-header-path "$out/obj/CoveSwiftUI-Swift.h" \
-  Sources/CoveSettingsUI.swift Sources/CoveOnboardingUI.swift \
+  "${swift_sources[@]}" \
   -o "$swift_obj"
 objects+=("$swift_obj")
 
 # 2. Compile pure C core engine modules
-for src in Sources/*.c; do
+while IFS= read -r src; do
   obj="$out/obj/$(basename "$src" .c).o"
   xcrun clang "${c_flags[@]}" -c "$src" -o "$obj"
   objects+=("$obj")
-done
+done < <(find Sources -name '*.c' | LC_ALL=C sort)
 
 # 3. Compile pure Objective-C Dock, Metal Genie, Mini Player, and Messages modules
-for src in Sources/*.m; do
+while IFS= read -r src; do
   obj="$out/obj/$(basename "$src" .m).o"
   xcrun clang "${objc_flags[@]}" -c "$src" -o "$obj"
   objects+=("$obj")
-done
+done < <(find Sources -name '*.m' | LC_ALL=C sort)
 
 # Validate and copy English-only resources + compiled Liquid Glass AppIcon assets
 plutil -lint Info.plist Resources/en.lproj/Localizable.strings >/dev/null

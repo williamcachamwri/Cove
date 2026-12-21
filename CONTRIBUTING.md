@@ -25,9 +25,9 @@ cd Cove
 
 Cove maintains a strict separation between the real-time Dock core and auxiliary preference windows:
 
-- **Pure C11 (`Sources/*.c`)**: Layout solver, sine-integrated fisheye warp, animated properties, spring physics, and Metal Genie/Scale/Suck mesh math.
-- **Pure Objective-C (`Sources/*.m`)**: Dock floor (`NSGlassEffectView`), tile layers, App Groups, Smart Stacks, Drop Shelf, Hover Window Previews, Mini Player, Messages pill, Metal minimize compositor, SkyLight ANR checks, and Sparkle updater bridge.
-- **SwiftUI (`Sources/CoveSettingsUI.swift`, `Sources/CoveOnboardingUI.swift`)**: Strictly limited to Preferences and First-Launch Onboarding. Do not move Dock runtime rendering or event handling into SwiftUI.
+- **Pure C11 (`Sources/Core/*.c`, `Sources/WindowManagement/DKGenieEffect.c`)**: Layout solver, sine-integrated fisheye warp, animated properties, spring physics, and Metal Genie/Scale/Suck mesh math.
+- **Pure Objective-C (`Sources/App/`, `Sources/Core/`, `Sources/Dock/`, `Sources/WindowManagement/`, `Sources/Monitors/`, `Sources/Features/`)**: Dock floor (`NSGlassEffectView`), tile layers, App Groups, Smart Stacks, Drop Shelf, Hover Window Previews, Mini Player, Messages pill, Calendar & Weather widgets, Metal minimize compositor, SkyLight ANR checks, and Sparkle updater bridge.
+- **SwiftUI (`Sources/UI/CoveSettingsUI.swift`, `Sources/UI/CoveOnboardingUI.swift`)**: Strictly limited to Preferences and First-Launch Onboarding. Do not move Dock runtime rendering or event handling into SwiftUI.
 
 ### SIP & User-Space Safety
 

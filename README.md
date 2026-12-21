@@ -199,14 +199,16 @@ python3 -m unittest Tests/test_release_security.py
 
 # C11 & Objective-C AddressSanitizer checks (mirrors .github/workflows/ci.yml)
 mkdir -p build/asan_ci
-xcrun clang -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror -ISources \
-  Tests/GeometryTests.c Sources/DKAnimatedProperty.c Sources/DKGeometry.c Sources/DKGenieEffect.c \
+xcrun clang -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror \
+  -ISources/Core -ISources/WindowManagement \
+  Tests/GeometryTests.c Sources/Core/DKAnimatedProperty.c Sources/Core/DKGeometry.c Sources/WindowManagement/DKGenieEffect.c \
   -framework CoreGraphics -lm -o build/asan_ci/GeometryTests && ./build/asan_ci/GeometryTests
 
-xcrun clang -fobjc-arc -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror -ISources \
-  Tests/ModelAndActionsTests.m Sources/DKAnimatedProperty.c Sources/DKGeometry.c \
-  Sources/DKPreferences.m Sources/DKIconAppearanceMonitor.m Sources/DKTrashMonitor.m Sources/DKTile.m \
-  Sources/DKDockModel.m Sources/DKSystemObserver.m Sources/DKAppMenuProvider.m Sources/DKActions.m \
+xcrun clang -fobjc-arc -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror \
+  -ISources/Core -ISources/Monitors \
+  Tests/ModelAndActionsTests.m Sources/Core/DKAnimatedProperty.c Sources/Core/DKGeometry.c \
+  Sources/Core/DKPreferences.m Sources/Monitors/DKIconAppearanceMonitor.m Sources/Monitors/DKTrashMonitor.m Sources/Core/DKTile.m \
+  Sources/Core/DKDockModel.m Sources/Monitors/DKSystemObserver.m Sources/Core/DKAppMenuProvider.m Sources/Core/DKActions.m \
   -framework Cocoa -framework CoreImage -framework QuartzCore -framework ApplicationServices \
   -framework Carbon -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -lm \
   -o build/asan_ci/ModelAndActionsTests && ./build/asan_ci/ModelAndActionsTests "$(mktemp -d)"
