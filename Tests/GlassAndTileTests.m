@@ -991,16 +991,21 @@ int main(int argc, const char *argv[]) {
                 [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.15]];
                 CGRect probeQ = [DKGenieOverlayController quartzRectFromAppKitRect:probe.frame];
                 __block DKMinimizeStage *captured = nil;
-                dispatch_semaphore_t done = dispatch_semaphore_create(0);
-                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                    captured = [DKMinimizeStage captureExcludingWindowID:(CGWindowID)probe.windowNumber
-                                                            excludedRect:probeQ
-                                                            dockWindowID:kCGNullWindowID
-                                                           dockPatchRect:CGRectZero];
-                    dispatch_semaphore_signal(done);
-                });
-                while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0) {
-                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                for (int attempt = 0; attempt < 3 && captured == nil; ++attempt) {
+                    if (attempt > 0) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+                    }
+                    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                        captured = [DKMinimizeStage captureExcludingWindowID:(CGWindowID)probe.windowNumber
+                                                                excludedRect:probeQ
+                                                                dockWindowID:kCGNullWindowID
+                                                               dockPatchRect:CGRectZero];
+                        dispatch_semaphore_signal(done);
+                    });
+                    while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                    }
                 }
                 assert(captured != nil);
                 assert(captured.presented == NO);
@@ -2066,6 +2071,109 @@ int main(int argc, const char *argv[]) {
                     }
 
                     printf("  Dock resize bounds (28/40pt floor, screen-fit, Option 16pt snap) & compact inline pill non-overflow/raster tests passed\n");
+                }
+
+                // 30. Verify anti-ping-pong steady-state drag-reorder hysteresis, moving Calendar & Messages pills
+                //     freely past the separator with zero duplicate icons, and live Settings Recents toggle
+                {
+                    // 30a. Mathematically ping-pong-free steady-state reorder hysteresis (LTR horizontal + vertical)
+                    CGFloat centersH[6] = { 25.0, 75.0, 125.0, 175.0, 225.0, 275.0 };
+                    CGFloat hyst = 7.0;
+                    // Inside deadband (180 <= 175 + 7) -> stays at 2
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:2 pointerPrimary:180.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 2);
+                    // Crosses 175 + 7 = 182 -> cleanly moves to 3
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:2 pointerPrimary:183.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 3);
+                    // Post-swap at index 3 (neighbor now at index 2 center=125): staying at 183 or wiggling back to 120 NEVER bounces!
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:3 pointerPrimary:183.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 3);
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:3 pointerPrimary:120.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 3);
+                    // Crossing 125 - 7 = 118 cleanly moves back to 2
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:3 pointerPrimary:117.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 2);
+                    // Suppressed slot (-1e9) is skipped smoothly
+                    CGFloat centersSup[5] = { 25.0, 75.0, -1e9, 125.0, 175.0 };
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:1 pointerPrimary:135.0
+                                                                                slotCenters:centersSup count:5 minIndex:1 maxIndex:4
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 3);
+                    // Vertical Dock (top-to-bottom: decreasing Y = increasing index)
+                    CGFloat centersV[4] = { 300.0, 250.0, 200.0, 150.0 };
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:1 pointerPrimary:195.0
+                                                                                slotCenters:centersV count:4 minIndex:1 maxIndex:3
+                                                                                 hysteresis:hyst primaryIncreasing:NO] == 1);
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:1 pointerPrimary:192.0
+                                                                                slotCenters:centersV count:4 minIndex:1 maxIndex:3
+                                                                                 hysteresis:hyst primaryIncreasing:NO] == 2);
+
+                    // 30b. Calendar & Messages pills can move past mainSeparatorTile into the right section with zero duplicate icons
+                    prefs.showCalendarWidget = YES;
+                    prefs.calendarDisplayStyle = DKCalendarDisplayStyleInlineDock;
+                    prefs.showMessagesPill = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    [ctrl.messagesMonitor injectTestThreads:[DKMessagesMonitor samplePreviewThreads]];
+                    for (int f = 0; f < 55; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                        [ctrl relayoutImmediate];
+                    }
+                    NSInteger rightSlot = (NSInteger)model.allTiles.count;
+                    assert([ctrl moveWidgetPillWithKey:@"calendar" toDockIndex:rightSlot] == YES);
+                    assert([ctrl moveWidgetPillWithKey:@"messages" toDockIndex:rightSlot] == YES);
+                    [ctrl relayoutImmediate];
+                    DKTile *pinnedCal = [model tileForBundleIdentifier:@"com.apple.iCal"];
+                    DKTile *pinnedMsg = [model tileForBundleIdentifier:@"com.apple.MobileSMS"];
+                    assert(ctrl.calendarPillLayer.standaloneMode == YES);
+                    assert(ctrl.messagesPillLayer.standaloneMode == YES);
+                    if (pinnedCal) assert(pinnedCal.layer.hidden == YES);
+                    if (pinnedMsg) assert(pinnedMsg.layer.hidden == YES);
+                    assert(!CGRectIsEmpty(ctrl.calendarPillCurrentFrame));
+                    assert(!CGRectIsEmpty(ctrl.messagesPillCurrentFrame));
+                    assert(CGRectGetMinX(ctrl.calendarPillCurrentFrame) > CGRectGetMaxX(model.mainSeparatorTile.currentFrame) - 1.0);
+                    assert(CGRectGetMinX(ctrl.messagesPillCurrentFrame) > CGRectGetMaxX(model.mainSeparatorTile.currentFrame) - 1.0);
+                    assert(!CGRectIntersectsRect(ctrl.calendarPillCurrentFrame, ctrl.messagesPillCurrentFrame));
+
+                    // Reset back to attached (-1) and verify pinned tiles reappear cleanly
+                    assert([ctrl moveWidgetPillWithKey:@"calendar" toDockIndex:-1] == YES);
+                    assert([ctrl moveWidgetPillWithKey:@"messages" toDockIndex:-1] == YES);
+                    [ctrl relayoutImmediate];
+                    if (pinnedCal) assert(pinnedCal.layer.hidden == NO);
+                    if (pinnedMsg) assert(pinnedMsg.layer.hidden == NO);
+                    [ctrl.messagesMonitor injectTestThreads:@[]];
+
+                    // 30c. Live Settings toggle for "Show Suggested and Recent Apps" hides/shows Recent tiles immediately
+                    prefs.showRecents = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    double recMs = CACurrentMediaTime() * 1000.0;
+                    [model simulateUnpinnedAppWillLaunchWithBundleID:@"com.example.recent.toggle"
+                                                                path:@"/Applications/RecentToggle.app"
+                                                               label:@"RecentToggle"
+                                                                 pid:55443
+                                                                atMs:recMs];
+                    [model simulateUnpinnedAppDidLaunchWithPID:55443 bundleID:@"com.example.recent.toggle"];
+                    [model simulateUnpinnedAppDidTerminateWithPID:55443 bundleID:@"com.example.recent.toggle" atMs:recMs + 100.0];
+                    BOOL (^hasRecentTile)(void) = ^BOOL {
+                        for (DKTile *t in model.allTiles) {
+                            if (t.kind == DKTileKindRecentApp && [t.bundleIdentifier isEqualToString:@"com.example.recent.toggle"]) {
+                                return YES;
+                            }
+                        }
+                        return NO;
+                    };
+                    assert(hasRecentTile() == YES);
+                    prefs.showRecents = NO;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    assert(hasRecentTile() == NO);
+                    prefs.showRecents = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    assert(hasRecentTile() == YES);
+
+                    printf("  Anti-ping-pong drag reorder, Calendar/Messages cross-separator move & live Recents toggle tests passed\n");
                 }
 
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");
