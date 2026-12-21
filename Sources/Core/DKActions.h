@@ -24,6 +24,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)actionsDidRequestOpenOnboarding:(DKActions *)actions;
 - (void)actionsDidRequestQuitApp:(DKActions *)actions;
 - (void)actions:(DKActions *)actions didRequestReloadMenuWithHiddenActionsForTile:(DKTile *)tile;
+- (BOOL)actionsDidRequestToggleMissionControl:(DKActions *)actions;
+- (BOOL)actions:(DKActions *)actions didRequestAppExposeForTile:(DKTile *)tile;
 @end
 
 // Mirrors DockMenus.plist (ev_89cc609d...) command IDs 1000..10000 and all tile click/drop/menu actions.
@@ -43,8 +45,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)performPrimaryActionForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
 - (void)launchOrActivateAppRecord:(DKTileRecord *)record;
 
-// File drop action onto a tile (app: open files with app; folder: move/open; trash: confirm & trash)
+// File drop action onto a tile (app: open files with app; folder: move/open; trash: eject volume or move to Trash)
 - (BOOL)handleFileDrop:(NSArray<NSURL *> *)fileURLs ontoTile:(DKTile *)tile confirmTrash:(BOOL)confirmTrash;
++ (BOOL)isProtectedTrashURL:(NSURL *)url;
 + (BOOL)applicationAtURL:(NSURL *)appURL canOpenFileURLs:(NSArray<NSURL *> *)fileURLs;
 
 // Execute any DKMenuCommand tag directly (also used by unit tests)

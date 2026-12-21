@@ -8,6 +8,7 @@
 #import "DKIconAppearanceMonitor.h"
 #import "DKCalendarPillLayer.h"
 #import "DKDockBarController.h"
+#import "DKDockBarController+Private.h"
 #import "DKGenieOverlayController.h"
 #import "DKMinimizeStage.h"
 #import "DKWindowMinimizeManager.h"
@@ -2338,6 +2339,37 @@ int main(int argc, const char *argv[]) {
                     prefs.showBezelHUD = YES;
                     [ctrl actionsDidChangeDockPreferences:ctrl.actions];
                     printf("  Dock-anchored Liquid Glass Bezel HUD (path, roll digits, sun/speaker motion, click-through & lifecycle) tests passed\n");
+                }
+
+                // 32. Trash drop target (files + .app bundles, generous end-cap hit zone & anti-Trash App Group guard)
+                {
+                    [ctrl relayoutImmediate];
+                    DKTile *trash = model.trashTile;
+                    assert(trash != nil && !CGRectIsEmpty(trash.currentFrame));
+                    NSPoint trashCenter = NSMakePoint(CGRectGetMidX(trash.currentFrame), CGRectGetMidY(trash.currentFrame));
+                    NSPoint trashRightCap = NSMakePoint(CGRectGetMaxX(trash.currentFrame) + 12.0, CGRectGetMidY(trash.currentFrame));
+
+                    // Trash drop zone covers Trash tile + right floor end-cap and NEVER merges with App Groups
+                    assert([ctrl isLocalPointInTrashDropZone:trashCenter] == YES);
+                    assert([ctrl isLocalPointInTrashDropZone:trashRightCap] == YES);
+                    DKTile *someApp = nil;
+                    for (DKTile *t in model.allTiles) {
+                        if (t.kind == DKTileKindApplication && !t.isFinder) { someApp = t; break; }
+                    }
+                    assert(someApp != nil);
+                    assert([ctrl mergeCandidateForDraggedTile:someApp atLocalPoint:trashCenter] == nil);
+                    assert([ctrl mergeCandidateForDraggedTile:trash atLocalPoint:NSMakePoint(CGRectGetMidX(someApp.currentFrame), CGRectGetMidY(someApp.currentFrame))] == nil);
+
+                    // Dropping an external .app bundle OR regular file onto Trash resolves to trashTile (NEVER nil/pin!)
+                    NSURL *extApp = [NSURL fileURLWithPath:@"/Applications/DummyTest.app"];
+                    NSURL *extDoc = [NSURL fileURLWithPath:@"/tmp/dummy.txt"];
+                    assert([ctrl dropTargetTileForFileURLs:@[extApp] atLocalPoint:trashCenter allAppBundles:YES allVolumes:NO] == trash);
+                    assert([ctrl dropTargetTileForFileURLs:@[extApp] atLocalPoint:trashRightCap allAppBundles:YES allVolumes:NO] == trash);
+                    assert([ctrl dropTargetTileForFileURLs:@[extDoc] atLocalPoint:trashCenter allAppBundles:NO allVolumes:NO] == trash);
+                    [ctrl setTrashDropTargetActive:YES isInternalDrag:NO commandHeld:NO];
+                    assert(trash.layer.mergeTargetHighlighted == NO);
+                    [ctrl setTrashDropTargetActive:NO isInternalDrag:NO commandHeld:NO];
+                    printf("  Trash drop zone & anti-Trash App Group guard tests passed\n");
                 }
 
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");

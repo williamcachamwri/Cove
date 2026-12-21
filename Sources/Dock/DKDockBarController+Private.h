@@ -221,6 +221,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign) double externalDragGapSpringVel;
 @property (nonatomic, assign) double externalDragGapTarget;
 @property (nonatomic, weak, nullable) DKTile *externalDragHighlightTile;
+@property (nonatomic, assign) BOOL externalDragOverTrash;
+@property (nonatomic, assign) BOOL internalDragOverTrash;
 
 // Trackpad/mouse scroll-to-open gesture state (App Exposé / Stack / App Group)
 @property (nonatomic, assign) CGFloat scrollToOpenAccumDelta;
@@ -465,6 +467,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (void)dockViewMouseDown:(NSEvent *)event;
 - (void)clearDragMergeCandidate;
 - (BOOL)isTileHostingExpandedWidgetPill:(nullable DKTile *)tile;
+- (BOOL)isLocalPointInTrashDropZone:(NSPoint)localPt;
+- (void)setTrashDropTargetActive:(BOOL)active isInternalDrag:(BOOL)isInternalDrag commandHeld:(BOOL)commandHeld;
 - (nullable DKTile *)mergeCandidateForDraggedTile:(DKTile *)dragged atLocalPoint:(NSPoint)localPt;
 - (void)showTileDragWindowWithImage:(nullable NSImage *)image iconSize:(CGFloat)iconSize atScreenPoint:(NSPoint)screenPt;
 - (void)moveTileDragWindowToScreenPoint:(NSPoint)screenPt;

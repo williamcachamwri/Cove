@@ -572,8 +572,80 @@
     return NO;
 }
 
+- (BOOL)isLocalPointInTrashDropZone:(NSPoint)localPt {
+    DKTile *trash = self.model.trashTile;
+    if (!trash || CGRectIsEmpty(trash.currentFrame)) return NO;
+    NSRect tf = trash.currentFrame;
+    DKOrientation orient = self.model.preferences.orientation;
+    NSRect floorF = NSIsEmptyRect(self.lastLocalDockBaseFloorRect) ? self.floorView.frame : self.lastLocalDockBaseFloorRect;
+    // Generous Fitts's-Law drop zone covering Trash tile + trailing floor end-cap so drops aimed at Trash
+    // NEVER slip past Trash into "Pin to Dock" or trigger an App Group merge!
+    NSRect zone = NSInsetRect(tf, -10.0, -14.0);
+    if (!NSIsEmptyRect(floorF)) {
+        if (orient == DKOrientationBottom) {
+            CGFloat rightMax = MAX(NSMaxX(zone), NSMaxX(floorF) + 24.0);
+            zone.size.width = rightMax - zone.origin.x;
+            zone.origin.y = MIN(zone.origin.y, floorF.origin.y - 10.0);
+            zone.size.height = MAX(NSMaxY(zone), NSMaxY(floorF) + 20.0) - zone.origin.y;
+        } else {
+            CGFloat bottomMin = MIN(zone.origin.y, floorF.origin.y - 24.0);
+            zone.size.height = NSMaxY(zone) - bottomMin;
+            zone.origin.y = bottomMin;
+            zone.origin.x = MIN(zone.origin.x, floorF.origin.x - 10.0);
+            zone.size.width = MAX(NSMaxX(zone), NSMaxX(floorF) + 20.0) - zone.origin.x;
+        }
+    }
+    return NSPointInRect(localPt, zone);
+}
+
+- (void)setTrashDropTargetActive:(BOOL)active isInternalDrag:(BOOL)isInternalDrag commandHeld:(BOOL)commandHeld {
+    DKTile *trash = self.model.trashTile;
+    if (!trash) return;
+    BOOL prevActive = isInternalDrag ? self.internalDragOverTrash : self.externalDragOverTrash;
+    if (isInternalDrag) {
+        self.internalDragOverTrash = active;
+    } else {
+        self.externalDragOverTrash = active;
+    }
+    BOOL anyActive = self.internalDragOverTrash || self.externalDragOverTrash;
+    // Exact Dock.app -[DOCKTrashTile dragEnter:] (0x1000713c8): darken Trash icon natively via setSelected:,
+    // NEVER paint the blue App Group merge halo on Trash!
+    trash.layer.mergeTargetHighlighted = NO;
+    [trash.layer setPressedDimmed:anyActive animated:YES];
+
+    if (anyActive) {
+        NSScreen *screen = [self targetScreen];
+        if (screen && !CGRectIsEmpty(trash.currentFrame)) {
+            NSString *tip = nil;
+            if (!isInternalDrag && self.trashShowingEject) {
+                tip = NSLocalizedString(@"Eject", nil);
+            } else if (isInternalDrag && !commandHeld) {
+                // Exact Dock.app 0x100032928 ("TrashRemoveFromDock" -> "Remove from Dock")
+                tip = NSLocalizedString(@"Remove from Dock", nil);
+            } else {
+                tip = NSLocalizedString(@"Move to Trash", nil);
+            }
+            NSRect wf = self.dockWindow.frame;
+            NSRect sr = NSOffsetRect(trash.currentFrame, wf.origin.x, wf.origin.y);
+            [self.labelWindow showLabel:tip
+                         secondaryLabel:nil
+                            forTileRect:sr
+                            orientation:self.model.preferences.orientation
+                                 screen:screen];
+        }
+    } else if (prevActive) {
+        [self.labelWindow hideTooltip];
+    }
+}
+
 - (nullable DKTile *)mergeCandidateForDraggedTile:(DKTile *)dragged atLocalPoint:(NSPoint)localPt {
-    if (!dragged || dragged.kind != DKTileKindApplication || dragged == self.model.finderTile) {
+    if (!dragged || dragged.kind != DKTileKindApplication ||
+        dragged == self.model.finderTile ||
+        dragged.kind == DKTileKindTrash || dragged == self.model.trashTile) {
+        return nil;
+    }
+    // Never trigger an App Group merge when the pointer is over Trash!
+    if ([self isLocalPointInTrashDropZone:localPt]) {
         return nil;
     }
     // Widget Dock pills (Messages, Calendar, Weather, Mini Player) reorder freely across the Dock
@@ -582,7 +654,8 @@
         return nil;
     }
     for (DKTile *cand in self.model.allTiles) {
-        if (cand == dragged || cand == self.model.finderTile) continue;
+        if (cand == dragged || cand == self.model.finderTile ||
+            cand.kind == DKTileKindTrash || cand == self.model.trashTile) continue;
         if ([self isTileHostingExpandedWidgetPill:cand]) continue;
         BOOL eligible = (cand.kind == DKTileKindAppGroup) ||
                         (cand.kind == DKTileKindApplication && [self.model tileIsInAppsSection:cand]);
@@ -694,6 +767,16 @@
         [self updateTileDragActionBadgeTitle:nil];
         return;
     }
+    NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
+    if ([self isLocalPointInTrashDropZone:localPt]) {
+        BOOL cmdHeld = ((mods & NSEventModifierFlagCommand) != 0);
+        BOOL canTrashFile = cmdHeld && self.draggedTile.path.length > 0 &&
+            ![DKActions isProtectedTrashURL:[NSURL fileURLWithPath:self.draggedTile.path]];
+        [self updateTileDragActionBadgeTitle:canTrashFile
+            ? NSLocalizedString(@"Move to Trash", nil)
+            : NSLocalizedString(@"Remove", nil)];
+        return;
+    }
     DKFloatRect ff = self.lastLayout.floorFrame;
     NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
     NSRect keepZone = NSInsetRect(floorRect, -110.0, -110.0);
@@ -753,6 +836,7 @@
     __block DKTile *targetGroupTile = nil;
     __block NSUInteger plannedGapIdx = NSNotFound;
     __block BOOL inDockZone = NO;
+    __block BOOL overTrash = NO;
     __block BOOL farOffDock = NO;
     __block BOOL cancelled = NO;
     NSPoint curPt = startScreenPt;
@@ -763,14 +847,33 @@
         NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
         NSRect dockZone = NSInsetRect(floorRect, -64.0, -64.0);
         NSRect keepZone = NSInsetRect(floorRect, -110.0, -110.0);
+        NSPoint localPt = [self.dockWindow convertPointFromScreen:sp];
 
-        if (NSPointInRect(sp, dockZone)) {
+        if ([self isLocalPointInTrashDropZone:localPt]) {
+            inDockZone = NO;
+            overTrash = YES;
+            farOffDock = NO;
+            targetGroupTile = nil;
+            plannedGapIdx = NSNotFound;
+            [self setExternalDragHighlightTileInternal:nil];
+            [self setExternalDragGapOpen:NO atIndex:0];
+            BOOL cmdHeld = ((NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0);
+            BOOL canTrash = cmdHeld && record.path.length > 0 &&
+                ![DKActions isProtectedTrashURL:[NSURL fileURLWithPath:record.path]];
+            [self setTrashDropTargetActive:YES isInternalDrag:YES commandHeld:canTrash];
+            [self updateTileDragActionBadgeTitle:canTrash
+                ? NSLocalizedString(@"Move to Trash", nil)
+                : NSLocalizedString(@"Remove", nil)];
+        } else if (NSPointInRect(sp, dockZone)) {
+            if (overTrash) {
+                overTrash = NO;
+                [self setTrashDropTargetActive:NO isInternalDrag:YES commandHeld:NO];
+            }
             inDockZone = YES;
             farOffDock = NO;
             [self updateTileDragActionBadgeTitle:nil];
-            NSPoint localPt = [self.dockWindow convertPointFromScreen:sp];
 
-            // Allow dropping directly into a different App Group tile on the Dock
+            // Allow dropping directly into a different App Group tile on the Dock (NEVER Trash!)
             DKTile *groupHit = nil;
             for (DKTile *cand in self.model.allTiles) {
                 if (cand.kind != DKTileKindAppGroup || cand == sourceGroup) continue;
@@ -792,6 +895,10 @@
                 [self setExternalDragGapOpen:YES atIndex:plannedGapIdx];
             }
         } else {
+            if (overTrash) {
+                overTrash = NO;
+                [self setTrashDropTargetActive:NO isInternalDrag:YES commandHeld:NO];
+            }
             inDockZone = NO;
             targetGroupTile = nil;
             plannedGapIdx = NSNotFound;
@@ -834,11 +941,27 @@
         }
     }
 
+    [self setTrashDropTargetActive:NO isInternalDrag:YES commandHeld:NO];
     [self clearExternalDragVisualState];
     [self teardownTileDragWindow];
 
     if (!cancelled) {
-        if (targetGroupTile && targetGroupTile != sourceGroup) {
+        if (overTrash) {
+            BOOL cmdHeld = ((NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0);
+            if ([self.model removeAppAtIndex:index fromGroupTile:sourceGroup pinBackToDock:NO]) {
+                if (sourceGroup.groupItems.count == 0) {
+                    [self.model removeTile:sourceGroup];
+                }
+                if (cmdHeld && record.path.length > 0 && self.model.trashTile) {
+                    NSURL *u = [NSURL fileURLWithPath:record.path];
+                    if (![DKActions isProtectedTrashURL:u]) {
+                        [self.actions handleFileDrop:@[u] ontoTile:self.model.trashTile confirmTrash:NO];
+                    }
+                } else {
+                    DKShowPoofAtScreenPoint(curPt);
+                }
+            }
+        } else if (targetGroupTile && targetGroupTile != sourceGroup) {
             [self.model moveAppAtIndex:index fromGroupTile:sourceGroup toGroupTile:targetGroupTile];
         } else if (inDockZone && plannedGapIdx != NSNotFound) {
             [self.model moveAppAtIndex:index fromGroupTile:sourceGroup toDockOverallIndex:plannedGapIdx];
@@ -1461,12 +1584,24 @@
             self.lastDragTimestampSec = nowSec;
         }
 
+        // Determine if cursor is over Trash -> native Dock.app TrashRemoveFromDock (NEVER App Group merge!)
+        NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
+        if (!self.draggingWidgetAttachedTile && self.draggedTile.isRemovable && [self isLocalPointInTrashDropZone:localPt]) {
+            [self clearDragMergeCandidate];
+            BOOL cmdHeld = ((event.modifierFlags & NSEventModifierFlagCommand) != 0);
+            BOOL canTrashFile = cmdHeld && self.draggedTile.path.length > 0 &&
+                ![DKActions isProtectedTrashURL:[NSURL fileURLWithPath:self.draggedTile.path]];
+            [self setTrashDropTargetActive:YES isInternalDrag:YES commandHeld:canTrashFile];
+            return;
+        } else if (self.internalDragOverTrash) {
+            [self setTrashDropTargetActive:NO isInternalDrag:YES commandHeld:NO];
+        }
+
         // Determine if cursor is still close to bar -> velocity-gated merge-to-group or buttery steady-state reorder
         DKFloatRect ff = self.lastLayout.floorFrame;
         NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
         NSRect reorderZone = NSInsetRect(floorRect, -64.0, -64.0);
         if (NSPointInRect(screenPt, reorderZone)) {
-            NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
             // Only engage iOS-style folder merge pocket when the user slows down intentionally (<= 145 pt/s)
             // or is already dwelling on a candidate; normal across-Dock drag glides effortlessly without snagging!
             BOOL allowMerge = (self.smoothedDragSpeed <= 145.0 || self.mergeTargetTile != nil);
@@ -1750,13 +1885,42 @@
         DKTile *dragged = self.draggedTile;
         DKTile *mergeTarget = self.mergeTargetTile;
         BOOL wasWidgetPillDrag = self.draggingWidgetAttachedTile;
+        BOOL droppedOnTrash = (!wasWidgetPillDrag && dragged.isRemovable &&
+                               (self.internalDragOverTrash || [self isLocalPointInTrashDropZone:localPt]));
         self.draggedTile = nil;
         self.draggingWidgetAttachedTile = NO;
+        [self setTrashDropTargetActive:NO isInternalDrag:YES commandHeld:NO];
         [self clearDragMergeCandidate];
         [self teardownTileDragWindow];
 
-        // iOS-style Drag-to-Group merge when dropped onto a glowing target tile/group (never for widget pills)
-        if (!wasWidgetPillDrag && mergeTarget && mergeTarget != dragged) {
+        // Dropped an internal Dock tile directly onto Trash:
+        // Exact Dock.app 14-27 internalDragDroppedOnTrash -> TrashRemoveFromDock (removes from Dock with Poof;
+        // Cmd+Drop on a non-system file/app additionally moves the real item to Trash). NEVER groups with Trash!
+        if (droppedOnTrash) {
+            BOOL cmdHeld = ((event.modifierFlags & NSEventModifierFlagCommand) != 0);
+            BOOL optHeld = ((event.modifierFlags & NSEventModifierFlagOption) != 0);
+            NSString *itemPath = dragged.path;
+            if (dragged.kind == DKTileKindAppGroup && optHeld) {
+                [self.model ungroupTileToDock:dragged];
+            } else if ([self.model removeTile:dragged]) {
+                if (cmdHeld && itemPath.length > 0 && self.model.trashTile) {
+                    NSURL *u = [NSURL fileURLWithPath:itemPath];
+                    if (![DKActions isProtectedTrashURL:u]) {
+                        [self.actions handleFileDrop:@[u] ontoTile:self.model.trashTile confirmTrash:NO];
+                    } else {
+                        DKShowPoofAtScreenPoint(screenPt);
+                    }
+                } else {
+                    DKShowPoofAtScreenPoint(screenPt);
+                }
+            }
+            [self relayoutImmediate];
+            [self reconcilePointerAtScreenPoint:screenPt];
+            return;
+        }
+
+        // iOS-style Drag-to-Group merge when dropped onto a glowing target tile/group (never for widget pills or Trash)
+        if (!wasWidgetPillDrag && mergeTarget && mergeTarget != dragged && mergeTarget.kind != DKTileKindTrash) {
             DKTile *mergedGroup = [self.model mergeTile:dragged intoTargetTile:mergeTarget];
             if (mergedGroup) {
                 [mergedGroup beginPressScaleAtMs:CACurrentMediaTime() * 1000.0];
@@ -2018,6 +2182,7 @@
 
 - (void)clearExternalDragVisualState {
     [self setExternalDragHighlightTileInternal:nil];
+    [self setTrashDropTargetActive:NO isInternalDrag:NO commandHeld:NO];
     [self setExternalDragGapOpen:NO atIndex:0];
 }
 
@@ -2081,6 +2246,13 @@
                                   atLocalPoint:(NSPoint)localPt
                                  allAppBundles:(BOOL)allApps
                                     allVolumes:(BOOL)allVolumes {
+    // Check Trash FIRST with generous Fitts's-Law end-cap hit zone so dragging ANY file, folder,
+    // removable volume, OR .app bundle from Finder/Applications onto Trash ALWAYS hits Trash
+    // (never falls through to pinning or App Group merging!).
+    if ([self isLocalPointInTrashDropZone:localPt] && self.model.trashTile) {
+        return self.model.trashTile;
+    }
+
     DKTile *hit = [self tileAtLocalPoint:localPt];
     if (!hit || !hit.acceptsFileDrop) return nil;
 
@@ -2174,15 +2346,21 @@
 
     if (dropTarget) {
         [self setExternalDragGapOpen:NO atIndex:0];
+        if (dropTarget.kind == DKTileKindTrash) {
+            // Native Dock.app Trash feedback (darken + "Move to Trash"/"Eject" tooltip, ZERO App Group merge halo!)
+            [self setExternalDragHighlightTileInternal:nil];
+            [self setTrashDropTargetActive:YES isInternalDrag:NO commandHeld:NO];
+            [self relayoutImmediate];
+            return allVolumes ? NSDragOperationMove : NSDragOperationDelete;
+        }
+        [self setTrashDropTargetActive:NO isInternalDrag:NO commandHeld:NO];
         [self setExternalDragHighlightTileInternal:dropTarget];
         [self relayoutImmediate];
-        if (dropTarget.kind == DKTileKindTrash && allVolumes) {
-            return NSDragOperationMove;
-        }
-        return (dropTarget.kind == DKTileKindTrash || dropTarget.kind == DKTileKindFolder) ? NSDragOperationMove : NSDragOperationCopy;
+        return (dropTarget.kind == DKTileKindFolder) ? NSDragOperationMove : NSDragOperationCopy;
     }
 
     // Pin mode: open live insertion gap in Apps section (for .app) or Others section (for files/folders)
+    [self setTrashDropTargetActive:NO isInternalDrag:NO commandHeld:NO];
     [self setExternalDragHighlightTileInternal:nil];
     NSUInteger gapIdx = [self externalPinIndexForLocalPoint:localPt inAppsSection:allApps];
     [self setExternalDragGapOpen:YES atIndex:gapIdx];
@@ -2237,7 +2415,9 @@
                                            allAppBundles:allApps
                                               allVolumes:allVolumes];
     if (dropTarget) {
-        BOOL handled = [self.actions handleFileDrop:urls ontoTile:dropTarget confirmTrash:YES];
+        // Exact macOS 14-27 Dock.app DOCKTrashTile dragDrop: moves dropped files/apps straight to Trash
+        // with native crumple sound & Finder Undo (no blocking confirmation alert!).
+        BOOL handled = [self.actions handleFileDrop:urls ontoTile:dropTarget confirmTrash:NO];
         [self dockViewMouseExited];
         return handled;
     }

@@ -1201,6 +1201,83 @@ static void testMenuBarAndDockLifecycle(NSString *tempDir) {
     printf("MenuBarAndDockLifecycleTests: ALL PASSED\n");
 }
 
+static void testTrashDropAndAntiTrashAppGroup(NSString *tempDir) {
+    NSString *suite = [NSString stringWithFormat:@"com.dockclone.test.trash.%@", NSUUID.UUID.UUIDString];
+    DKPreferences *prefs = [[DKPreferences alloc] initWithDomain:suite];
+    [prefs populateFallbackDefaults];
+    [prefs save];
+
+    DKTrashMonitor *tm = [[DKTrashMonitor alloc] initWithTrashPath:[tempDir stringByAppendingPathComponent:@"EmptyTrash"] readSystemDockFlag:NO];
+    DKDockModel *model = [[DKDockModel alloc] initWithPreferences:prefs trashMonitor:tm observeSystem:NO];
+    DKActions *actions = [[DKActions alloc] initWithModel:model];
+
+    // 1. Trash can NEVER be merged into or form an App Group
+    DKTile *firstApp = nil;
+    for (DKTile *t in model.allTiles) {
+        if (t.kind == DKTileKindApplication && !t.isFinder) { firstApp = t; break; }
+    }
+    assert(firstApp != nil);
+    assert(model.trashTile != nil);
+    assert([model mergeTile:firstApp intoTargetTile:model.trashTile] == nil);
+    assert([model mergeTile:model.trashTile intoTargetTile:firstApp] == nil);
+
+    DKTileRecord *trashRec = [[DKTileRecord alloc] init];
+    trashRec.kind = DKTileKindTrash;
+    trashRec.label = @"Trash";
+    trashRec.path = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+    DKTileRecord *appRec = [firstApp toRecord];
+    DKTile *grp = [model createAppGroupNamed:@"Safe Group" withApps:@[appRec, trashRec] atPinnedIndex:0 style:DKAppGroupOpenStyleDefault];
+    assert(grp != nil && grp.groupItems.count == 1);
+    assert([model addAppRecord:trashRec toGroupTile:grp] == NO);
+    assert(grp.groupItems.count == 1);
+    assert([model mergeTile:model.trashTile intoTargetTile:grp] == nil);
+
+    // 2. System/OS protected URL guards vs trashable user files & .app bundles
+    assert([DKActions isProtectedTrashURL:[NSURL fileURLWithPath:@"/"]] == YES);
+    assert([DKActions isProtectedTrashURL:[NSURL fileURLWithPath:@"/System/Applications/Safari.app"]] == YES);
+    assert([DKActions isProtectedTrashURL:[NSURL fileURLWithPath:@"/Applications"]] == YES);
+    assert([DKActions isProtectedTrashURL:[NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]] == YES);
+
+    NSString *fakeFile = [tempDir stringByAppendingPathComponent:[NSString stringWithFormat:@"cove-trash-test-%@.txt", NSUUID.UUID.UUIDString]];
+    NSString *fakeApp = [tempDir stringByAppendingPathComponent:[NSString stringWithFormat:@"CoveTrashDummy-%@.app", NSUUID.UUID.UUIDString]];
+    [@"hello trash" writeToFile:fakeFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:[fakeApp stringByAppendingPathComponent:@"Contents"]
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    assert([DKActions isProtectedTrashURL:[NSURL fileURLWithPath:fakeFile]] == NO);
+    assert([DKActions isProtectedTrashURL:[NSURL fileURLWithPath:fakeApp]] == NO);
+
+    // Pin the fake app first so we also verify trashing removes its Dock tile!
+    DKTile *pinnedFakeApp = [model addFileURL:[NSURL fileURLWithPath:fakeApp] atOverallIndex:1];
+    assert(pinnedFakeApp != nil);
+
+    // 3. Dropping both a regular file AND a .app bundle onto Trash moves them to Trash (confirmTrash:NO)
+    NSURL *fileURL = [NSURL fileURLWithPath:fakeFile];
+    NSURL *appURL = [NSURL fileURLWithPath:fakeApp];
+    BOOL handled = [actions handleFileDrop:@[fileURL, appURL] ontoTile:model.trashTile confirmTrash:NO];
+    assert(handled == YES);
+    assert(![NSFileManager.defaultManager fileExistsAtPath:fakeFile]);
+    assert(![NSFileManager.defaultManager fileExistsAtPath:fakeApp]);
+
+    // Pump main run loop briefly so completion removes trashed pinned tile cleanly
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert([model.allTiles indexOfObjectIdenticalTo:pinnedFakeApp] == NSNotFound);
+
+    // Protected system URL dropped alone must be rejected cleanly
+    assert([actions handleFileDrop:@[[NSURL fileURLWithPath:@"/System/Applications/Safari.app"]] ontoTile:model.trashTile confirmTrash:NO] == NO);
+
+    // Clean up our two synthetic test files from ~/.Trash so user's Trash stays spotless
+    NSString *userTrash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+    for (NSString *base in @[fakeFile.lastPathComponent, fakeApp.lastPathComponent]) {
+        NSString *trashed = [userTrash stringByAppendingPathComponent:base];
+        if ([NSFileManager.defaultManager fileExistsAtPath:trashed]) {
+            [NSFileManager.defaultManager removeItemAtPath:trashed error:nil];
+        }
+    }
+
+    [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
+    printf("TrashDropAndAntiTrashAppGroupTests: ALL PASSED\n");
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSString *dir = (argc > 1)
@@ -1210,6 +1287,7 @@ int main(int argc, const char *argv[]) {
         testPreferencesAndModel(dir);
         testImportedRecentsAndLauncher();
         testMenuBarAndDockLifecycle(dir);
+        testTrashDropAndAntiTrashAppGroup(dir);
     }
     return 0;
 }

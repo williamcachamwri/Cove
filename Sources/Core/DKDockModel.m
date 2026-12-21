@@ -2188,13 +2188,23 @@ static BOOL DKGroupRecordMatches(DKTileRecord *a, DKTileRecord *b) {
     return NO;
 }
 
+static BOOL DKTileRecordIsTrash(DKTileRecord * _Nullable r) {
+    if (!r) return NO;
+    if (r.kind == DKTileKindTrash) return YES;
+    NSString *p = r.path ?: @"";
+    if ([p hasSuffix:@"/.Trash"] || [p containsString:@"/.Trash/"] || [p containsString:@"/.Trashes"]) {
+        return YES;
+    }
+    return NO;
+}
+
 - (nullable DKTile *)createAppGroupNamed:(NSString *)name
                                 withApps:(NSArray<DKTileRecord *> *)apps
                            atPinnedIndex:(NSUInteger)pinnedIdx
                                    style:(DKAppGroupOpenStyle)style {
     NSMutableArray<DKTileRecord *> *dedup = [NSMutableArray array];
     for (DKTileRecord *r in apps) {
-        if (!r || (r.path.length == 0 && r.bundleIdentifier.length == 0)) continue;
+        if (!r || DKTileRecordIsTrash(r) || (r.path.length == 0 && r.bundleIdentifier.length == 0)) continue;
         BOOL dup = NO;
         for (DKTileRecord *ex in dedup) {
             if (DKGroupRecordMatches(ex, r)) { dup = YES; break; }
@@ -2231,6 +2241,8 @@ static BOOL DKGroupRecordMatches(DKTileRecord *a, DKTileRecord *b) {
 - (nullable DKTile *)mergeTile:(DKTile *)sourceTile intoTargetTile:(DKTile *)targetTile {
     if (!sourceTile || !targetTile || sourceTile == targetTile) return nil;
     if (sourceTile.isFinder || targetTile.isFinder) return nil;
+    if (sourceTile.kind == DKTileKindTrash || targetTile.kind == DKTileKindTrash) return nil;
+    if (sourceTile == self.trashTile || targetTile == self.trashTile) return nil;
     if (sourceTile.kind != DKTileKindApplication && sourceTile.kind != DKTileKindRecentApp) return nil;
     if (targetTile.kind != DKTileKindApplication && targetTile.kind != DKTileKindAppGroup) return nil;
 
@@ -2276,6 +2288,7 @@ static BOOL DKGroupRecordMatches(DKTileRecord *a, DKTileRecord *b) {
 
 - (BOOL)addAppRecord:(DKTileRecord *)appRecord toGroupTile:(DKTile *)groupTile {
     if (!appRecord || !groupTile || groupTile.kind != DKTileKindAppGroup) return NO;
+    if (DKTileRecordIsTrash(appRecord)) return NO;
     NSMutableArray<DKTileRecord *> *items = [groupTile.groupItems mutableCopy] ?: [NSMutableArray array];
     for (DKTileRecord *ex in items) {
         if (DKGroupRecordMatches(ex, appRecord)) return NO;

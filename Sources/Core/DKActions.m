@@ -1,6 +1,7 @@
 #import "DKActions.h"
 #import "DKAppMenuProvider.h"
 #import "DKSystemObserver.h"
+#import <AudioToolbox/AudioToolbox.h>
 #import <CoreServices/CoreServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -1176,6 +1177,16 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }
 
     if (tile.kind == DKTileKindApplication || tile.kind == DKTileKindRecentApp) {
+        // Clicking Mission Control.app on Cove's Dock invokes Cove's custom Mission Control when enabled
+        // instead of launching /System/Applications/Mission Control.app (which wakes stock Dock/WVExpose).
+        if (!cmdHeld && !optHeld &&
+            ([tile.bundleIdentifier isEqualToString:@"com.apple.exposelauncher"] ||
+             [tile.path isEqualToString:@"/System/Applications/Mission Control.app"])) {
+            if ([self.delegate respondsToSelector:@selector(actionsDidRequestToggleMissionControl:)] &&
+                [self.delegate actionsDidRequestToggleMissionControl:self]) {
+                return;
+            }
+        }
         // Exact Dock.app modifier-click muscle memory:
         // - Cmd + Option + Click -> Single-App Focus (activate clicked app & hide all others)
         // - Option + Click frontmost app -> Hide it
@@ -1425,11 +1436,45 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
     }];
 }
 
++ (BOOL)isProtectedTrashURL:(NSURL *)url {
+    if (!url || !url.isFileURL) return YES;
+    NSString *stdPath = [[url.URLByStandardizingPath path] stringByStandardizingPath];
+    if (stdPath.length == 0 || [stdPath isEqualToString:@"/"]) return YES;
+
+    // Never allow trashing macOS core system roots, Trash itself, or the running Cove app bundle.
+    NSArray<NSString *> *protectedExact = @[
+        @"/", @"/System", @"/Applications", @"/Library", @"/Users", @"/Volumes",
+        @"/usr", @"/bin", @"/sbin", @"/private", @"/etc", @"/var", @"/tmp",
+        NSHomeDirectory(),
+        [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"],
+    ];
+    for (NSString *exact in protectedExact) {
+        if ([stdPath isEqualToString:exact]) return YES;
+    }
+    if ([stdPath hasPrefix:@"/System/"] ||
+        [stdPath hasPrefix:@"/usr/"] ||
+        [stdPath hasPrefix:@"/bin/"] ||
+        [stdPath hasPrefix:@"/sbin/"] ||
+        [stdPath hasPrefix:@"/Library/Apple/"]) {
+        return YES;
+    }
+    NSString *trashRoot = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash/"];
+    if ([stdPath hasPrefix:trashRoot]) return YES;
+
+    NSString *selfBundlePath = [NSBundle.mainBundle.bundlePath stringByStandardizingPath];
+    if (selfBundlePath.length > 1 && [selfBundlePath hasSuffix:@".app"] &&
+        ([stdPath isEqualToString:selfBundlePath] || [stdPath hasPrefix:[selfBundlePath stringByAppendingString:@"/"]])) {
+        return YES;
+    }
+    return NO;
+}
+
 - (BOOL)handleFileDrop:(NSArray<NSURL *> *)fileURLs ontoTile:(DKTile *)tile confirmTrash:(BOOL)confirmTrash {
     if (fileURLs.count == 0 || !tile) return NO;
 
     if (tile.kind == DKTileKindTrash) {
-        // Exact macOS Dock behavior: dropping removable volumes/DMGs onto Trash ejects them!
+        // Exact macOS 14-27 Dock.app DOCKTrashTile dragDrop: behavior:
+        // 1. Removable volumes / DMGs -> DiskArbitration unmount + eject (0x100051980).
         BOOL allVolumes = YES;
         for (NSURL *u in fileURLs) {
             if (![DKActions isRemovableVolumeURL:u]) {
@@ -1443,23 +1488,106 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
             }
             return YES;
         }
+
+        // 2. Files, folders, and non-system .app bundles -> filter protected OS roots & move to Trash.
+        NSMutableArray<NSURL *> *trashableURLs = [NSMutableArray arrayWithCapacity:fileURLs.count];
+        for (NSURL *u in fileURLs) {
+            if (!u.isFileURL) continue;
+            if ([DKActions isProtectedTrashURL:u]) continue;
+            if (![NSFileManager.defaultManager fileExistsAtPath:u.path]) continue;
+            [trashableURLs addObject:u];
+        }
+        if (trashableURLs.count == 0) {
+            if (self.model.observeSystem) {
+                NSBeep();
+            }
+            return NO;
+        }
+
         if (confirmTrash) {
             NSAlert *alert = [[NSAlert alloc] init];
             alert.alertStyle = NSAlertStyleWarning;
             alert.messageText = NSLocalizedString(@"Move to Trash?", nil);
-            alert.informativeText = [NSString stringWithFormat:NSLocalizedString(@"Move %lu item(s) to the Trash?", nil), (unsigned long)fileURLs.count];
+            alert.informativeText = [NSString stringWithFormat:NSLocalizedString(@"Move %lu item(s) to the Trash?", nil), (unsigned long)trashableURLs.count];
             [alert addButtonWithTitle:NSLocalizedString(@"Move to Trash", nil)];
             [alert addButtonWithTitle:NSLocalizedString(@"Cancel", nil)];
             if ([alert runModal] != NSAlertFirstButtonReturn) {
                 return NO;
             }
         }
-        [NSWorkspace.sharedWorkspace recycleURLs:fileURLs completionHandler:^(NSDictionary<NSURL *, NSURL *> *newURLs, NSError * _Nullable error) {
-            (void)newURLs;
-            (void)error;
+
+        // Exact Dock.app 14.6.1 / 15.8.4 / 26.7.4 / 27.2.1 (0x1000518f4):
+        // Move to Trash directly on background queue with Finder Put-Back support (NSWorkspace recycleURLs:)
+        // plus NSFileManager trashItemAtURL: fallback for any item recycleURLs: cannot handle,
+        // then play SystemSoundID 0x10 (drag-to-trash paper crumple) and refresh Trash full icon.
+        NSArray<NSURL *> *urlsToTrash = [trashableURLs copy];
+        BOOL playSound = self.model.observeSystem;
+        __weak typeof(self) weakSelf = self;
+
+        void (^finishTrash)(BOOL) = ^(BOOL anyTrashed) {
+            if (anyTrashed && playSound) {
+                AudioServicesPlaySystemSound((SystemSoundID)0x10);
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self.model.trashMonitor refreshNow];
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                if (anyTrashed) {
+                    // Remove any pinned Dock tile whose underlying file/app was just trashed
+                    NSMutableSet<NSString *> *trashedPaths = [NSMutableSet setWithCapacity:urlsToTrash.count];
+                    for (NSURL *u in urlsToTrash) {
+                        if (u.path.length > 0) [trashedPaths addObject:u.path.stringByStandardizingPath];
+                    }
+                    NSArray<DKTile *> *snapshot = [s.model.allTiles copy];
+                    for (DKTile *t in snapshot) {
+                        if (!t.isRemovable || t.path.length == 0) continue;
+                        if ([trashedPaths containsObject:t.path.stringByStandardizingPath] &&
+                            ![NSFileManager.defaultManager fileExistsAtPath:t.path]) {
+                            [s.model removeTile:t];
+                        }
+                    }
+                    [s.model.trashMonitor refreshNow];
+                    [s.model checkBrokenPinnedTiles];
+                } else if (playSound) {
+                    NSBeep();
+                }
             });
+        };
+
+        if (!self.model.observeSystem) {
+            // Deterministic synchronous path for unit tests (NSWorkspace recycleURLs: requires live Finder IPC)
+            NSFileManager *fm = NSFileManager.defaultManager;
+            BOOL anyTrashed = NO;
+            for (NSURL *u in urlsToTrash) {
+                if ([fm trashItemAtURL:u resultingItemURL:NULL error:nil]) {
+                    anyTrashed = YES;
+                }
+            }
+            finishTrash(anyTrashed);
+            return anyTrashed;
+        }
+
+        [NSWorkspace.sharedWorkspace recycleURLs:urlsToTrash
+                               completionHandler:^(NSDictionary<NSURL *, NSURL *> *newURLs, NSError * _Nullable error) {
+            BOOL anyTrashed = (newURLs.count > 0);
+            if (error != nil || newURLs.count < urlsToTrash.count) {
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    NSFileManager *fm = NSFileManager.defaultManager;
+                    BOOL fallbackOk = anyTrashed;
+                    for (NSURL *u in urlsToTrash) {
+                        if (newURLs[u] != nil) continue;
+                        if (![fm fileExistsAtPath:u.path]) {
+                            fallbackOk = YES;
+                            continue;
+                        }
+                        if ([fm trashItemAtURL:u resultingItemURL:NULL error:nil]) {
+                            fallbackOk = YES;
+                        }
+                    }
+                    finishTrash(fallbackOk);
+                });
+                return;
+            }
+            finishTrash(anyTrashed);
         }];
         return YES;
     }
@@ -1620,6 +1748,10 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
             NSRunningApplication *app = tile ? [self runningAppForTile:tile] : nil;
             if (!app) return NO;
             [app unhide];
+            if ([self.delegate respondsToSelector:@selector(actions:didRequestAppExposeForTile:)] &&
+                [self.delegate actions:self didRequestAppExposeForTile:tile]) {
+                return YES;
+            }
             // Exact Dock.app action: AXExposeShowAllWindows on com.apple.dock AXApplicationDockItem
             if (DKPerformNativeAppExposeForBundleID(tile.bundleIdentifier ?: app.bundleIdentifier, app.processIdentifier)) {
                 return YES;
