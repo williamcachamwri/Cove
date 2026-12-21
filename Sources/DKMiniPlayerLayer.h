@@ -43,9 +43,16 @@ typedef NS_ENUM(NSInteger, DKMiniPlayerHitRegion) {
            darkAppearance:(BOOL)dark
                     scale:(CGFloat)scale;
 
-/// Advances 120fps marquee (with smooth ease-to-stop on pause), live elapsed timestamp,
-/// and bottom scrub bar. Returns YES while animation frames are needed.
+/// Advances marquee (with smooth ease-to-stop on pause), live elapsed timestamp,
+/// and bottom scrub bar. Returns YES while periodic visual updates are needed.
 - (BOOL)tickVisualsWithDeltaSeconds:(double)dt;
+
+/// YES when the title marquee is actively translating pixels (needs ~30fps ticks);
+/// NO during marquee loop pause or short titles (only 2Hz timestamp/progress updates needed).
+- (BOOL)isActivelyScrollingMarquee;
+
+/// YES when playback or marquee deceleration requires periodic visual ticks.
+- (BOOL)needsPeriodicVisualTick;
 
 /// Hit-tests a point in the layer's local coordinate space (origin bottom-left of tile frame).
 - (DKMiniPlayerHitRegion)hitRegionAtLocalPoint:(CGPoint)pt;

@@ -251,8 +251,8 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
     }
 
     self.hoverBackdropLayer.backgroundColor = self.darkAppearance
-        ? [NSColor colorWithWhite:1.0 alpha:(self.pressed ? 0.17 : 0.11)].CGColor
-        : [NSColor colorWithWhite:0.0 alpha:(self.pressed ? 0.11 : 0.06)].CGColor;
+        ? [NSColor colorWithWhite:1.0 alpha:(self.pressed ? 0.13 : 0.075)].CGColor
+        : [NSColor colorWithWhite:0.0 alpha:(self.pressed ? 0.09 : 0.048)].CGColor;
 
     self.titleLayer.foregroundColor = self.darkAppearance
         ? [NSColor colorWithWhite:1.0 alpha:0.95].CGColor
@@ -275,6 +275,67 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
     self.hoverBackdropLayer.opacity = (self.hovered || self.pressed) ? 1.0f : 0.0f;
     self.contentLayer.opacity = self.pressed ? 0.84f : 1.0f;
     [CATransaction commit];
+}
+
+- (NSAttributedString *)attributedTitleWithFont:(NSFont *)titleFont {
+    NSColor *titleColor = self.darkAppearance
+        ? [NSColor colorWithWhite:1.0 alpha:0.95]
+        : [NSColor colorWithWhite:0.08 alpha:0.90];
+    return [[NSAttributedString alloc] initWithString:(self.displayedTitle ?: @"")
+                                           attributes:@{
+        NSFontAttributeName: titleFont,
+        NSForegroundColorAttributeName: titleColor,
+    }];
+}
+
+- (NSAttributedString *)attributedSubtitleWithFont:(NSFont *)subFont {
+    NSColor *subColor;
+    if (self.subtitleHighlighted) {
+        subColor = self.darkAppearance
+            ? [NSColor colorWithSRGBRed:1.00 green:0.34 blue:0.30 alpha:0.98]
+            : [NSColor colorWithSRGBRed:0.92 green:0.20 blue:0.16 alpha:0.96];
+    } else {
+        subColor = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.62]
+            : [NSColor colorWithWhite:0.10 alpha:0.56];
+    }
+    return [[NSAttributedString alloc] initWithString:(self.displayedSubtitle ?: @"")
+                                           attributes:@{
+        NSFontAttributeName: subFont,
+        NSForegroundColorAttributeName: subColor,
+    }];
+}
+
+- (CGFloat)preferredHorizontalWidthForTileSize:(CGFloat)effectiveTileSize
+                                     tileInset:(CGFloat)inset
+                                    standalone:(BOOL)standalone {
+    CGFloat eff = MAX(32.0, effectiveTileSize);
+    CGFloat pad = MAX(2.0, round(inset * 0.45));
+    CGFloat boxH = eff + pad * 0.20;
+    CGFloat titleFontSz = round(DKCalPillClamp(boxH * 0.20, 10.0, 12.5) * 2.0) * 0.5;
+    CGFloat subFontSz = round(DKCalPillClamp(boxH * 0.17, 9.0, 10.5) * 2.0) * 0.5;
+    NSFont *titleFont = [NSFont systemFontOfSize:titleFontSz weight:NSFontWeightSemibold];
+    NSFont *subFont = [NSFont monospacedDigitSystemFontOfSize:subFontSz weight:NSFontWeightMedium];
+
+    CGFloat titleW = ceil([[self attributedTitleWithFont:titleFont] size].width);
+    CGFloat subW = ceil([[self attributedSubtitleWithFont:subFont] size].width);
+    CGFloat neededTextW = MAX(titleW, subW) + 6.0;
+    CGFloat rightMargin = MAX(11.0, round(inset * 1.10));
+    CGFloat barOffset = !self.accentBarLayer.hidden ? 8.0 : 2.0;
+
+    if (standalone) {
+        CGFloat icSz = floor(DKCalPillClamp(boxH - 4.0, 28.0, 56.0));
+        CGFloat icX = 3.0;
+        CGFloat totalW = 4.5 + icX + icSz + 4.0 + barOffset + neededTextW + rightMargin + 4.5;
+        CGFloat minW = MAX(eff * 2.95, 160.0);
+        CGFloat maxW = MAX(eff * 4.45, 252.0);
+        return DKCalPillClamp(ceil(totalW), minW, maxW);
+    } else {
+        CGFloat extW = 1.5 + barOffset + neededTextW + rightMargin + 7.0;
+        CGFloat minW = MAX(eff * 2.05, 118.0);
+        CGFloat maxW = MAX(eff * 3.55, 202.0);
+        return DKCalPillClamp(ceil(extW), minW, maxW);
+    }
 }
 
 - (void)layoutForPillRect:(CGRect)pillRect
@@ -304,9 +365,43 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
 
     BOOL isHorizontal = (orientation == DKOrientationBottom);
     CGFloat pad = MAX(2.0, round(inset * 0.45));
-    CGRect box = isHorizontal
-        ? CGRectInset(pillRect, -pad * 0.35, -pad * 0.10)
-        : CGRectInset(pillRect, -pad * 0.10, -pad * 0.35);
+    CGFloat vOut = pad * 0.10;
+    CGRect box;
+    if (isHorizontal) {
+        CGFloat leftIn, rightIn;
+        if (self.standaloneMode || CGRectIsEmpty(calendarTileRect)) {
+            CGFloat edgeIn = MIN(4.5, pillRect.size.width * 0.12);
+            leftIn = edgeIn;
+            rightIn = edgeIn;
+        } else {
+            BOOL iconOnLeft = (CGRectGetMidX(calendarTileRect) <= CGRectGetMidX(pillRect));
+            CGFloat iconIn = MIN(2.5, pillRect.size.width * 0.08);
+            CGFloat tailIn = MIN(4.5, pillRect.size.width * 0.12);
+            leftIn = iconOnLeft ? iconIn : tailIn;
+            rightIn = iconOnLeft ? tailIn : iconIn;
+        }
+        box = CGRectMake(pillRect.origin.x + leftIn,
+                         pillRect.origin.y - vOut,
+                         MAX(12.0, pillRect.size.width - leftIn - rightIn),
+                         pillRect.size.height + 2.0 * vOut);
+    } else {
+        CGFloat botIn, topIn;
+        if (self.standaloneMode || CGRectIsEmpty(calendarTileRect)) {
+            CGFloat edgeIn = MIN(4.5, pillRect.size.height * 0.12);
+            botIn = edgeIn;
+            topIn = edgeIn;
+        } else {
+            BOOL iconOnTop = (CGRectGetMidY(calendarTileRect) >= CGRectGetMidY(pillRect));
+            CGFloat iconIn = MIN(2.5, pillRect.size.height * 0.08);
+            CGFloat tailIn = MIN(4.5, pillRect.size.height * 0.12);
+            topIn = iconOnTop ? iconIn : tailIn;
+            botIn = iconOnTop ? tailIn : iconIn;
+        }
+        box = CGRectMake(pillRect.origin.x - vOut,
+                         pillRect.origin.y + botIn,
+                         pillRect.size.width + 2.0 * vOut,
+                         MAX(12.0, pillRect.size.height - botIn - topIn));
+    }
 
     self.bounds = CGRectMake(0.0, 0.0, box.size.width, box.size.height);
     self.position = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));
@@ -331,14 +426,12 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
     CGFloat subFontSz = round(DKCalPillClamp(minDim * 0.17, 9.0, 10.5) * 2.0) * 0.5;
     NSFont *titleFont = [NSFont systemFontOfSize:titleFontSz weight:NSFontWeightSemibold];
     NSFont *subFont = [NSFont monospacedDigitSystemFontOfSize:subFontSz weight:NSFontWeightMedium];
-    CGFloat titleH = ceil(titleFontSz * 1.30);
-    CGFloat subH = ceil(subFontSz * 1.30);
+    CGFloat titleH = ceil(titleFontSz * 1.38);
+    CGFloat subH = ceil(subFontSz * 1.34);
 
-    self.titleLayer.font = (__bridge CFTypeRef)titleFont;
-    self.titleLayer.fontSize = titleFontSz;
+    self.titleLayer.string = [self attributedTitleWithFont:titleFont];
     self.titleLayer.contentsScale = self.backingScale;
-    self.subtitleLayer.font = (__bridge CFTypeRef)subFont;
-    self.subtitleLayer.fontSize = subFontSz;
+    self.subtitleLayer.string = [self attributedSubtitleWithFont:subFont];
     self.subtitleLayer.contentsScale = self.backingScale;
 
     if (isHorizontal) {
@@ -348,8 +441,8 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
             regionStart = CGRectGetMaxX(localCal) + 4.0;
             self.standaloneIconLayer.hidden = YES;
         } else {
-            CGFloat icSz = floor(DKCalPillClamp(box.size.height - 14.0, 22.0, 44.0));
-            CGFloat icX = 8.0;
+            CGFloat icSz = floor(DKCalPillClamp(box.size.height - 4.0, 28.0, 56.0));
+            CGFloat icX = 3.0;
             CGFloat icY = floor((box.size.height - icSz) * 0.5);
             self.standaloneIconLayer.hidden = NO;
             self.standaloneIconLayer.frame = CGRectMake(icX, icY, icSz, icSz);
@@ -357,14 +450,17 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
             NSImage *calImg = [DKTrashMonitor calendarIconForDate:(self.referenceDate ?: NSDate.date) size:128.0];
             CGImageRef cg = [calImg CGImageForProposedRect:NULL context:nil hints:nil];
             self.standaloneIconLayer.contents = (__bridge id)cg;
-            regionStart = icX + icSz + 8.0;
+            regionStart = icX + icSz + 4.0;
         }
 
-        CGFloat rightMargin = MAX(9.0, round(inset * 0.90));
+        CGFloat rightMargin = MAX(11.0, round(inset * 1.10));
         CGFloat regionW = MAX(10.0, box.size.width - regionStart - rightMargin);
-        CGRect hitRect = CGRectMake(regionStart - 3.0, 4.0, regionW + 6.0, MAX(12.0, box.size.height - 8.0));
+        CGRect hitRect = self.standaloneMode
+            ? self.bounds
+            : CGRectMake(regionStart - 3.0, 2.0, regionW + 6.0, MAX(12.0, box.size.height - 4.0));
         self.contentHitRectLocal = hitRect;
-        self.hoverBackdropLayer.frame = hitRect;
+        self.hoverBackdropLayer.frame = self.bounds;
+        self.hoverBackdropLayer.cornerRadius = radius;
         self.hoverBackdropLayer.contentsScale = self.backingScale;
 
         BOOL hasBar = !self.accentBarLayer.hidden;
@@ -395,9 +491,12 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
             : (box.size.height - 8.0);
         CGFloat botMargin = MAX(6.0, round(inset * 0.85));
         CGFloat regionH = MAX(14.0, regionTop - botMargin);
-        CGRect hitRect = CGRectMake(4.0, botMargin, MAX(12.0, box.size.width - 8.0), regionH);
+        CGRect hitRect = self.standaloneMode
+            ? self.bounds
+            : CGRectMake(2.0, botMargin, MAX(12.0, box.size.width - 4.0), regionH);
         self.contentHitRectLocal = hitRect;
-        self.hoverBackdropLayer.frame = hitRect;
+        self.hoverBackdropLayer.frame = self.bounds;
+        self.hoverBackdropLayer.cornerRadius = radius;
 
         CGFloat stackH = titleH + 2.0 + subH;
         CGFloat stackY = floor(botMargin + (regionH - stackH) * 0.5);

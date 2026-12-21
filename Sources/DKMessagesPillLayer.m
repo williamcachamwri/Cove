@@ -239,9 +239,29 @@ static NSString *DKShortContactName(NSString *raw) {
 
     BOOL isHorizontal = (orientation == DKOrientationBottom);
     CGFloat pad = MAX(2.0, round(inset * 0.45));
-    CGRect box = isHorizontal
-        ? CGRectInset(pillRect, -pad * 0.35, -pad * 0.10)
-        : CGRectInset(pillRect, -pad * 0.10, -pad * 0.35);
+    CGFloat vOut = pad * 0.10;
+    CGRect box;
+    if (isHorizontal) {
+        BOOL iconOnLeft = CGRectIsEmpty(messagesTileRect) || (CGRectGetMidX(messagesTileRect) <= CGRectGetMidX(pillRect));
+        CGFloat iconIn = MIN(2.5, pillRect.size.width * 0.08);
+        CGFloat tailIn = MIN(4.5, pillRect.size.width * 0.12);
+        CGFloat leftIn = iconOnLeft ? iconIn : tailIn;
+        CGFloat rightIn = iconOnLeft ? tailIn : iconIn;
+        box = CGRectMake(pillRect.origin.x + leftIn,
+                         pillRect.origin.y - vOut,
+                         MAX(12.0, pillRect.size.width - leftIn - rightIn),
+                         pillRect.size.height + 2.0 * vOut);
+    } else {
+        BOOL iconOnTop = CGRectIsEmpty(messagesTileRect) || (CGRectGetMidY(messagesTileRect) >= CGRectGetMidY(pillRect));
+        CGFloat iconIn = MIN(2.5, pillRect.size.height * 0.08);
+        CGFloat tailIn = MIN(4.5, pillRect.size.height * 0.12);
+        CGFloat topIn = iconOnTop ? iconIn : tailIn;
+        CGFloat botIn = iconOnTop ? tailIn : iconIn;
+        box = CGRectMake(pillRect.origin.x - vOut,
+                         pillRect.origin.y + botIn,
+                         pillRect.size.width + 2.0 * vOut,
+                         MAX(12.0, pillRect.size.height - botIn - topIn));
+    }
 
     self.bounds = CGRectMake(0, 0, box.size.width, box.size.height);
     self.position = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));

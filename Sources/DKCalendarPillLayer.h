@@ -33,6 +33,10 @@ NS_ASSUME_NONNULL_BEGIN
            darkAppearance:(BOOL)dark
                     scale:(CGFloat)scale;
 
+- (CGFloat)preferredHorizontalWidthForTileSize:(CGFloat)effectiveTileSize
+                                     tileInset:(CGFloat)inset
+                                    standalone:(BOOL)standalone;
+
 - (BOOL)containsContentHitLocalPoint:(CGPoint)localPoint;
 
 @end

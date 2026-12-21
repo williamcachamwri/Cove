@@ -151,6 +151,7 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
 @property (nonatomic, assign) double marqueePauseRemaining;
 @property (nonatomic, assign) CGFloat marqueeOffset;
 @property (nonatomic, assign) double marqueeSpeedFactor; // smoothly eases 1.0 <-> 0.0 on pause (zero snap)
+@property (nonatomic, assign) NSInteger marqueeMaskState; // -1=uninitialized, 0=none, 1=rightOnly, 2=leftAndRight
 @property (nonatomic, assign) CGFloat lastCardHeight;
 @property (nonatomic, assign) CGFloat lastTitleFontSize;
 @property (nonatomic, assign, readwrite) CGRect cardFrameInSuperlayer;
@@ -255,6 +256,7 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         _marqueeFadeMask.startPoint = CGPointMake(0.0, 0.5);
         _marqueeFadeMask.endPoint = CGPointMake(1.0, 0.5);
         _marqueeFadeMask.actions = noAnim;
+        _marqueeMaskState = -1;
 
         _titleTrackLayer = [CALayer layer];
         _titleTrackLayer.actions = noAnim;
@@ -832,9 +834,13 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         CGFloat frac = (CGFloat)DKClampCG(elapsed / dur, 0.0, 1.0);
         CGFloat trackW = CGRectGetWidth(self.progressTrackLayer.bounds);
         CGFloat trackH = CGRectGetHeight(self.progressTrackLayer.bounds);
-        CGFloat fillW = (frac > 0.002) ? MAX(trackH, trackW * frac) : 0.0;
-        self.progressFillLayer.frame = CGRectMake(0, 0, fillW, trackH);
-        self.progressFillLayer.cornerRadius = trackH * 0.5;
+        CGFloat rawFillW = (frac > 0.002) ? MAX(trackH, trackW * frac) : 0.0;
+        CGFloat fillW = round(rawFillW * 2.0) * 0.5;
+        CGRect curFrame = self.progressFillLayer.frame;
+        if (fabs(curFrame.size.width - fillW) >= 0.49 || fabs(curFrame.size.height - trackH) >= 0.25) {
+            self.progressFillLayer.frame = CGRectMake(0, 0, fillW, trackH);
+            self.progressFillLayer.cornerRadius = trackH * 0.5;
+        }
     }
 }
 
@@ -847,6 +853,7 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     self.titleTextWidth = ceil(sz.width) + 2.0;
     self.marqueeNeeded = (self.marqueeAvailableWidth > 8.0 && self.titleTextWidth > self.marqueeAvailableWidth + 2.0);
     self.titleCloneLayer.hidden = !self.marqueeNeeded;
+    self.marqueeMaskState = -1;
 
     [self updateMarqueePositionsAndMask];
 }
@@ -864,32 +871,57 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     self.titlePrimaryLayer.frame = CGRectMake(-self.marqueeOffset, textY, w, textH);
     if (self.marqueeNeeded) {
         self.titleCloneLayer.frame = CGRectMake(-self.marqueeOffset + self.titleTextWidth + gap, textY, w, textH);
-        self.marqueeFadeMask.frame = self.marqueeClipLayer.bounds;
+        if (!CGRectEqualToRect(self.marqueeFadeMask.frame, self.marqueeClipLayer.bounds)) {
+            self.marqueeFadeMask.frame = self.marqueeClipLayer.bounds;
+        }
 
         CGFloat leftFade = (self.marqueeOffset > 1.0) ? 0.08 : 0.0;
-        CGColorRef clearC = [NSColor colorWithWhite:1.0 alpha:0.0].CGColor;
-        CGColorRef solidC = [NSColor colorWithWhite:1.0 alpha:1.0].CGColor;
-        if (leftFade > 0.0) {
-            self.marqueeFadeMask.colors = @[(__bridge id)clearC, (__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
-            self.marqueeFadeMask.locations = @[@0.0, @(leftFade), @0.86, @1.0];
-        } else {
-            self.marqueeFadeMask.colors = @[(__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
-            self.marqueeFadeMask.locations = @[@0.0, @0.84, @1.0];
+        NSInteger nextMaskState = (leftFade > 0.0) ? 2 : 1;
+        if (nextMaskState != self.marqueeMaskState) {
+            self.marqueeMaskState = nextMaskState;
+            CGColorRef clearC = [NSColor colorWithWhite:1.0 alpha:0.0].CGColor;
+            CGColorRef solidC = [NSColor colorWithWhite:1.0 alpha:1.0].CGColor;
+            if (nextMaskState == 2) {
+                self.marqueeFadeMask.colors = @[(__bridge id)clearC, (__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
+                self.marqueeFadeMask.locations = @[@0.0, @(leftFade), @0.86, @1.0];
+            } else {
+                self.marqueeFadeMask.colors = @[(__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
+                self.marqueeFadeMask.locations = @[@0.0, @0.84, @1.0];
+            }
         }
         if (self.marqueeClipLayer.mask != self.marqueeFadeMask) {
             self.marqueeClipLayer.mask = self.marqueeFadeMask;
         }
     } else {
         self.marqueeOffset = 0.0;
+        self.marqueeMaskState = 0;
         if (self.marqueeClipLayer.mask != nil) {
             self.marqueeClipLayer.mask = nil;
         }
     }
 }
 
+- (BOOL)isActivelyScrollingMarquee {
+    if (self.revealProgress < 0.85 || !self.snapshot || !self.marqueeNeeded) return NO;
+    BOOL isPlaying = self.snapshot.playing;
+    if (!isPlaying && self.marqueeSpeedFactor <= 0.005) return NO;
+    if (isPlaying && self.marqueePauseRemaining > 0.0 && self.marqueeSpeedFactor >= 0.995) return NO;
+    return YES;
+}
+
+- (BOOL)needsPeriodicVisualTick {
+    if (self.revealProgress < 0.05 || !self.snapshot) return NO;
+    BOOL isPlaying = self.snapshot.playing;
+    if (isPlaying) {
+        if (self.marqueeNeeded && self.revealProgress >= 0.85) return YES;
+        if (self.snapshot.duration > 0.5 || self.snapshot.elapsedTime > 0.5) return YES;
+    }
+    return (self.marqueeSpeedFactor > 0.005);
+}
+
 - (BOOL)tickVisualsWithDeltaSeconds:(double)dt {
     if (self.revealProgress < 0.05 || !self.snapshot) return NO;
-    if (dt <= 0.0 || dt > 0.1) dt = 1.0 / 60.0;
+    if (dt <= 0.0 || dt > 1.0) dt = 1.0 / 30.0;
 
     BOOL isPlaying = self.snapshot.playing;
     BOOL needsMoreFrames = NO;
@@ -947,11 +979,13 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     self.contentsScale = self.backingScale;
 
     BOOL isHorizontal = (orientation == DKOrientationBottom);
-    CGFloat crossPad = MAX(inset + 2.0, round(MIN(rect.size.width, rect.size.height) * 0.08));
-    CGFloat primaryPad = MIN(inset + 2.0, rect.size.width * 0.10);
+    // Match DKWeatherPillLayer, DKCalendarPillLayer & DKMessagesPillLayer vertical height, corner
+    // curvature, and outer inter-pill edge inset 1:1 so adjacent pills never touch or fuse.
+    CGFloat pad = MAX(2.0, round(inset * 0.45));
+    CGFloat edgeIn = MIN(4.5, (isHorizontal ? rect.size.width : rect.size.height) * 0.12);
     CGRect cardRect = isHorizontal
-        ? CGRectInset(self.bounds, primaryPad, crossPad)
-        : CGRectInset(self.bounds, crossPad, primaryPad);
+        ? CGRectMake(edgeIn, -pad * 0.10, MAX(2.0, rect.size.width - 2.0 * edgeIn), rect.size.height + pad * 0.20)
+        : CGRectMake(-pad * 0.10, edgeIn, rect.size.width + pad * 0.20, MAX(2.0, rect.size.height - 2.0 * edgeIn));
     if (cardRect.size.width < 2.0 || cardRect.size.height < 2.0) {
         self.cardLayer.frame = CGRectZero;
         self.cardFrameInSuperlayer = CGRectZero;
@@ -962,7 +996,7 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     self.cardLayer.frame = cardRect;
     self.cardLayer.contentsScale = self.backingScale;
     CGFloat minDim = MIN(cardRect.size.width, cardRect.size.height);
-    CGFloat cardRadius = round(DKClampCG(minDim * 0.27, 10.0, 16.0));
+    CGFloat cardRadius = round(DKClampCG(minDim * 0.28, 12.0, 18.0));
     self.cardLayer.cornerRadius = cardRadius;
     self.cardFrameInSuperlayer = CGRectOffset(cardRect, rect.origin.x, rect.origin.y);
     self.cardCornerRadius = cardRadius;
@@ -971,9 +1005,12 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     self.ambientTintLayer.frame = cardLocal;
     self.pauseCalmScrimLayer.frame = cardLocal;
 
-    // Anchor contentRootLayer at settled target aspect so spring reveal never squishes artwork or text
-    CGFloat fullW = isHorizontal ? MAX(cardRect.size.width, round(cardRect.size.height * 3.30)) : cardRect.size.width;
-    CGFloat fullH = isHorizontal ? cardRect.size.height : MAX(cardRect.size.height, round(cardRect.size.width * 2.35));
+    // Anchor contentRootLayer during spring reveal so opening/closing never squishes artwork or text,
+    // while settled cards match cardRect 1:1 so compressed widths never clip timestamp or heart icon.
+    CGFloat minRevealW = (self.revealProgress < 0.98) ? round(cardRect.size.height * 3.15) : 0.0;
+    CGFloat minRevealH = (self.revealProgress < 0.98) ? round(cardRect.size.width * 2.25) : 0.0;
+    CGFloat fullW = isHorizontal ? MAX(cardRect.size.width, minRevealW) : cardRect.size.width;
+    CGFloat fullH = isHorizontal ? cardRect.size.height : MAX(cardRect.size.height, minRevealH);
     CGRect rootRect = CGRectMake(floor((cardRect.size.width - fullW) * 0.5),
                                  floor((cardRect.size.height - fullH) * 0.5),
                                  fullW, fullH);
@@ -984,12 +1021,12 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
     CGFloat rootOriginY = cardRect.origin.y + rootRect.origin.y;
 
     if (isHorizontal) {
-        // 1. Concentric inset continuous-squircle album cover (zero bleed over text)
-        CGFloat artInset = round(DKClampCG(fullH * 0.09, 3.5, 5.0));
-        CGFloat artSize = MAX(18.0, fullH - 2.0 * artInset);
+        // 1. Concentric inset continuous-squircle album cover aligned with Weather & Calendar pill icons
+        CGFloat artInset = round(DKClampCG(fullH * 0.12, 5.5, 7.5));
+        CGFloat artSize = MAX(20.0, fullH - 2.0 * artInset);
         CGRect artFrame = CGRectMake(artInset, artInset, artSize, artSize);
         self.artworkContainer.frame = artFrame;
-        self.artworkContainer.cornerRadius = MAX(5.0, cardRadius - artInset);
+        self.artworkContainer.cornerRadius = MAX(6.0, cardRadius - artInset);
         self.artworkContainer.contentsScale = self.backingScale;
         self.artworkLayer.frame = self.artworkContainer.bounds;
         self.artworkLayer.contentsScale = self.backingScale;
