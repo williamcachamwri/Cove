@@ -17,6 +17,11 @@
 @property (nonatomic, strong, readonly) CALayer *standaloneIconLayer;
 @end
 
+@interface DKDockBarController (TooltipTestInspection)
+@property (nonatomic, strong, readonly) DKLabelWindow *labelWindow;
+- (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt;
+@end
+
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
     @autoreleasepool {
@@ -485,6 +490,8 @@ int main(int argc, const char *argv[]) {
             // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 9 tabs & steps
             NSWindow *sWin = [CoveSettingsBridge.shared createForTestingWithDockController:ctrl];
             assert(sWin != nil);
+            assert(sWin.titlebarAppearsTransparent == NO);
+            assert(sWin.toolbarStyle == NSWindowToolbarStyleUnified);
             for (NSInteger tab = 0; tab < 9; ++tab) {
                 [CoveSettingsBridge.shared selectTabIndex:tab];
             }
@@ -700,6 +707,27 @@ int main(int argc, const char *argv[]) {
             assert(grpTile != nil && grpTile.icon != nil && grpTile.icon.size.width > 10.0);
             [ctrl relayoutImmediate];
             NSRect grpScr = NSOffsetRect(grpTile.currentFrame, ctrl.dockWindow.frame.origin.x, ctrl.dockWindow.frame.origin.y);
+
+            // Hovering an App Group tile must immediately dismiss lingering hover previews and display
+            // the group's custom name in Cove's Liquid Glass tooltip, updating live when renamed.
+            [ctrl.windowPreviewController showPreviewForTile:appTile
+                                            anchorScreenRect:tileScr
+                                                 orientation:DKOrientationBottom
+                                                      screen:sc
+                                                     windows:@[w1]];
+            assert(ctrl.windowPreviewController.isVisible == YES);
+            NSPoint grpCenter = NSMakePoint(NSMidX(grpScr), NSMidY(grpScr));
+            [ctrl dockViewMouseMovedAtScreenPoint:grpCenter];
+            assert(ctrl.windowPreviewController.isVisible == NO);
+            assert(ctrl.labelWindow.isVisible == YES);
+            assert([ctrl.labelWindow.titleField.stringValue isEqualToString:@"Productivity"]);
+
+            assert([model renameGroupTile:grpTile toName:@"Creative Studio"] == YES);
+            assert([grpTile.label isEqualToString:@"Creative Studio"]);
+            assert([ctrl.labelWindow.titleField.stringValue isEqualToString:@"Creative Studio"]);
+            DKTileRecord *renamedRec = [grpTile toRecord];
+            assert([renamedRec.label isEqualToString:@"Creative Studio"]);
+            [ctrl.labelWindow hideTooltip];
 
             // Style 1: Glass Grid (11 apps -> 2 pages of 9 + 2, ALWAYS fixed iOS 3x3 Liquid Glass squircle!)
             [ctrl.appGroupController openGroupTile:grpTile

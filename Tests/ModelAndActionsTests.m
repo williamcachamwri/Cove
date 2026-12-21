@@ -1002,6 +1002,205 @@ static void testImportedRecentsAndLauncher(void) {
     assert([DKActions resolvedItemsForStackTile:[DKTile tileFromRecord:roundTrip]] != nil);
 }
 
+static void testMenuBarAndDockLifecycle(NSString *tempDir) {
+    NSString *suite = [@"com.william.cove.tests.menubar." stringByAppendingString:NSUUID.UUID.UUIDString];
+    DKPreferences *prefs = [[DKPreferences alloc] initWithDomain:suite];
+    [prefs load];
+    prefs.showRecents = YES;
+    prefs.persistentApps = @[];
+    prefs.persistentOthers = @[];
+    [prefs save];
+
+    // 1. Verify exact -[DockBar _isBackgroundString:] parity (Dock 14/15/26/27)
+    assert([DKDockModel isBackgroundApplicationTypeString:@"Foreground"] == NO);
+    assert([DKDockModel isBackgroundApplicationTypeString:@"UIElement"] == YES);
+    assert([DKDockModel isBackgroundApplicationTypeString:@"BackgroundOnly"] == YES);
+    assert([DKDockModel isBackgroundApplicationTypeString:@""] == YES);
+    assert([DKDockModel isBackgroundApplicationTypeString:nil] == YES);
+
+    // 2. Verify Info.plist 4-key background/UIElement inspection (NSBGOnly, LSBackgroundOnly, LSUIElement, NSUIElement)
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *bundlesRoot = [tempDir stringByAppendingPathComponent:@"menubar-bundles"];
+    [fm createDirectoryAtPath:bundlesRoot withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSString *(^makeBundle)(NSString *, NSDictionary *) = ^NSString *(NSString *name, NSDictionary *plist) {
+        NSString *appPath = [bundlesRoot stringByAppendingPathComponent:name];
+        NSString *contents = [appPath stringByAppendingPathComponent:@"Contents"];
+        [fm createDirectoryAtPath:contents withIntermediateDirectories:YES attributes:nil error:nil];
+        [plist writeToFile:[contents stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+        return appPath;
+    };
+
+    NSString *uiElemApp = makeBundle(@"Snapzy.app", @{ @"CFBundleIdentifier": @"com.test.snapzy", @"LSUIElement": @YES });
+    NSString *bgOnlyApp = makeBundle(@"Daemon.app", @{ @"CFBundleIdentifier": @"com.test.daemon", @"LSBackgroundOnly": @"1" });
+    NSString *nsUIApp   = makeBundle(@"LegacyUI.app", @{ @"CFBundleIdentifier": @"com.test.nsui", @"NSUIElement": @"true" });
+    NSString *nsBGApp   = makeBundle(@"LegacyBG.app", @{ @"CFBundleIdentifier": @"com.test.nsbg", @"NSBGOnly": @YES });
+    NSString *regularApp = makeBundle(@"Regular.app", @{ @"CFBundleIdentifier": @"com.test.regular", @"LSUIElement": @NO });
+
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:uiElemApp] == YES);
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:bgOnlyApp] == YES);
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:nsUIApp] == YES);
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:nsBGApp] == YES);
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:regularApp] == NO);
+
+    // 3. Verify stock Dock recent-locs filtering & menu-bar Recents exclusion
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/Applications/Safari.app"] == YES);
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/System/Applications/Notes.app"] == YES);
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/System/Applications/Utilities/Terminal.app"] == YES);
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/System/Library/CoreServices/Finder.app"] == NO);
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/tmp/NotInApps.app"] == NO);
+
+    assert([DKDockModel shouldKeepUnpinnedTileAsRecentWithPath:uiElemApp
+                                              bundleIdentifier:@"com.test.snapzy"
+                                                   showRecents:YES
+                                       hasOtherRunningSameBID:NO
+                                      transformedToBackground:NO
+                                            doNotAddToRecents:NO
+                                         enforceRecentLocations:NO] == NO);
+    assert([DKDockModel shouldKeepUnpinnedTileAsRecentWithPath:regularApp
+                                              bundleIdentifier:@"com.test.regular"
+                                                   showRecents:YES
+                                       hasOtherRunningSameBID:NO
+                                      transformedToBackground:YES
+                                            doNotAddToRecents:NO
+                                         enforceRecentLocations:NO] == NO);
+    assert([DKDockModel shouldKeepUnpinnedTileAsRecentWithPath:regularApp
+                                              bundleIdentifier:@"com.test.regular"
+                                                   showRecents:YES
+                                       hasOtherRunningSameBID:NO
+                                      transformedToBackground:NO
+                                            doNotAddToRecents:YES
+                                         enforceRecentLocations:NO] == NO);
+    assert([DKDockModel shouldKeepUnpinnedTileAsRecentWithPath:regularApp
+                                              bundleIdentifier:@"com.test.regular"
+                                                   showRecents:YES
+                                       hasOtherRunningSameBID:NO
+                                      transformedToBackground:NO
+                                            doNotAddToRecents:NO
+                                         enforceRecentLocations:NO] == YES);
+
+    // 4. Verify live UIElement <-> Foreground transitions on DKDockModel (1:1 Dock 14-27)
+    DKDockModel *model = [[DKDockModel alloc] initWithPreferences:prefs trashMonitor:nil observeSystem:NO];
+    [model rebuildFromPreferences];
+
+    // Background <-> Background (UIElement -> BackgroundOnly) is a strict no-op
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"BackgroundOnly"
+                                            pid:42420
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:1000.0];
+    assert([model tileForBundleIdentifier:@"com.test.snapzy"] == nil);
+
+    // Menu-bar app opens Settings -> UIElement -> Foreground: appears immediately, running=YES, NO launch bounce!
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"Foreground"
+                                            pid:42421
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:1100.0];
+    DKTile *transient = [model tileForBundleIdentifier:@"com.test.snapzy"];
+    assert(transient != nil);
+    assert(transient.pinned == NO);
+    assert(transient.running == YES);
+    assert(transient.launching == NO);
+    assert(transient.bounceMode == DKBounceModeNone);
+    assert(transient.processPID == 42421);
+    assert(transient.kind == DKTileKindApplication);
+
+    // Duplicate Foreground notification does not duplicate the Dock tile
+    NSUInteger countBeforeDup = model.allTiles.count;
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"Foreground"
+                                            pid:42421
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:1150.0];
+    assert(model.allTiles.count == countBeforeDup);
+
+    // Menu-bar app closes Settings -> Foreground -> UIElement: smoothly exits and NEVER pollutes Recents!
+    [model handleApplicationTypeChangedFromType:@"Foreground"
+                                         toType:@"UIElement"
+                                            pid:42421
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:1500.0];
+    assert([model hasExitingTiles] == YES);
+    assert([model pruneCompletedExitingTilesAtMs:2200.0] == YES);
+    assert([model tileForBundleIdentifier:@"com.test.snapzy"] == nil);
+    NSUInteger recentCount = 0;
+    for (DKTile *t in model.allTiles) {
+        if (t.kind == DKTileKindRecentApp) recentCount++;
+    }
+    assert(recentCount == 0);
+
+    // 5. Pinned menu-bar app lights up indicator on Foreground and clears indicator on UIElement without removing tile
+    DKTile *pinnedMenuApp = [model addFileURL:[NSURL fileURLWithPath:uiElemApp] atOverallIndex:0];
+    assert(pinnedMenuApp != nil && pinnedMenuApp.pinned == YES);
+    assert(pinnedMenuApp.running == NO);
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"Foreground"
+                                            pid:42422
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:2500.0];
+    assert(pinnedMenuApp.running == YES);
+    assert(pinnedMenuApp.processPID == 42422);
+    assert(pinnedMenuApp.bounceMode == DKBounceModeNone);
+    [model handleApplicationTypeChangedFromType:@"Foreground"
+                                         toType:@"UIElement"
+                                            pid:42422
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:2600.0];
+    assert(pinnedMenuApp.running == NO);
+    assert(pinnedMenuApp.processPID == 0);
+    assert([model tileForBundleIdentifier:@"com.test.snapzy"] == pinnedMenuApp);
+
+    // 6. App Group containing a menu-bar app lights up & clears running indicator cleanly
+    assert([model removeTile:pinnedMenuApp]);
+    DKTileRecord *grpRec = [[DKTileRecord alloc] init];
+    grpRec.kind = DKTileKindApplication;
+    grpRec.path = uiElemApp;
+    grpRec.bundleIdentifier = @"com.test.snapzy";
+    grpRec.label = @"Snapzy";
+    DKTile *grp = [model createAppGroupNamed:@"Menu Bar Tools" withApps:@[grpRec] atPinnedIndex:0 style:DKAppGroupOpenStyleDefault];
+    assert(grp != nil && grp.running == NO);
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"Foreground"
+                                            pid:42423
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:2700.0];
+    assert(grp.running == YES);
+    [model handleApplicationTypeChangedFromType:@"Foreground"
+                                         toType:@"UIElement"
+                                            pid:42423
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:2800.0];
+    assert(grp.running == NO);
+
+    [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
+    printf("MenuBarAndDockLifecycleTests: ALL PASSED\n");
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSString *dir = (argc > 1)
@@ -1010,6 +1209,7 @@ int main(int argc, const char *argv[]) {
         [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
         testPreferencesAndModel(dir);
         testImportedRecentsAndLauncher();
+        testMenuBarAndDockLifecycle(dir);
     }
     return 0;
 }
