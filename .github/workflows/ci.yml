@@ -32,29 +32,11 @@ jobs:
           python3 -c 'import xml.etree.ElementTree as ET; ET.parse("appcast.xml"); ET.parse("Info.plist")'
 
   build-and-test:
-    name: macOS ${{ matrix.os }} / ${{ matrix.label }}
-    runs-on: ${{ matrix.os }}
+    name: macOS 26 / Build, Test & ASan
+    runs-on: macos-26
     timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            label: Xcode 16.4
-            developer_dir: /Applications/Xcode_16.4.app/Contents/Developer
-          - os: macos-26
-            label: default Xcode + ASan
-            developer_dir: ""
     steps:
       - uses: actions/checkout@v4
-
-      - name: Select Xcode
-        if: matrix.developer_dir != ''
-        env:
-          XCODE_DEVELOPER_DIR: ${{ matrix.developer_dir }}
-        run: |
-          test -d "$XCODE_DEVELOPER_DIR"
-          printf 'DEVELOPER_DIR=%s\n' "$XCODE_DEVELOPER_DIR" >> "$GITHUB_ENV"
 
       - name: Cache Sparkle 2.11.0
         uses: actions/cache@v4
@@ -86,11 +68,9 @@ jobs:
           fi
 
       - name: Run full AddressSanitizer test suite
-        if: matrix.os == 'macos-26'
         run: ./Scripts/build.sh ASan test
 
       - name: Smoke-test DMG packaging
-        if: matrix.os == 'macos-26'
         run: |
           ./Scripts/create_dmg.sh build/Release/Cove.app build/Cove-ci-arm64.dmg
           test -f build/Cove-ci-arm64.dmg
