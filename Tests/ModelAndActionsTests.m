@@ -1275,6 +1275,13 @@ static void testTrashDropAndAntiTrashAppGroup(NSString *tempDir) {
     }
 
     [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
+    // Verify workspaces-auto-swoosh helper & SymbolicHotKey desktop mapping (1..16 -> 118..133)
+    assert([DKActions symbolicHotKeyIDForDesktopIndex:1] == 118);
+    assert([DKActions symbolicHotKeyIDForDesktopIndex:8] == 125);
+    assert([DKActions symbolicHotKeyIDForDesktopIndex:16] == 133);
+    assert([DKActions symbolicHotKeyIDForDesktopIndex:0] == -1);
+    assert([DKActions symbolicHotKeyIDForDesktopIndex:17] == -1);
+    (void)[DKActions systemAutoSwooshSpacesEnabled];
     printf("TrashDropAndAntiTrashAppGroupTests: ALL PASSED\n");
 }
 

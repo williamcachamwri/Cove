@@ -49,6 +49,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)handleFileDrop:(NSArray<NSURL *> *)fileURLs ontoTile:(DKTile *)tile confirmTrash:(BOOL)confirmTrash;
 + (BOOL)isProtectedTrashURL:(NSURL *)url;
 + (BOOL)applicationAtURL:(NSURL *)appURL canOpenFileURLs:(NSArray<NSURL *> *)fileURLs;
++ (BOOL)systemAutoSwooshSpacesEnabled;
++ (int32_t)symbolicHotKeyIDForDesktopIndex:(NSInteger)desktopIndex;
 
 // Execute any DKMenuCommand tag directly (also used by unit tests)
 - (BOOL)executeCommand:(DKMenuCommand)command forTile:(nullable DKTile *)tile;
