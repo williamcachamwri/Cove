@@ -212,6 +212,13 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 #pragma mark - DKDockBarController
 
+typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
+    DKDraggedWidgetPillNone       = 0,
+    DKDraggedWidgetPillMiniPlayer = 1,
+    DKDraggedWidgetPillWeather    = 2,
+    DKDraggedWidgetPillCalendar   = 3,
+};
+
 @interface DKDockBarController () <DKDockHostViewDelegate>
 @property (nonatomic, strong, readwrite) DKDockModel *model;
 @property (nonatomic, strong, readwrite) DKActions *actions;
@@ -219,6 +226,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, readwrite) DKAppGroupController *appGroupController;
 @property (nonatomic, strong, readwrite) DKWindowPreviewController *windowPreviewController;
 @property (nonatomic, strong, readwrite) DKCalendarPeekController *calendarPeekController;
+@property (nonatomic, strong, readwrite) DKWeatherMonitor *weatherMonitor;
+@property (nonatomic, strong, readwrite) DKWeatherPeekController *weatherPeekController;
 @property (nonatomic, strong, readwrite) DKDropShelfController *dropShelfController;
 @property (nonatomic, strong, readwrite) DKSystemObserver *systemObserver;
 @property (nonatomic, strong, readwrite) DKNowPlayingMonitor *nowPlayingMonitor;
@@ -226,6 +235,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, readwrite) DKMessagesMonitor *messagesMonitor;
 @property (nonatomic, strong, readwrite) DKMessagesPillLayer *messagesPillLayer;
 @property (nonatomic, strong, readwrite) DKCalendarPillLayer *calendarPillLayer;
+@property (nonatomic, strong, readwrite) DKWeatherPillLayer *weatherPillLayer;
 @property (nonatomic, strong, readwrite) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readwrite) NSPanel *dockWindow;
 @property (nonatomic, strong) DKDockHostView *hostView;
@@ -233,6 +243,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong) DKTilesOverlayView *widgetGlassHostView;
 @property (nonatomic, strong, nullable) DKGlassFloorView *messagesGlassView;
 @property (nonatomic, strong, nullable) DKGlassFloorView *calendarGlassView;
+@property (nonatomic, strong, nullable) DKGlassFloorView *weatherGlassView;
 @property (nonatomic, strong, nullable) DKGlassFloorView *miniPlayerGlassView;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DKGlassFloorView *> *appGroupGlassViews;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DKGlassFloorView *> *iconGlassViews;
@@ -248,6 +259,9 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign) double miniPlayerSpringVel;
 @property (nonatomic, assign) double miniPlayerTarget;
 @property (nonatomic, assign) double lastFrameTimeSec;
+@property (nonatomic, strong, nullable) NSTimer *miniPlayerVisualTimer;
+@property (nonatomic, assign) double lastMiniPlayerVisualTickSec;
+@property (nonatomic, assign) BOOL miniPlayerVisualTimerHighRate;
 @property (nonatomic, assign, readwrite) CGRect miniPlayerCurrentFrame;
 @property (nonatomic, assign) BOOL pointerInsideMiniPlayer;
 @property (nonatomic, assign) BOOL lastMiniPlayerWasPlaying;
@@ -274,6 +288,20 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, assign, readwrite) CGRect calendarPillCurrentFrame;
 @property (nonatomic, assign) BOOL pointerInsideCalendarPill;
 @property (nonatomic, assign) BOOL calendarPillPressed;
+
+// Inline Weather capsule spring reveal/collapse & interaction state
+@property (nonatomic, assign) double weatherPillSpringPos;
+@property (nonatomic, assign) double weatherPillSpringVel;
+@property (nonatomic, assign) double weatherPillTarget;
+@property (nonatomic, assign, readwrite) CGRect weatherPillCurrentFrame;
+@property (nonatomic, assign) BOOL pointerInsideWeatherPill;
+@property (nonatomic, assign) BOOL weatherPillPressed;
+@property (nonatomic, assign) BOOL messagesPillBodyPressed;
+@property (nonatomic, assign) DKDraggedWidgetPill draggedWidgetPill;
+@property (nonatomic, assign) BOOL draggingWidgetAttachedTile;
+@property (nonatomic, assign) NSUInteger lastMPInsertIdx;
+@property (nonatomic, assign) NSUInteger lastCalStandaloneInsertIdx;
+@property (nonatomic, assign) NSUInteger lastWeatherStandaloneInsertIdx;
 
 // Live system observer snapshots (badges + progress + modal/attention bounce PIDs)
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByBundleID;
@@ -343,6 +371,8 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, nullable) NSTimer *stackHoverDismissTimer;
 @property (nonatomic, strong, nullable) NSTimer *calendarPeekDwellTimer;
 @property (nonatomic, strong, nullable) NSTimer *calendarPeekDismissTimer;
+@property (nonatomic, strong, nullable) NSTimer *weatherPeekDwellTimer;
+@property (nonatomic, strong, nullable) NSTimer *weatherPeekDismissTimer;
 @property (nonatomic, strong, nullable) id globalMouseMonitor;
 @property (nonatomic, strong, nullable) id localMouseMonitor;
 @property (nonatomic, assign) BOOL autoHideRevealed;
@@ -350,6 +380,7 @@ static void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @property (nonatomic, strong, nullable) NSTimer *fullscreenPollTimer;
 @property (nonatomic, assign) BOOL previewOpenFreeze;
 @property (nonatomic, assign) BOOL calendarPeekOpenFreeze;
+@property (nonatomic, assign) BOOL weatherPeekOpenFreeze;
 
 // Spring-loading (Dock.app DragController + DRAGTimerInfo + SystemSpringingPreferencesMonitor)
 @property (nonatomic, assign, readwrite) BOOL springingEnabled;
@@ -865,6 +896,55 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             [s relayoutImmediate];
         };
 
+        _weatherMonitor = [[DKWeatherMonitor alloc] init];
+        _weatherMonitor.delegate = self;
+        _weatherMonitor.tempUnit = model.preferences.weatherTempUnit;
+        [_weatherMonitor applyCustomCity:(model.preferences.weatherCustomCity ?: @"")
+                                latitude:model.preferences.weatherCustomLatitude
+                               longitude:model.preferences.weatherCustomLongitude];
+
+        _weatherPeekController = [[DKWeatherPeekController alloc] init];
+        _weatherPeekController.tempUnit = model.preferences.weatherTempUnit;
+        _weatherPeekController.onVisibilityChanged = ^(BOOL visible) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (visible) {
+                [s.labelWindow hideTooltip];
+                [s.autoHideGraceTimer invalidate];
+                s.autoHideGraceTimer = nil;
+            } else {
+                s.weatherPeekOpenFreeze = NO;
+                if (!s.isMagnificationFrozen) {
+                    [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
+                } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
+                    [s scheduleAutoHideIfNeeded];
+                }
+            }
+        };
+        _weatherPeekController.onPointerEntered = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s.weatherPeekDismissTimer invalidate];
+            s.weatherPeekDismissTimer = nil;
+            [s.autoHideGraceTimer invalidate];
+            s.autoHideGraceTimer = nil;
+            if (!s.weatherPeekOpenFreeze) {
+                s.weatherPeekOpenFreeze = YES;
+                [s freezeFisheyeInPlaceAtScreenPoint:s.lastScreenMouse];
+            }
+        };
+        _weatherPeekController.onPointerExited = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.weatherPeekOpenFreeze = NO;
+            [s scheduleWeatherPeekDismiss];
+        };
+        _weatherPeekController.onRequestRefresh = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s.weatherMonitor refreshNow];
+        };
+
         _dropShelfController = [[DKDropShelfController alloc] init];
         _dropShelfController.enabled = model.preferences.showDropShelf;
         _dropShelfController.dockFloorScreenRectProvider = ^NSRect {
@@ -910,6 +990,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         _calendarPillLayer = [[DKCalendarPillLayer alloc] init];
         _calendarPillLayer.hidden = YES;
         _calendarPillLayer.zPosition = -1.0;
+        _weatherPillLayer = [[DKWeatherPillLayer alloc] init];
+        _weatherPillLayer.hidden = YES;
+        _weatherPillLayer.zPosition = -1.0;
         _hoveredMessagesAvatarIndex = -1;
         _pressedMessagesAvatarIndex = -1;
         _labelWindow = [[DKLabelWindow alloc] init];
@@ -935,9 +1018,11 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         [self createDockWindow];
         [self.hostView.tilesContainerLayer addSublayer:_messagesPillLayer];
         [self.hostView.tilesContainerLayer addSublayer:_calendarPillLayer];
+        [self.hostView.tilesContainerLayer addSublayer:_weatherPillLayer];
         [self.hostView.tilesContainerLayer addSublayer:_miniPlayerLayer];
         [self setupDisplayLink];
         [self syncCalendarWidgetState];
+        [self syncWeatherWidgetState];
     }
     return self;
 }
@@ -1004,6 +1089,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         self.calendarGlassView = calGlass;
         self.calendarPillLayer.usesExternalLiquidGlass = YES;
 
+        DKGlassFloorView *weatherGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
+        weatherGlass.glassStyle = DKGlassStyleLiquidSquircle;
+        weatherGlass.hidden = YES;
+        [glassHost addSubview:weatherGlass];
+        self.weatherGlassView = weatherGlass;
+        self.weatherPillLayer.usesExternalLiquidGlass = YES;
+
         DKGlassFloorView *mpGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
         mpGlass.glassStyle = DKGlassStyleLiquidSquircle;
         mpGlass.hidden = YES;
@@ -1021,6 +1113,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 }
 
 - (void)wakeupAnimationLoop {
+    [self stopMiniPlayerVisualTimer];
     if (self.displayLink && self.displayLink.paused) {
         self.lastFrameTimeSec = CACurrentMediaTime() - (1.0 / 120.0);
         self.displayLink.paused = NO;
@@ -1031,6 +1124,61 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     if (self.displayLink && !self.displayLink.paused) {
         self.displayLink.paused = YES;
     }
+}
+
+- (void)stopMiniPlayerVisualTimer {
+    [self.miniPlayerVisualTimer invalidate];
+    self.miniPlayerVisualTimer = nil;
+    self.miniPlayerVisualTimerHighRate = NO;
+}
+
+// Lightweight passive Mini Player visual ticker decoupled from 120Hz Dock layout:
+// runs at 30fps ONLY while a long title marquee is actively translating pixels, drops to 2Hz
+// during marquee loop pauses or short titles, and stops completely (0Hz) when paused or asleep.
+- (void)syncMiniPlayerVisualTimer {
+    if (self.systemAsleepOrLocked ||
+        (self.displayLink && !self.displayLink.paused) ||
+        ![self.miniPlayerLayer needsPeriodicVisualTick]) {
+        [self stopMiniPlayerVisualTimer];
+        return;
+    }
+    BOOL highRate = [self.miniPlayerLayer isActivelyScrollingMarquee];
+    if (self.miniPlayerVisualTimer && self.miniPlayerVisualTimerHighRate == highRate) {
+        return;
+    }
+    [self.miniPlayerVisualTimer invalidate];
+    self.miniPlayerVisualTimer = nil;
+    self.miniPlayerVisualTimerHighRate = highRate;
+    self.lastMiniPlayerVisualTickSec = CACurrentMediaTime();
+
+    NSTimeInterval interval = highRate ? (1.0 / 30.0) : 0.50;
+    __weak typeof(self) weakSelf = self;
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(NSTimer * _Nonnull t) {
+        (void)t;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.systemAsleepOrLocked) {
+            [s stopMiniPlayerVisualTimer];
+            return;
+        }
+        if (s.displayLink && !s.displayLink.paused) {
+            [s stopMiniPlayerVisualTimer];
+            return;
+        }
+        double nowSec = CACurrentMediaTime();
+        double dt = (s.lastMiniPlayerVisualTickSec > 0.0) ? (nowSec - s.lastMiniPlayerVisualTickSec) : interval;
+        s.lastMiniPlayerVisualTickSec = nowSec;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        BOOL stillNeeds = [s.miniPlayerLayer tickVisualsWithDeltaSeconds:dt];
+        [CATransaction commit];
+        if (!stillNeeds) {
+            [s stopMiniPlayerVisualTimer];
+        } else if ([s.miniPlayerLayer isActivelyScrollingMarquee] != s.miniPlayerVisualTimerHighRate) {
+            [s syncMiniPlayerVisualTimer];
+        }
+    }];
+    timer.tolerance = highRate ? 0.008 : 0.12;
+    self.miniPlayerVisualTimer = timer;
 }
 
 - (nullable NSScreen *)screenAtPoint:(NSPoint)screenPt {
@@ -1071,6 +1219,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         [self.dropShelfController startMonitoring];
     }
     [self syncCalendarWidgetState];
+    [self syncWeatherWidgetState];
     [self syncTileSublayers];
     [self syncFolderProgressSubscribers];
     [self relayoutImmediate];
@@ -1124,10 +1273,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(spaceOrAppChangedForFullscreen:) name:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(spaceOrAppChangedForFullscreen:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
         __weak typeof(self) weakFS = self;
-        self.fullscreenPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.6 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        // Event-driven via ActiveSpaceDidChange / DidActivateApplication with a low-power 3.0s safety fallback.
+        self.fullscreenPollTimer = [NSTimer scheduledTimerWithTimeInterval:3.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
             (void)timer;
-            [weakFS refreshFullscreenState];
+            __strong typeof(weakFS) s = weakFS;
+            if (!s || s.systemAsleepOrLocked || !s.model.preferences.hideInFullscreen) return;
+            [s refreshFullscreenState];
         }];
+        self.fullscreenPollTimer.tolerance = 0.6;
         [self refreshFullscreenState];
     }
 
@@ -1181,6 +1334,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
 - (void)stop {
     [self sleepAnimationLoopIfIdle];
+    [self stopMiniPlayerVisualTimer];
     [self.autoShowDelayTimer invalidate];
     self.autoShowDelayTimer = nil;
     [self.autoHideGraceTimer invalidate];
@@ -1199,6 +1353,10 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.calendarPeekDwellTimer = nil;
     [self.calendarPeekDismissTimer invalidate];
     self.calendarPeekDismissTimer = nil;
+    [self.weatherPeekDwellTimer invalidate];
+    self.weatherPeekDwellTimer = nil;
+    [self.weatherPeekDismissTimer invalidate];
+    self.weatherPeekDismissTimer = nil;
     [self.twoFingerSafetyTimer invalidate];
     self.twoFingerSafetyTimer = nil;
     [self.longPressMenuTimer invalidate];
@@ -1218,6 +1376,10 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.appGroupOpenFreeze = NO;
     self.previewOpenFreeze = NO;
     self.calendarPeekOpenFreeze = NO;
+    self.weatherPeekOpenFreeze = NO;
+    self.draggedWidgetPill = DKDraggedWidgetPillNone;
+    self.draggingWidgetAttachedTile = NO;
+    self.messagesPillBodyPressed = NO;
     [self teardownTileDragWindow];
     if (self.globalMouseMonitor) {
         [NSEvent removeMonitor:self.globalMouseMonitor];
@@ -1242,6 +1404,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self.windowPreviewController dismissAnimated:NO];
     [self.calendarPeekController stopInlineMonitoring];
     [self.calendarPeekController dismissAnimated:NO];
+    [self.weatherMonitor stop];
+    [self.weatherPeekController dismissAnimated:NO];
     [self.dropShelfController stopMonitoring];
     [self.dropShelfController dismissAnimated:NO];
     [self.stackController dismiss];
@@ -1273,10 +1437,15 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self.labelWindow hideTooltip];
     [self.windowPreviewController dismissAnimated:NO];
     [self.calendarPeekController dismissAnimated:NO];
+    [self.weatherPeekController dismissAnimated:NO];
     [self.stackController dismiss];
     [self.appGroupController dismissAnimated:NO];
     [self.dropShelfController dismissAnimated:NO];
+    [self sleepAnimationLoopIfIdle];
+    [self stopMiniPlayerVisualTimer];
     [self.model setLiveClockPaused:YES];
+    self.systemObserver.paused = YES;
+    self.weatherMonitor.paused = YES;
 }
 
 - (void)handleSystemDidWake:(nullable NSNotification *)note {
@@ -1290,11 +1459,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         if (!s) return;
         s.wakeRecoveryQueued = NO;
         if (s.systemAsleepOrLocked) return;
+        s.systemObserver.paused = NO;
         [s.model setLiveClockPaused:NO];
         [s.model recoverAfterSystemWake];
         [s.windowMinimizeManager recoverAfterSystemWake];
         [s.nowPlayingMonitor recoverAfterSystemWake];
         [s.messagesMonitor recoverAfterSystemWake];
+        [s.weatherMonitor recoverAfterSystemWake];
         [DKIconAppearanceMonitor.sharedMonitor recoverAfterSystemWake];
         if (s.model.preferences.showCalendarWidget &&
             s.model.preferences.calendarDisplayStyle == DKCalendarDisplayStyleInlineDock) {
@@ -1302,6 +1473,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
         [s syncFolderProgressSubscribers];
         [s screenOrAppearanceChanged:nil];
+        [s syncMiniPlayerVisualTimer];
     });
 }
 
@@ -1318,6 +1490,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self.messagesGlassView refreshOptics];
     self.calendarGlassView.darkAppearance = dark;
     [self.calendarGlassView refreshOptics];
+    self.weatherGlassView.darkAppearance = dark;
+    [self.weatherGlassView refreshOptics];
     self.miniPlayerGlassView.darkAppearance = dark;
     [self.miniPlayerGlassView refreshOptics];
     DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
@@ -1347,6 +1521,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     if (self.calendarPillLayer) {
         [wanted addObject:self.calendarPillLayer];
     }
+    if (self.weatherPillLayer) {
+        [wanted addObject:self.weatherPillLayer];
+    }
     if (self.keyboardFocusRingLayer) {
         [wanted addObject:self.keyboardFocusRingLayer];
     }
@@ -1358,6 +1535,12 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     }
     if (self.messagesPillLayer && self.messagesPillLayer.superlayer != self.hostView.tilesContainerLayer) {
         [self.hostView.tilesContainerLayer addSublayer:self.messagesPillLayer];
+    }
+    if (self.calendarPillLayer && self.calendarPillLayer.superlayer != self.hostView.tilesContainerLayer) {
+        [self.hostView.tilesContainerLayer addSublayer:self.calendarPillLayer];
+    }
+    if (self.weatherPillLayer && self.weatherPillLayer.superlayer != self.hostView.tilesContainerLayer) {
+        [self.hostView.tilesContainerLayer addSublayer:self.weatherPillLayer];
     }
     BOOL dark = [self isDarkAppearance];
     BOOL nativeGlass = self.floorView.usesNativeGlassEffectView;
@@ -1560,7 +1743,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 #pragma mark - Exact Apple Fisheye, Freeze & Autohide Transitions
 
 - (BOOL)isMagnificationFrozen {
-    return self.contextMenuOpen || self.twoFingerTouchActive || self.stackOpenFreeze || self.appGroupOpenFreeze || self.previewOpenFreeze || self.calendarPeekOpenFreeze;
+    return self.contextMenuOpen || self.twoFingerTouchActive || self.stackOpenFreeze || self.appGroupOpenFreeze || self.previewOpenFreeze || self.calendarPeekOpenFreeze || self.weatherPeekOpenFreeze;
 }
 
 - (float)currentFishStrength {
@@ -1595,6 +1778,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     [self cancelHoverOverlayTimers];
     [self.windowPreviewController dismissAnimated:NO];
     [self.calendarPeekController dismissAnimated:NO];
+    [self.weatherPeekController dismissAnimated:NO];
     [self freezeFisheyeInPlaceAtScreenPoint:screenPt];
     [self.labelWindow hideTooltip];
     self.hoveredTile = nil;
@@ -1713,6 +1897,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         y0 = MIN(y0, winF.origin.y + CGRectGetMinY(cf) - 2.0);
         y1 = MAX(y1, winF.origin.y + CGRectGetMaxY(cf) + 2.0);
     }
+    if (self.weatherPillSpringPos > 0.1 && !CGRectIsEmpty(self.weatherPillCurrentFrame)) {
+        CGRect wf = self.weatherPillCurrentFrame;
+        x0 = MIN(x0, winF.origin.x + CGRectGetMinX(wf) - 2.0);
+        x1 = MAX(x1, winF.origin.x + CGRectGetMaxX(wf) + 2.0);
+        y0 = MIN(y0, winF.origin.y + CGRectGetMinY(wf) - 2.0);
+        y1 = MAX(y1, winF.origin.y + CGRectGetMaxY(wf) + 2.0);
+    }
     return NSMakeRect(x0, y0, MAX(0.0, x1 - x0), MAX(0.0, y1 - y0));
 }
 
@@ -1721,11 +1912,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         return NO;
     }
     if (self.draggedTile != nil ||
+        self.draggedWidgetPill != DKDraggedWidgetPillNone ||
         self.draggingSeparatorResize ||
         self.pressedTile != nil ||
         self.miniPlayerPressedRegion != DKMiniPlayerHitNone ||
         self.pressedMessagesAvatarIndex >= 0 ||
+        self.messagesPillBodyPressed ||
         self.calendarPillPressed ||
+        self.weatherPillPressed ||
         self.contextMenuOpen) {
         return YES;
     }
@@ -1809,20 +2003,38 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                              fabs(b.size.height - screenQ.size.height) <= 2.0);
         if (!coversScreen) continue;
 
-        NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:ownerPID];
-        NSString *bid = owner.bundleIdentifier ?: @"";
-        if ([bid isEqualToString:@"com.apple.dock"] ||
-            [bid isEqualToString:@"com.apple.loginwindow"] ||
-            [bid isEqualToString:@"com.apple.WindowManager"] ||
-            [bid isEqualToString:@"com.apple.controlcenter"] ||
-            [bid isEqualToString:@"com.apple.systemuiserver"] ||
-            [bid isEqualToString:@"com.apple.notificationcenterui"] ||
-            [bid isEqualToString:@"com.apple.screencaptureui"]) {
+        // Filter stock WindowServer/system shells by kCGWindowOwnerName first (zero LaunchServices IPC!)
+        NSString *ownerName = [w[(id)kCGWindowOwnerName] isKindOfClass:[NSString class]] ? w[(id)kCGWindowOwnerName] : @"";
+        if ([ownerName isEqualToString:@"Dock"] ||
+            [ownerName isEqualToString:@"Window Server"] ||
+            [ownerName isEqualToString:@"WindowManager"] ||
+            [ownerName isEqualToString:@"Control Center"] ||
+            [ownerName isEqualToString:@"SystemUIServer"] ||
+            [ownerName isEqualToString:@"Notification Center"] ||
+            [ownerName isEqualToString:@"loginwindow"] ||
+            [ownerName isEqualToString:@"ScreenCapture"]) {
             continue;
         }
-        if ([bid isEqualToString:@"com.apple.finder"]) {
+        if ([ownerName isEqualToString:@"Finder"]) {
             NSString *winName = [w[(id)kCGWindowName] isKindOfClass:[NSString class]] ? w[(id)kCGWindowName] : @"";
             if (!front || front.processIdentifier != ownerPID || winName.length == 0) {
+                continue;
+            }
+        }
+        // Only fall back to NSRunningApplication for non-frontmost ambiguous processes
+        if (!front || front.processIdentifier != ownerPID) {
+            NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:ownerPID];
+            NSString *bid = owner.bundleIdentifier ?: @"";
+            if ([bid isEqualToString:@"com.apple.dock"] ||
+                [bid isEqualToString:@"com.apple.loginwindow"] ||
+                [bid isEqualToString:@"com.apple.WindowManager"] ||
+                [bid isEqualToString:@"com.apple.controlcenter"] ||
+                [bid isEqualToString:@"com.apple.systemuiserver"] ||
+                [bid isEqualToString:@"com.apple.notificationcenterui"] ||
+                [bid isEqualToString:@"com.apple.screencaptureui"]) {
+                continue;
+            }
+            if ([bid isEqualToString:@"com.apple.finder"]) {
                 continue;
             }
         }
@@ -1836,6 +2048,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 - (void)spaceOrAppChangedForFullscreen:(NSNotification *)note {
     (void)note;
     [self refreshFullscreenState];
+    // One follow-up check catches macOS animated Space fullscreen transitions without tight polling
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.systemAsleepOrLocked || !s.model.preferences.hideInFullscreen) return;
+        [s refreshFullscreenState];
+    });
 }
 
 - (void)refreshFullscreenState {
@@ -1946,6 +2165,10 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.calendarPeekDwellTimer = nil;
     [self.calendarPeekDismissTimer invalidate];
     self.calendarPeekDismissTimer = nil;
+    [self.weatherPeekDwellTimer invalidate];
+    self.weatherPeekDwellTimer = nil;
+    [self.weatherPeekDismissTimer invalidate];
+    self.weatherPeekDismissTimer = nil;
 }
 
 - (BOOL)isCalendarTile:(nullable DKTile *)tile {
@@ -2009,6 +2232,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     if (self.windowPreviewController.isVisible) {
         [self.windowPreviewController dismissAnimated:NO];
     }
+    if (self.weatherPeekController.isVisible) {
+        [self.weatherPeekController dismissAnimated:NO];
+    }
     if (self.stackController.isExpanded && self.stackController.openedByHover) {
         [self.stackController dismissAnimated:YES];
     }
@@ -2030,6 +2256,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.calendarPeekController.showLunarDate = self.model.preferences.calendarShowLunarDate;
     if (self.windowPreviewController.isVisible) {
         [self.windowPreviewController dismissAnimated:NO];
+    }
+    if (self.weatherPeekController.isVisible) {
+        [self.weatherPeekController dismissAnimated:NO];
     }
     [self.labelWindow hideTooltip];
     [self.calendarPeekController showForTile:tile
@@ -2084,6 +2313,163 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             return;
         }
         [s.calendarPeekController dismissAnimated:YES];
+    }];
+}
+
+#pragma mark - Weather Inline Pill & Liquid Glass Popover
+
+- (BOOL)isWeatherTile:(nullable DKTile *)tile {
+    if (!tile) return NO;
+    if (tile.kind != DKTileKindApplication && tile.kind != DKTileKindRecentApp) return NO;
+    if ([tile.bundleIdentifier isEqualToString:@"com.apple.weather"]) return YES;
+    return [tile.path.lastPathComponent isEqualToString:@"Weather.app"];
+}
+
+- (CGFloat)weatherPillRevealProgress {
+    return (CGFloat)self.weatherPillSpringPos;
+}
+
+- (void)setWeatherPillVisible:(BOOL)visible {
+    double target = visible ? 1.0 : 0.0;
+    BOOL changed = (fabs(self.weatherPillTarget - target) > 0.01);
+    self.weatherPillTarget = target;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.weatherPillSpringPos = target;
+        self.weatherPillSpringVel = 0.0;
+        [self relayoutImmediate];
+        return;
+    }
+    if (changed || fabs(self.weatherPillSpringPos - target) > 0.002) {
+        [self wakeupAnimationLoop];
+        [self relayoutImmediate];
+    }
+}
+
+- (void)syncWeatherWidgetState {
+    DKPreferences *p = self.model.preferences;
+    self.weatherMonitor.tempUnit = p.weatherTempUnit;
+    [self.weatherMonitor applyCustomCity:(p.weatherCustomCity ?: @"")
+                                latitude:p.weatherCustomLatitude
+                               longitude:p.weatherCustomLongitude];
+    self.weatherPeekController.tempUnit = p.weatherTempUnit;
+    self.weatherPillLayer.tempUnit = p.weatherTempUnit;
+    self.weatherPillLayer.snapshot = self.weatherMonitor.currentSnapshot;
+    if (self.weatherPeekController.isVisible) {
+        [self.weatherPeekController updateWithSnapshot:self.weatherMonitor.currentSnapshot];
+    }
+
+    BOOL wantInline = p.showWeatherWidget && (p.weatherDisplayStyle == DKWeatherDisplayStyleInlineDock);
+    if (!p.showWeatherWidget && self.weatherPeekController.isVisible) {
+        [self.weatherPeekController dismissAnimated:YES];
+    }
+    if (p.showWeatherWidget && self.model.observeSystem) {
+        [self.weatherMonitor start];
+    } else if (!p.showWeatherWidget) {
+        [self.weatherMonitor stop];
+    }
+    [self setWeatherPillVisible:wantInline];
+}
+
+- (void)weatherMonitor:(DKWeatherMonitor *)monitor didUpdateSnapshot:(nullable DKWeatherSnapshot *)snapshot {
+    (void)monitor;
+    self.weatherPillLayer.tempUnit = self.model.preferences.weatherTempUnit;
+    self.weatherPillLayer.snapshot = snapshot;
+    if (self.weatherPeekController.isVisible) {
+        self.weatherPeekController.tempUnit = self.model.preferences.weatherTempUnit;
+        [self.weatherPeekController updateWithSnapshot:snapshot];
+    }
+    [self relayoutImmediate];
+}
+
+- (void)presentWeatherPeekAtScreenRect:(NSRect)anchorRect tile:(nullable DKTile *)tile {
+    if (!self.model.preferences.showWeatherWidget) return;
+    if (self.appGroupController.isExpanded) return;
+    NSScreen *screen = [self targetScreen];
+    if (!screen) return;
+    self.weatherPeekController.tempUnit = self.model.preferences.weatherTempUnit;
+    if (self.windowPreviewController.isVisible) {
+        [self.windowPreviewController dismissAnimated:NO];
+    }
+    if (self.calendarPeekController.isVisible) {
+        [self.calendarPeekController dismissAnimated:NO];
+    }
+    if (self.weatherPeekController.isVisible) {
+        [self.weatherPeekController dismissAnimated:NO];
+    }
+    if (self.stackController.isExpanded && self.stackController.openedByHover) {
+        [self.stackController dismissAnimated:YES];
+    }
+    [self.labelWindow hideTooltip];
+    [self.weatherPeekController showForTile:tile
+                           anchorScreenRect:anchorRect
+                                orientation:self.model.preferences.orientation
+                                     screen:screen
+                                   snapshot:self.weatherMonitor.currentSnapshot];
+}
+
+- (void)presentWeatherPeekForTile:(nullable DKTile *)tile {
+    if (!self.model.preferences.showWeatherWidget) return;
+    NSRect winF = self.dockWindow.frame;
+    if (tile && !CGRectIsEmpty(tile.currentFrame)) {
+        NSRect screenTile = NSOffsetRect(tile.currentFrame, winF.origin.x, winF.origin.y);
+        [self presentWeatherPeekAtScreenRect:screenTile tile:tile];
+    } else if (self.weatherPillSpringPos > 0.35 && !CGRectIsEmpty(self.weatherPillCurrentFrame)) {
+        NSRect pillScr = NSOffsetRect(NSRectFromCGRect(self.weatherPillCurrentFrame), winF.origin.x, winF.origin.y);
+        [self presentWeatherPeekAtScreenRect:pillScr tile:[self.model tileForBundleIdentifier:@"com.apple.weather"]];
+    } else {
+        NSScreen *screen = [self targetScreen];
+        if (!screen) return;
+        NSRect fallbackAnchor = NSMakeRect(NSMidX(winF) - 30.0, NSMinY(winF), 60.0, 60.0);
+        [self presentWeatherPeekAtScreenRect:fallbackAnchor tile:tile];
+    }
+}
+
+- (void)scheduleWeatherPeekForTile:(DKTile *)tile {
+    [self.weatherPeekDwellTimer invalidate];
+    self.weatherPeekDwellTimer = nil;
+    if (!self.model.preferences.showWeatherWidget) return;
+    if (self.model.preferences.weatherDisplayStyle != DKWeatherDisplayStylePopover) return;
+    if (![self isWeatherTile:tile]) return;
+    if (self.stackController.isExpanded && !self.stackController.openedByHover) return;
+    if (self.appGroupController.isExpanded) return;
+    if (self.weatherPeekController.isVisible && self.weatherPeekController.activeTile == tile) {
+        [self.weatherPeekDismissTimer invalidate];
+        self.weatherPeekDismissTimer = nil;
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    __weak DKTile *weakTile = tile;
+    self.weatherPeekDwellTimer = [NSTimer scheduledTimerWithTimeInterval:0.28 repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        DKTile *t = weakTile;
+        if (!s || !t) return;
+        s.weatherPeekDwellTimer = nil;
+        if (s.hoveredTile != t || s.isMagnificationFrozen || s.draggedTile != nil || s.autoHideAnim.now > 0.2f) {
+            return;
+        }
+        [s presentWeatherPeekForTile:t];
+    }];
+}
+
+- (void)scheduleWeatherPeekDismiss {
+    if (!self.weatherPeekController.isVisible) return;
+    [self.weatherPeekDismissTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.weatherPeekDismissTimer = [NSTimer scheduledTimerWithTimeInterval:0.22 repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.weatherPeekDismissTimer = nil;
+        NSPoint loc = NSEvent.mouseLocation;
+        if ([s.weatherPeekController containsOrBridgesScreenPoint:loc]) {
+            return;
+        }
+        if (s.hoveredTile && s.hoveredTile == s.weatherPeekController.activeTile && s.pointerInsideDock) {
+            return;
+        }
+        [s.weatherPeekController dismissAnimated:YES];
     }];
 }
 
@@ -2237,6 +2623,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         } else if (self.calendarPeekOpenFreeze && ![self.calendarPeekController containsOrBridgesScreenPoint:screenPt]) {
             self.calendarPeekOpenFreeze = NO;
             [self scheduleCalendarPeekDismiss];
+        } else if (self.weatherPeekOpenFreeze && ![self.weatherPeekController containsOrBridgesScreenPoint:screenPt]) {
+            self.weatherPeekOpenFreeze = NO;
+            [self scheduleWeatherPeekDismiss];
         } else {
             return;
         }
@@ -2254,6 +2643,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         !self.appGroupController.isExpanded &&
         !self.windowPreviewController.isVisible &&
         !self.calendarPeekController.isVisible &&
+        !self.weatherPeekController.isVisible &&
         !self.dropShelfController.isVisible) {
         NSScreen *pointerScreen = [self screenAtPoint:screenPt];
         if (pointerScreen && pointerScreen != screen &&
@@ -2272,6 +2662,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     BOOL inPreviewBridge = [self.windowPreviewController containsOrBridgesScreenPoint:screenPt];
     BOOL inStackBridge = [self.stackController containsOrBridgesScreenPoint:screenPt];
     BOOL inCalendarBridge = [self.calendarPeekController containsOrBridgesScreenPoint:screenPt];
+    BOOL inWeatherBridge = [self.weatherPeekController containsOrBridgesScreenPoint:screenPt];
 
     if ([self effectiveAutoHideEnabled]) {
         if (!self.autoHideRevealed) {
@@ -2300,6 +2691,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                 inPreviewBridge ||
                 inStackBridge ||
                 inCalendarBridge ||
+                inWeatherBridge ||
                 self.dropShelfController.isVisible) {
                 [self.autoHideGraceTimer invalidate];
                 self.autoHideGraceTimer = nil;
@@ -2311,8 +2703,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
     if (NSPointInRect(screenPt, interactiveRect)) {
         [self dockViewMouseMovedAtScreenPoint:screenPt];
-    } else if (inPreviewBridge || inStackBridge || inCalendarBridge) {
-        // Keep preview/stack/calendar alive smoothly across the pointer bridge without jittering Dock icons
+    } else if (inPreviewBridge || inStackBridge || inCalendarBridge || inWeatherBridge) {
+        // Keep preview/stack/calendar/weather alive smoothly across the pointer bridge without jittering Dock icons
         [self.labelWindow hideTooltip];
     } else {
         if (self.windowPreviewController.isVisible) {
@@ -2320,6 +2712,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
         if (self.calendarPeekController.isVisible) {
             [self scheduleCalendarPeekDismiss];
+        }
+        if (self.weatherPeekController.isVisible) {
+            [self scheduleWeatherPeekDismiss];
         }
         if (self.stackController.isExpanded && self.stackController.openedByHover) {
             [self scheduleHoverStackDismiss];
@@ -2380,9 +2775,10 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
     }
 
-    if ([self.miniPlayerLayer tickVisualsWithDeltaSeconds:dt]) {
-        anyAnimating = YES;
-    }
+    // Passive Mini Player visual ticks (marquee scroll, 1s timestamp, scrub bar) are decoupled from
+    // the 120Hz full-Dock layout loop so playing music never forces 120fps Dock geometry rebuilds!
+    BOOL miniPlayerNeedsVisualTick = [self.miniPlayerLayer tickVisualsWithDeltaSeconds:dt];
+    self.lastMiniPlayerVisualTickSec = nowSec;
 
     // Advance critically-damped spring for inline Messages unread avatars pill
     if (fabs(self.messagesPillSpringPos - self.messagesPillTarget) > 0.0008 || fabs(self.messagesPillSpringVel) > 0.002) {
@@ -2436,6 +2832,32 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
     }
 
+    // Advance critically-damped spring for inline Weather Liquid Glass pill
+    if (fabs(self.weatherPillSpringPos - self.weatherPillTarget) > 0.0008 || fabs(self.weatherPillSpringVel) > 0.002) {
+        BOOL opening = (self.weatherPillTarget > 0.5);
+        double stiffness = opening ? 210.0 : 185.0;
+        double damping   = opening ? 28.5  : 28.0;
+        double subDt = dt / 4.0;
+        for (int step = 0; step < 4; ++step) {
+            double force = -stiffness * (self.weatherPillSpringPos - self.weatherPillTarget) - damping * self.weatherPillSpringVel;
+            self.weatherPillSpringVel += force * subDt;
+            self.weatherPillSpringPos += self.weatherPillSpringVel * subDt;
+        }
+        if (self.weatherPillSpringPos < 0.0) {
+            self.weatherPillSpringPos = 0.0;
+            if (self.weatherPillTarget <= 0.001) self.weatherPillSpringVel = 0.0;
+        } else if (self.weatherPillSpringPos > 1.0) {
+            self.weatherPillSpringPos = 1.0;
+            if (self.weatherPillTarget >= 0.999) self.weatherPillSpringVel = 0.0;
+        }
+        if (fabs(self.weatherPillSpringPos - self.weatherPillTarget) < 0.0012 && fabs(self.weatherPillSpringVel) < 0.003) {
+            self.weatherPillSpringPos = self.weatherPillTarget;
+            self.weatherPillSpringVel = 0.0;
+        } else {
+            anyAnimating = YES;
+        }
+    }
+
     // Advance critically-damped spring for live external drag-to-pin gap opening
     if (fabs(self.externalDragGapSpringPos - self.externalDragGapTarget) > 0.0008 || fabs(self.externalDragGapSpringVel) > 0.002) {
         double stiffness = 240.0;
@@ -2483,6 +2905,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
     NSUInteger msgTileIdx = NSNotFound;
     NSUInteger calTileIdx = NSNotFound;
+    NSUInteger weatherTileIdx = NSNotFound;
     float baseSteadyUnits = dragGapUnits;
     for (NSUInteger i = 0; i < count; ++i) {
         DKTile *t = tiles[i];
@@ -2492,6 +2915,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
         if (calTileIdx == NSNotFound && [self isCalendarTile:t]) {
             calTileIdx = i;
+        }
+        if (weatherTileIdx == NSNotFound && [self isWeatherTile:t]) {
+            weatherTileIdx = i;
         }
     }
     NSUInteger msgAvatarCount = self.messagesPillLayer.threads.count > 0
@@ -2507,8 +2933,40 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     BOOL calendarPillStandalone = (calTileIdx == NSNotFound);
     float calSqueeze = (float)fmin(1.0, fmax(0.0, self.calendarPillSpringPos));
 
+    BOOL includeWeatherPill = (self.weatherPillSpringPos > 0.002 || self.weatherPillTarget > 0.5);
+    BOOL weatherPillStandalone = (weatherTileIdx == NSNotFound);
+    float weatherSqueeze = (float)fmin(1.0, fmax(0.0, self.weatherPillSpringPos));
+
     CGFloat screenPrimary = (prefs.orientation == DKOrientationBottom) ? screen.frame.size.width : screen.frame.size.height;
-    float mpScale = 0.0f, msgScale = 0.0f, calBaseScale = 0.0f;
+    float prefCalScale = 0.0f, prefWeatherScale = 0.0f;
+    if (prefs.orientation == DKOrientationBottom && (includeCalendarPill || includeWeatherPill)) {
+        DKFloorInsets estInsets = DKComputeInsetsAndTileSize(prefs.tileSize, true);
+        float estEffTileF = estInsets.effectiveTileSize;
+        float roughUnits = baseSteadyUnits + 2.0f +
+                           (includeMiniPlayer ? DK_MINI_PLAYER_SCALE_H : 0.0f) +
+                           (includeMessagesPill ? ((float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.28f) : 0.0f) +
+                           (includeCalendarPill ? (calendarPillStandalone ? (DK_CALENDAR_PILL_SCALE_H + 0.95f) : DK_CALENDAR_PILL_SCALE_H) : 0.0f) +
+                           (includeWeatherPill ? (weatherPillStandalone ? (DK_WEATHER_PILL_SCALE_H + 0.95f) : DK_WEATHER_PILL_SCALE_H) : 0.0f);
+        if (roughUnits > 0.0f && roughUnits * estEffTileF > (float)screenPrimary + 12.0f) {
+            estEffTileF = fmaxf(DK_TILE_SIZE_MIN, ((float)screenPrimary + 12.0f) / roughUnits);
+            float baseTile = fmaxf(12.0f, estEffTileF - 2.0f * estInsets.tileInset);
+            estInsets = DKComputeInsetsAndTileSize(baseTile, true);
+        }
+        CGFloat estEffTile = MAX(32.0, (CGFloat)estEffTileF);
+        if (includeCalendarPill) {
+            CGFloat calW = [self.calendarPillLayer preferredHorizontalWidthForTileSize:estEffTile
+                                                                           tileInset:estInsets.tileInset
+                                                                          standalone:calendarPillStandalone];
+            prefCalScale = (float)(calW / estEffTile);
+        }
+        if (includeWeatherPill) {
+            CGFloat wW = [self.weatherPillLayer preferredHorizontalWidthForTileSize:estEffTile
+                                                                        tileInset:estInsets.tileInset
+                                                                       standalone:weatherPillStandalone];
+            prefWeatherScale = (float)(wW / estEffTile);
+        }
+    }
+    float mpScale = 0.0f, msgScale = 0.0f, calBaseScale = 0.0f, weatherBaseScale = 0.0f;
     [DKDockBarController computeResponsivePillScalesForScreenPrimary:screenPrimary
                                                      desiredTileSize:prefs.tileSize
                                                        baseTileUnits:baseSteadyUnits
@@ -2518,25 +2976,92 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                                                       msgAvatarCount:msgAvatarCount
                                                  includeCalendarPill:includeCalendarPill
                                               calendarPillStandalone:calendarPillStandalone
+                                                  includeWeatherPill:includeWeatherPill
+                                               weatherPillStandalone:weatherPillStandalone
+                                                   preferredCalScale:prefCalScale
+                                               preferredWeatherScale:prefWeatherScale
                                                           outMPScale:&mpScale
                                                          outMsgScale:&msgScale
-                                                         outCalScale:&calBaseScale];
+                                                         outCalScale:&calBaseScale
+                                                     outWeatherScale:&weatherBaseScale];
     float mpLiveUnits = includeMiniPlayer ? (mpScale * mpSqueeze) : 0.0f;
     float msgLiveUnits = includeMessagesPill ? (msgScale * msgSqueeze) : 0.0f;
     float calLiveUnits = includeCalendarPill ? (calBaseScale * calSqueeze) : 0.0f;
+    float weatherLiveUnits = includeWeatherPill ? (weatherBaseScale * weatherSqueeze) : 0.0f;
 
-    // Insert inline Mini Player (and standalone Calendar pill if Calendar isn't pinned) right before mainSeparatorTile
-    size_t mpInsertIdx = count;
-    size_t calStandaloneInsertIdx = count;
+    // Resolve user-draggable Dock insertion indices for standalone widget pills (Calendar, Weather, Mini Player)
     NSUInteger sepIdx = [tiles indexOfObject:self.model.mainSeparatorTile];
     size_t defaultPreSepIdx = (sepIdx != NSNotFound) ? (size_t)sepIdx : (count > 1 ? count - 1 : count);
-    if (includeMiniPlayer) {
-        mpInsertIdx = defaultPreSepIdx;
-    }
+    size_t maxInsertIdx = (count > 1) ? (count - 1) : count;
+
+    size_t (^resolveStandaloneIdx)(NSInteger) = ^size_t(NSInteger prefIdx) {
+        if (prefIdx < 0) return defaultPreSepIdx;
+        size_t clamped = (size_t)prefIdx;
+        if (clamped < 1 && count > 1) clamped = 1;
+        if (clamped > maxInsertIdx) clamped = maxInsertIdx;
+        return clamped;
+    };
+
+    NSArray<NSString *> *pillOrder = prefs.widgetPillOrder;
+    NSUInteger (^orderRankForKey)(NSString *) = ^NSUInteger(NSString *key) {
+        NSUInteger idx = [pillOrder indexOfObject:key];
+        return (idx != NSNotFound) ? idx : 99;
+    };
+
+    typedef struct DKStandalonePillSlot {
+        DKDraggedWidgetPill kind;
+        size_t insertIdx;
+        NSUInteger orderRank;
+        float scale;
+        float squeeze;
+        float liveUnits;
+    } DKStandalonePillSlot;
+
+    DKStandalonePillSlot standaloneSlots[3];
+    size_t standaloneCount = 0;
+
     if (includeCalendarPill && calendarPillStandalone) {
-        calStandaloneInsertIdx = defaultPreSepIdx;
+        size_t idx = resolveStandaloneIdx(prefs.calendarPillDockIndex);
+        self.lastCalStandaloneInsertIdx = idx;
+        standaloneSlots[standaloneCount++] = (DKStandalonePillSlot){
+            DKDraggedWidgetPillCalendar, idx, orderRankForKey(@"calendar"), calBaseScale, calSqueeze, calLiveUnits
+        };
+    } else {
+        self.lastCalStandaloneInsertIdx = NSNotFound;
     }
-    size_t totalSlots = count + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeCalendarPill ? 1 : 0) + (includeDragGap ? 1 : 0);
+    if (includeWeatherPill && weatherPillStandalone) {
+        size_t idx = resolveStandaloneIdx(prefs.weatherPillDockIndex);
+        self.lastWeatherStandaloneInsertIdx = idx;
+        standaloneSlots[standaloneCount++] = (DKStandalonePillSlot){
+            DKDraggedWidgetPillWeather, idx, orderRankForKey(@"weather"), weatherBaseScale, weatherSqueeze, weatherLiveUnits
+        };
+    } else {
+        self.lastWeatherStandaloneInsertIdx = NSNotFound;
+    }
+    if (includeMiniPlayer) {
+        size_t idx = resolveStandaloneIdx(prefs.miniPlayerDockIndex);
+        self.lastMPInsertIdx = idx;
+        standaloneSlots[standaloneCount++] = (DKStandalonePillSlot){
+            DKDraggedWidgetPillMiniPlayer, idx, orderRankForKey(@"miniplayer"), mpScale, mpSqueeze, mpLiveUnits
+        };
+    } else {
+        self.lastMPInsertIdx = NSNotFound;
+    }
+
+    // Insertion-sort up to 3 standalone pills by (insertIdx, widgetPillOrder rank)
+    for (size_t a = 1; a < standaloneCount; ++a) {
+        DKStandalonePillSlot keySlot = standaloneSlots[a];
+        size_t b = a;
+        while (b > 0 && (standaloneSlots[b - 1].insertIdx > keySlot.insertIdx ||
+                         (standaloneSlots[b - 1].insertIdx == keySlot.insertIdx &&
+                          standaloneSlots[b - 1].orderRank > keySlot.orderRank))) {
+            standaloneSlots[b] = standaloneSlots[b - 1];
+            b--;
+        }
+        standaloneSlots[b] = keySlot;
+    }
+
+    size_t totalSlots = count + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeCalendarPill ? 1 : 0) + (includeWeatherPill ? 1 : 0) + (includeDragGap ? 1 : 0);
 
     DKTileLayoutInput *inputs = (DKTileLayoutInput *)calloc(totalSlots, sizeof(DKTileLayoutInput));
     DKTileLayoutOutput *outputs = (DKTileLayoutOutput *)calloc(totalSlots, sizeof(DKTileLayoutOutput));
@@ -2561,29 +3086,18 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             slot++;
             extraUnitsSoFar += dragGapUnits;
         }
-        if (includeCalendarPill && calendarPillStandalone && i == calStandaloneInsertIdx) {
-            DKTile *sepTile = tiles[i];
-            insertUnitPos = sepTile.positionUnitAnim.now + extraUnitsSoFar;
-            inputs[slot].scale = calBaseScale;
-            inputs[slot].squeeze = calSqueeze;
+        for (size_t sp = 0; sp < standaloneCount; ++sp) {
+            if (standaloneSlots[sp].insertIdx != i) continue;
+            DKTile *refTile = tiles[i];
+            insertUnitPos = refTile.positionUnitAnim.now + extraUnitsSoFar;
+            inputs[slot].scale = standaloneSlots[sp].scale;
+            inputs[slot].squeeze = standaloneSlots[sp].squeeze;
             inputs[slot].positionUnit = insertUnitPos;
             inputs[slot].bounceHeight = 0.0f;
             inputs[slot].notifyBounce = false;
             inputs[slot].fixedCrossSize = true;
             slot++;
-            extraUnitsSoFar += calLiveUnits;
-        }
-        if (includeMiniPlayer && i == mpInsertIdx) {
-            DKTile *sepTile = tiles[i];
-            insertUnitPos = sepTile.positionUnitAnim.now + extraUnitsSoFar;
-            inputs[slot].scale = mpScale;
-            inputs[slot].squeeze = mpSqueeze;
-            inputs[slot].positionUnit = insertUnitPos;
-            inputs[slot].bounceHeight = 0.0f;
-            inputs[slot].notifyBounce = false;
-            inputs[slot].fixedCrossSize = true;
-            slot++;
-            extraUnitsSoFar += mpLiveUnits;
+            extraUnitsSoFar += standaloneSlots[sp].liveUnits;
         }
         DKTile *t = tiles[i];
         if ([t tickAnimationsAtMs:nowMs]) {
@@ -2624,6 +3138,17 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             slot++;
             extraUnitsSoFar += calLiveUnits;
         }
+        if (includeWeatherPill && !weatherPillStandalone && i == (size_t)weatherTileIdx) {
+            float wPos = tilePosUnit + liveW;
+            inputs[slot].scale = weatherBaseScale;
+            inputs[slot].squeeze = weatherSqueeze;
+            inputs[slot].positionUnit = wPos;
+            inputs[slot].bounceHeight = 0.0f;
+            inputs[slot].notifyBounce = false;
+            inputs[slot].fixedCrossSize = true;
+            slot++;
+            extraUnitsSoFar += weatherLiveUnits;
+        }
     }
     if (includeDragGap && dragGapIdx == count) {
         inputs[slot].scale = 1.0f;
@@ -2632,19 +3157,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         inputs[slot].fixedCrossSize = false;
         slot++;
     }
-    if (includeCalendarPill && calendarPillStandalone && calStandaloneInsertIdx == count) {
-        inputs[slot].scale = calBaseScale;
-        inputs[slot].squeeze = calSqueeze;
+    for (size_t sp = 0; sp < standaloneCount; ++sp) {
+        if (standaloneSlots[sp].insertIdx != count) continue;
+        inputs[slot].scale = standaloneSlots[sp].scale;
+        inputs[slot].squeeze = standaloneSlots[sp].squeeze;
         inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
         inputs[slot].fixedCrossSize = true;
         slot++;
-    }
-    if (includeMiniPlayer && mpInsertIdx == count) {
-        inputs[slot].scale = mpScale;
-        inputs[slot].squeeze = mpSqueeze;
-        inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
-        inputs[slot].fixedCrossSize = true;
-        slot++;
+        extraUnitsSoFar += standaloneSlots[sp].liveUnits;
     }
 
     NSRect sf = screen.frame;
@@ -2705,6 +3225,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     BOOL laidOutMiniPlayer = NO;
     BOOL laidOutMessagesPill = NO;
     BOOL laidOutCalendarPill = NO;
+    BOOL laidOutWeatherPill = NO;
     BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
     DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     BOOL useLiveGlassIcons = useNativeGlass && iconMon.requiresGlassBackground;
@@ -2714,42 +3235,56 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         if (includeDragGap && i == dragGapIdx) {
             outIdx++; // Skip empty live drag-to-pin gap slot
         }
-        if (includeCalendarPill && calendarPillStandalone && i == calStandaloneInsertIdx) {
-            DKFloatRect cfr = outputs[outIdx].frame;
-            CGRect localCalRect = CGRectMake(
-                cfr.x0 - winRect.origin.x,
-                cfr.y0 - winRect.origin.y,
-                DKFloatRectWidth(cfr),
-                DKFloatRectHeight(cfr)
+        for (size_t sp = 0; sp < standaloneCount; ++sp) {
+            if (standaloneSlots[sp].insertIdx != i) continue;
+            DKFloatRect sfr = outputs[outIdx].frame;
+            CGRect localSlotRect = CGRectMake(
+                sfr.x0 - winRect.origin.x,
+                sfr.y0 - winRect.origin.y,
+                DKFloatRectWidth(sfr),
+                DKFloatRectHeight(sfr)
             );
-            self.calendarPillCurrentFrame = localCalRect;
-            self.calendarPillLayer.standaloneMode = YES;
-            self.calendarPillLayer.revealProgress = (CGFloat)self.calendarPillSpringPos;
-            [self.calendarPillLayer layoutForPillRect:localCalRect
-                                    calendarTileFrame:CGRectZero
-                                            tileInset:outputs[outIdx].tileInset
-                                          orientation:prefs.orientation
-                                       darkAppearance:dark
-                                                scale:scale];
-            laidOutCalendarPill = YES;
-            outIdx++;
-        }
-        if (includeMiniPlayer && i == mpInsertIdx) {
-            DKFloatRect mfr = outputs[outIdx].frame;
-            CGRect localMpRect = CGRectMake(
-                mfr.x0 - winRect.origin.x,
-                mfr.y0 - winRect.origin.y,
-                DKFloatRectWidth(mfr),
-                DKFloatRectHeight(mfr)
-            );
-            self.miniPlayerCurrentFrame = localMpRect;
-            self.miniPlayerLayer.revealProgress = (CGFloat)self.miniPlayerSpringPos;
-            [self.miniPlayerLayer layoutForCardRect:localMpRect
-                                          tileInset:outputs[outIdx].tileInset
-                                        orientation:prefs.orientation
-                                     darkAppearance:dark
-                                              scale:scale];
-            laidOutMiniPlayer = YES;
+            if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
+                self.calendarPillCurrentFrame = localSlotRect;
+                self.calendarPillLayer.standaloneMode = YES;
+                self.calendarPillLayer.revealProgress = (CGFloat)self.calendarPillSpringPos;
+                [self.calendarPillLayer layoutForPillRect:localSlotRect
+                                        calendarTileFrame:CGRectZero
+                                                tileInset:outputs[outIdx].tileInset
+                                              orientation:prefs.orientation
+                                           darkAppearance:dark
+                                                    scale:scale];
+                if (self.draggedWidgetPill == DKDraggedWidgetPillCalendar) {
+                    self.calendarPillLayer.opacity *= 0.24f;
+                }
+                laidOutCalendarPill = YES;
+            } else if (standaloneSlots[sp].kind == DKDraggedWidgetPillWeather) {
+                self.weatherPillCurrentFrame = localSlotRect;
+                self.weatherPillLayer.standaloneMode = YES;
+                self.weatherPillLayer.revealProgress = (CGFloat)self.weatherPillSpringPos;
+                [self.weatherPillLayer layoutForPillRect:localSlotRect
+                                        weatherTileFrame:CGRectZero
+                                               tileInset:outputs[outIdx].tileInset
+                                             orientation:prefs.orientation
+                                          darkAppearance:dark
+                                                   scale:scale];
+                if (self.draggedWidgetPill == DKDraggedWidgetPillWeather) {
+                    self.weatherPillLayer.opacity *= 0.24f;
+                }
+                laidOutWeatherPill = YES;
+            } else if (standaloneSlots[sp].kind == DKDraggedWidgetPillMiniPlayer) {
+                self.miniPlayerCurrentFrame = localSlotRect;
+                self.miniPlayerLayer.revealProgress = (CGFloat)self.miniPlayerSpringPos;
+                [self.miniPlayerLayer layoutForCardRect:localSlotRect
+                                              tileInset:outputs[outIdx].tileInset
+                                            orientation:prefs.orientation
+                                         darkAppearance:dark
+                                                  scale:scale];
+                if (self.draggedWidgetPill == DKDraggedWidgetPillMiniPlayer) {
+                    self.miniPlayerLayer.opacity *= 0.24f;
+                }
+                laidOutMiniPlayer = YES;
+            }
             outIdx++;
         }
 
@@ -2913,6 +3448,77 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             laidOutCalendarPill = YES;
             outIdx++;
         }
+
+        if (includeWeatherPill && !weatherPillStandalone && i == (size_t)weatherTileIdx) {
+            DKFloatRect wfr = outputs[outIdx].frame;
+            CGRect localWeatherSlot = CGRectMake(
+                wfr.x0 - winRect.origin.x,
+                wfr.y0 - winRect.origin.y,
+                DKFloatRectWidth(wfr),
+                DKFloatRectHeight(wfr)
+            );
+            CGRect pillUnion = CGRectUnion(localTileRect, localWeatherSlot);
+            self.weatherPillCurrentFrame = pillUnion;
+            self.weatherPillLayer.standaloneMode = NO;
+            self.weatherPillLayer.revealProgress = (CGFloat)self.weatherPillSpringPos;
+            [self.weatherPillLayer layoutForPillRect:pillUnion
+                                    weatherTileFrame:localTileRect
+                                           tileInset:outputs[outIdx].tileInset
+                                         orientation:prefs.orientation
+                                      darkAppearance:dark
+                                               scale:scale];
+            laidOutWeatherPill = YES;
+            outIdx++;
+        }
+    }
+    if (includeDragGap && dragGapIdx == count) {
+        outIdx++;
+    }
+    for (size_t sp = 0; sp < standaloneCount; ++sp) {
+        if (standaloneSlots[sp].insertIdx != count) continue;
+        DKFloatRect sfr = outputs[outIdx].frame;
+        CGRect localSlotRect = CGRectMake(
+            sfr.x0 - winRect.origin.x,
+            sfr.y0 - winRect.origin.y,
+            DKFloatRectWidth(sfr),
+            DKFloatRectHeight(sfr)
+        );
+        if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
+            self.calendarPillCurrentFrame = localSlotRect;
+            self.calendarPillLayer.standaloneMode = YES;
+            self.calendarPillLayer.revealProgress = (CGFloat)self.calendarPillSpringPos;
+            [self.calendarPillLayer layoutForPillRect:localSlotRect
+                                    calendarTileFrame:CGRectZero
+                                            tileInset:outputs[outIdx].tileInset
+                                          orientation:prefs.orientation
+                                       darkAppearance:dark
+                                                scale:scale];
+            if (self.draggedWidgetPill == DKDraggedWidgetPillCalendar) self.calendarPillLayer.opacity *= 0.24f;
+            laidOutCalendarPill = YES;
+        } else if (standaloneSlots[sp].kind == DKDraggedWidgetPillWeather) {
+            self.weatherPillCurrentFrame = localSlotRect;
+            self.weatherPillLayer.standaloneMode = YES;
+            self.weatherPillLayer.revealProgress = (CGFloat)self.weatherPillSpringPos;
+            [self.weatherPillLayer layoutForPillRect:localSlotRect
+                                    weatherTileFrame:CGRectZero
+                                           tileInset:outputs[outIdx].tileInset
+                                         orientation:prefs.orientation
+                                      darkAppearance:dark
+                                               scale:scale];
+            if (self.draggedWidgetPill == DKDraggedWidgetPillWeather) self.weatherPillLayer.opacity *= 0.24f;
+            laidOutWeatherPill = YES;
+        } else if (standaloneSlots[sp].kind == DKDraggedWidgetPillMiniPlayer) {
+            self.miniPlayerCurrentFrame = localSlotRect;
+            self.miniPlayerLayer.revealProgress = (CGFloat)self.miniPlayerSpringPos;
+            [self.miniPlayerLayer layoutForCardRect:localSlotRect
+                                          tileInset:outputs[outIdx].tileInset
+                                        orientation:prefs.orientation
+                                     darkAppearance:dark
+                                              scale:scale];
+            if (self.draggedWidgetPill == DKDraggedWidgetPillMiniPlayer) self.miniPlayerLayer.opacity *= 0.24f;
+            laidOutMiniPlayer = YES;
+        }
+        outIdx++;
     }
 
     if (!laidOutMiniPlayer) {
@@ -2929,6 +3535,11 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         self.calendarPillCurrentFrame = CGRectZero;
         self.calendarPillLayer.revealProgress = 0.0;
         self.calendarPillLayer.hidden = YES;
+    }
+    if (!laidOutWeatherPill) {
+        self.weatherPillCurrentFrame = CGRectZero;
+        self.weatherPillLayer.revealProgress = 0.0;
+        self.weatherPillLayer.hidden = YES;
     }
 
     // Sync live 1:1 Image 2 Liquid Glass capsules for Messages pill, Calendar pill & Mini Player, and prune removed App Groups
@@ -2954,6 +3565,18 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             self.calendarGlassView.cornerRadius = self.calendarPillLayer.capsuleCornerRadius;
             self.calendarGlassView.frame = NSRectFromCGRect(calBox);
             self.calendarGlassView.alphaValue = self.calendarPillLayer.opacity;
+        }
+    }
+    if (self.weatherGlassView) {
+        CGRect wBox = self.weatherPillLayer.capsuleFrameInSuperlayer;
+        BOOL showWeatherGlass = laidOutWeatherPill && !self.weatherPillLayer.hidden &&
+                                wBox.size.width >= 6.0 && wBox.size.height >= 6.0;
+        self.weatherGlassView.hidden = !showWeatherGlass;
+        if (showWeatherGlass) {
+            self.weatherGlassView.darkAppearance = dark;
+            self.weatherGlassView.cornerRadius = self.weatherPillLayer.capsuleCornerRadius;
+            self.weatherGlassView.frame = NSRectFromCGRect(wBox);
+            self.weatherGlassView.alphaValue = self.weatherPillLayer.opacity;
         }
     }
     if (self.miniPlayerGlassView) {
@@ -3023,14 +3646,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                                      screen:screen];
             }
         }
-    } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && !self.appGroupController.isExpanded && !self.windowPreviewController.isVisible && !self.calendarPeekController.isVisible && self.autoHideAnim.now < 0.2f) {
+    } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && !self.appGroupController.isExpanded && !self.windowPreviewController.isVisible && !self.calendarPeekController.isVisible && !self.weatherPeekController.isVisible && self.autoHideAnim.now < 0.2f) {
         NSRect screenTile = NSOffsetRect(self.hoveredTile.currentFrame, winRect.origin.x, winRect.origin.y);
         [self.labelWindow showLabel:self.hoveredTile.label
                      secondaryLabel:self.hoveredTile.secondaryLabel
                         forTileRect:screenTile
                         orientation:prefs.orientation
                              screen:screen];
-    } else if (self.windowPreviewController.isVisible || self.calendarPeekController.isVisible || self.stackController.isExpanded) {
+    } else if (self.windowPreviewController.isVisible || self.calendarPeekController.isVisible || self.weatherPeekController.isVisible || self.stackController.isExpanded) {
         [self.labelWindow hideTooltip];
     }
 
@@ -3049,6 +3672,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
     if (!anyAnimating) {
         [self sleepAnimationLoopIfIdle];
+        if (miniPlayerNeedsVisualTick && !self.systemAsleepOrLocked) {
+            [self syncMiniPlayerVisualTimer];
+        } else {
+            [self stopMiniPlayerVisualTimer];
+        }
+    } else {
+        [self stopMiniPlayerVisualTimer];
     }
 }
 
@@ -3106,6 +3736,24 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     }
     self.calendarPillLayer.hovered = inCalendarPillContent;
 
+    BOOL inWeatherPill = (!inMiniPlayer && !inMessagesPill && !inCalendarPill && self.weatherPillSpringPos > 0.35 &&
+                          !CGRectIsEmpty(self.weatherPillLayer.frame) &&
+                          CGRectContainsPoint(self.weatherPillLayer.frame, localPt));
+    BOOL inWeatherPillContent = NO;
+    if (inWeatherPill) {
+        CGPoint wLocal = CGPointMake(localPt.x - self.weatherPillLayer.frame.origin.x,
+                                     localPt.y - self.weatherPillLayer.frame.origin.y);
+        inWeatherPillContent = [self.weatherPillLayer containsContentHitLocalPoint:wLocal];
+        self.pointerInsideWeatherPill = YES;
+        [self stopFishing];
+    } else if (self.pointerInsideWeatherPill) {
+        self.pointerInsideWeatherPill = NO;
+        if (inFloor && !inMiniPlayer && !inMessagesPill && !inCalendarPill) {
+            [self startFishing];
+        }
+    }
+    self.weatherPillLayer.hovered = inWeatherPillContent;
+
     NSInteger msgAvatarIdx = -1;
     if (inMessagesPill) {
         CGPoint pillLocal = CGPointMake(localPt.x - self.messagesPillLayer.frame.origin.x,
@@ -3117,13 +3765,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         [self stopFishing];
     } else if (self.pointerInsideMessagesPill) {
         self.pointerInsideMessagesPill = NO;
-        if (inFloor && !inMiniPlayer && !inCalendarPill) {
+        if (inFloor && !inMiniPlayer && !inCalendarPill && !inWeatherPill) {
             [self startFishing];
         }
     }
     self.hoveredMessagesAvatarIndex = msgAvatarIdx;
     self.messagesPillLayer.hoveredAvatarIndex = msgAvatarIdx;
-    DKTile *hit = (inMiniPlayer || msgAvatarIdx >= 0 || inCalendarPillContent) ? nil : [self tileAtLocalPoint:localPt];
+    DKTile *hit = (inMiniPlayer || msgAvatarIdx >= 0 || inCalendarPillContent || inWeatherPillContent) ? nil : [self tileAtLocalPoint:localPt];
 
     if (inMiniPlayer) {
         self.pointerInsideMiniPlayer = YES;
@@ -3157,15 +3805,15 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         }
     }
 
-    if (inFloor || hit != nil || inMiniPlayer || msgAvatarIdx >= 0 || inCalendarPillContent) {
+    if (inFloor || hit != nil || inMiniPlayer || msgAvatarIdx >= 0 || inCalendarPillContent || inWeatherPillContent) {
         if (!self.pointerInsideDock) {
             self.pointerInsideDock = YES;
-            if (!inMiniPlayer && !inMessagesPill && !inCalendarPill) {
+            if (!inMiniPlayer && !inMessagesPill && !inCalendarPill && !inWeatherPill) {
                 [self startFishing];
             }
         }
         if (!inMiniPlayer) {
-            if (msgAvatarIdx >= 0 || inCalendarPillContent) {
+            if (msgAvatarIdx >= 0 || inCalendarPillContent || inWeatherPillContent) {
                 [NSCursor.pointingHandCursor set];
             } else if (hit && (hit.kind == DKTileKindSeparator || hit.kind == DKTileKindRecentSeparator)) {
                 if (self.model.preferences.orientation == DKOrientationBottom) {
@@ -3187,6 +3835,8 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             self.stackHoverDwellTimer = nil;
             [self.calendarPeekDwellTimer invalidate];
             self.calendarPeekDwellTimer = nil;
+            [self.weatherPeekDwellTimer invalidate];
+            self.weatherPeekDwellTimer = nil;
 
             if (!labelTile && !inMiniPlayer && msgAvatarIdx < 0) {
                 [self.labelWindow hideTooltip];
@@ -3196,13 +3846,30 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                 if (self.windowPreviewController.isVisible) {
                     [self.windowPreviewController dismissAnimated:YES];
                 }
+                if (self.weatherPeekController.isVisible) {
+                    [self scheduleWeatherPeekDismiss];
+                }
                 if (self.stackController.isExpanded && self.stackController.openedByHover) {
                     [self scheduleHoverStackDismiss];
                 }
                 [self scheduleCalendarPeekForTile:labelTile];
+            } else if (labelTile && [self isWeatherTile:labelTile]) {
+                if (self.windowPreviewController.isVisible) {
+                    [self.windowPreviewController dismissAnimated:YES];
+                }
+                if (self.calendarPeekController.isVisible) {
+                    [self scheduleCalendarPeekDismiss];
+                }
+                if (self.stackController.isExpanded && self.stackController.openedByHover) {
+                    [self scheduleHoverStackDismiss];
+                }
+                [self scheduleWeatherPeekForTile:labelTile];
             } else if (labelTile && labelTile.kind == DKTileKindApplication && labelTile.running && labelTile.processPID > 0) {
                 if (self.calendarPeekController.isVisible) {
                     [self scheduleCalendarPeekDismiss];
+                }
+                if (self.weatherPeekController.isVisible) {
+                    [self scheduleWeatherPeekDismiss];
                 }
                 [self scheduleHoverPreviewForTile:labelTile];
                 if (self.stackController.isExpanded && self.stackController.openedByHover) {
@@ -3215,6 +3882,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                 if (self.calendarPeekController.isVisible) {
                     [self scheduleCalendarPeekDismiss];
                 }
+                if (self.weatherPeekController.isVisible) {
+                    [self scheduleWeatherPeekDismiss];
+                }
                 [self scheduleHoverStackForTile:labelTile];
             } else {
                 if (self.windowPreviewController.isVisible) {
@@ -3222,6 +3892,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                 }
                 if (self.calendarPeekController.isVisible) {
                     [self scheduleCalendarPeekDismiss];
+                }
+                if (self.weatherPeekController.isVisible) {
+                    [self scheduleWeatherPeekDismiss];
                 }
                 if (self.stackController.isExpanded && self.stackController.openedByHover) {
                     [self scheduleHoverStackDismiss];
@@ -3236,11 +3909,13 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
 - (void)dockViewMouseExited {
     [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
-    if (self.isMagnificationFrozen || self.draggedTile || self.draggingSeparatorResize) return;
+    if (self.isMagnificationFrozen || self.draggedTile || self.draggedWidgetPill != DKDraggedWidgetPillNone || self.draggingSeparatorResize) return;
     self.pointerInsideDock = NO;
     self.pointerInsideMessagesPill = NO;
     self.pointerInsideCalendarPill = NO;
     self.calendarPillLayer.hovered = NO;
+    self.pointerInsideWeatherPill = NO;
+    self.weatherPillLayer.hovered = NO;
     self.hoveredMessagesAvatarIndex = -1;
     self.messagesPillLayer.hoveredAvatarIndex = -1;
     if (self.pointerInsideMiniPlayer) {
@@ -3258,11 +3933,16 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     self.stackHoverDwellTimer = nil;
     [self.calendarPeekDwellTimer invalidate];
     self.calendarPeekDwellTimer = nil;
+    [self.weatherPeekDwellTimer invalidate];
+    self.weatherPeekDwellTimer = nil;
     if (self.windowPreviewController.isVisible) {
         [self scheduleHoverPreviewDismiss];
     }
     if (self.calendarPeekController.isVisible) {
         [self scheduleCalendarPeekDismiss];
+    }
+    if (self.weatherPeekController.isVisible) {
+        [self scheduleWeatherPeekDismiss];
     }
     if (self.stackController.isExpanded && self.stackController.openedByHover) {
         [self scheduleHoverStackDismiss];
@@ -3354,7 +4034,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         return;
     }
 
-    // Interactive Messages unread contact avatars
+    // Interactive Messages unread contact avatars (click opens thread; drag >= 6pt reorders Messages pill)
     if (self.messagesPillSpringPos > 0.35 && !CGRectIsEmpty(self.messagesPillLayer.frame) &&
         CGRectContainsPoint(self.messagesPillLayer.frame, localPt)) {
         CGPoint pillLocal = CGPointMake(localPt.x - self.messagesPillLayer.frame.origin.x,
@@ -3363,6 +4043,12 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         if (avIdx >= 0) {
             self.pressedMessagesAvatarIndex = avIdx;
             self.messagesPillLayer.pressedAvatarIndex = avIdx;
+            return;
+        }
+        // Pressing on empty glass area of Messages pill (not the Messages app icon) prepares pill drag
+        DKTile *msgTile = [self.model tileForBundleIdentifier:@"com.apple.MobileSMS"];
+        if (!msgTile || !NSPointInRect(localPt, msgTile.currentFrame)) {
+            self.messagesPillBodyPressed = YES;
             return;
         }
     }
@@ -3375,6 +4061,18 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         if ([self.calendarPillLayer containsContentHitLocalPoint:calLocal]) {
             self.calendarPillPressed = YES;
             self.calendarPillLayer.pressed = YES;
+            return;
+        }
+    }
+
+    // Interactive Inline Weather capsule content region (click toggles 1:1 Liquid Glass forecast popover)
+    if (self.weatherPillSpringPos > 0.35 && !CGRectIsEmpty(self.weatherPillLayer.frame) &&
+        CGRectContainsPoint(self.weatherPillLayer.frame, localPt)) {
+        CGPoint wLocal = CGPointMake(localPt.x - self.weatherPillLayer.frame.origin.x,
+                                     localPt.y - self.weatherPillLayer.frame.origin.y);
+        if ([self.weatherPillLayer containsContentHitLocalPoint:wLocal]) {
+            self.weatherPillPressed = YES;
+            self.weatherPillLayer.pressed = YES;
             return;
         }
     }
@@ -3397,6 +4095,9 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     }
     if (self.calendarPeekController.isVisible) {
         [self.calendarPeekController dismissAnimated:NO];
+    }
+    if (self.weatherPeekController.isVisible) {
+        [self.weatherPeekController dismissAnimated:NO];
     }
     [hit.layer setPressedDimmed:YES animated:YES];
     if (self.model.preferences.enablePressScale) {
@@ -3448,12 +4149,39 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     }
 }
 
+- (BOOL)isTileHostingExpandedWidgetPill:(nullable DKTile *)tile {
+    if (!tile) return NO;
+    if ([tile.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"] &&
+        self.model.preferences.showMessagesPill && self.messagesPillSpringPos > 0.25) {
+        return YES;
+    }
+    if ([self isCalendarTile:tile] &&
+        self.model.preferences.showCalendarWidget &&
+        self.model.preferences.calendarDisplayStyle == DKCalendarDisplayStyleInlineDock &&
+        self.calendarPillSpringPos > 0.25) {
+        return YES;
+    }
+    if ([self isWeatherTile:tile] &&
+        self.model.preferences.showWeatherWidget &&
+        self.model.preferences.weatherDisplayStyle == DKWeatherDisplayStyleInlineDock &&
+        self.weatherPillSpringPos > 0.25) {
+        return YES;
+    }
+    return NO;
+}
+
 - (nullable DKTile *)mergeCandidateForDraggedTile:(DKTile *)dragged atLocalPoint:(NSPoint)localPt {
     if (!dragged || dragged.kind != DKTileKindApplication || dragged == self.model.finderTile) {
         return nil;
     }
+    // Widget Dock pills (Messages, Calendar, Weather, Mini Player) reorder freely across the Dock
+    // and NEVER merge into an App Group!
+    if (self.draggingWidgetAttachedTile || [self isTileHostingExpandedWidgetPill:dragged]) {
+        return nil;
+    }
     for (DKTile *cand in self.model.allTiles) {
         if (cand == dragged || cand == self.model.finderTile) continue;
+        if ([self isTileHostingExpandedWidgetPill:cand]) continue;
         BOOL eligible = (cand.kind == DKTileKindAppGroup) ||
                         (cand.kind == DKTileKindApplication && [self.model tileIsInAppsSection:cand]);
         if (!eligible) continue;
@@ -3559,7 +4287,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 }
 
 - (void)updateDraggedTileBadgeAtScreenPoint:(NSPoint)screenPt modifierFlags:(NSEventModifierFlags)mods {
-    if (!self.draggedTile || !self.draggedTile.isRemovable) {
+    if (!self.draggedTile || !self.draggedTile.isRemovable || self.draggingWidgetAttachedTile) {
         [self updateTileDragActionBadgeTitle:nil];
         return;
     }
@@ -3728,10 +4456,15 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
 
 - (void)beginDraggingTile:(DKTile *)tile atScreenPoint:(NSPoint)screenPt {
     self.draggedTile = tile;
+    if ([self isTileHostingExpandedWidgetPill:tile]) {
+        self.draggingWidgetAttachedTile = YES;
+    }
     [self clearDragMergeCandidate];
     [self.labelWindow hideTooltip];
     [self.stackController dismiss];
     [self.appGroupController dismiss];
+    [self.calendarPeekController dismissAnimated:NO];
+    [self.weatherPeekController dismissAnimated:NO];
 
     CGFloat sz = MAX(48.0, MIN(96.0, tile.currentFrame.size.width));
     NSImage *dragImg = (tile.kind == DKTileKindAppGroup)
@@ -3749,9 +4482,226 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     }];
 }
 
+#pragma mark - Draggable Widget Dock Pills (Mini Player, Weather, Calendar, Messages)
+
+- (NSString *)prefKeyForWidgetPill:(DKDraggedWidgetPill)pill {
+    switch (pill) {
+        case DKDraggedWidgetPillMiniPlayer: return @"miniplayer";
+        case DKDraggedWidgetPillWeather:    return @"weather";
+        case DKDraggedWidgetPillCalendar:   return @"calendar";
+        default: return @"";
+    }
+}
+
+- (BOOL)moveWidgetPillWithKey:(NSString *)pillKey toDockIndex:(NSInteger)dockIndex {
+    DKPreferences *p = self.model.preferences;
+    NSUInteger count = self.model.allTiles.count;
+    NSInteger clamped = dockIndex;
+    if (clamped >= 0) {
+        NSInteger maxIdx = (count > 1) ? (NSInteger)(count - 1) : (NSInteger)count;
+        if (clamped < 1 && count > 1) clamped = 1;
+        if (clamped > maxIdx) clamped = maxIdx;
+    }
+    if ([pillKey isEqualToString:@"miniplayer"]) {
+        p.miniPlayerDockIndex = clamped;
+    } else if ([pillKey isEqualToString:@"weather"]) {
+        p.weatherPillDockIndex = clamped;
+    } else if ([pillKey isEqualToString:@"calendar"]) {
+        p.calendarPillDockIndex = clamped;
+    } else {
+        return NO;
+    }
+    [p save];
+    [self relayoutImmediate];
+    return YES;
+}
+
+- (void)showWidgetPillDragWindowForPill:(DKDraggedWidgetPill)pill atScreenPoint:(NSPoint)screenPt {
+    [self teardownTileDragWindow];
+    CALayer *srcLayer = nil;
+    CGFloat radius = 16.0;
+    if (pill == DKDraggedWidgetPillMiniPlayer) {
+        srcLayer = self.miniPlayerLayer;
+        radius = MAX(12.0, self.miniPlayerLayer.cardCornerRadius);
+    } else if (pill == DKDraggedWidgetPillWeather) {
+        srcLayer = self.weatherPillLayer;
+        radius = MAX(12.0, self.weatherPillLayer.capsuleCornerRadius);
+    } else if (pill == DKDraggedWidgetPillCalendar) {
+        srcLayer = self.calendarPillLayer;
+        radius = MAX(12.0, self.calendarPillLayer.capsuleCornerRadius);
+    }
+    if (!srcLayer || srcLayer.bounds.size.width < 12.0 || srcLayer.bounds.size.height < 12.0) return;
+
+    CGSize sz = srcLayer.bounds.size;
+    CGFloat scale = 2.0;
+    size_t pw = (size_t)ceil(sz.width * scale);
+    size_t ph = (size_t)ceil(sz.height * scale);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, pw, ph, 8, pw * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    NSImage *snapImg = nil;
+    if (ctx) {
+        CGContextScaleCTM(ctx, scale, scale);
+        float prevOp = srcLayer.opacity;
+        srcLayer.opacity = 1.0f;
+        [srcLayer renderInContext:ctx];
+        srcLayer.opacity = prevOp;
+        CGImageRef cg = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        if (cg) {
+            snapImg = [[NSImage alloc] initWithCGImage:cg size:sz];
+            CGImageRelease(cg);
+        }
+    }
+
+    CGFloat pad = 10.0;
+    CGFloat winW = sz.width + pad * 2.0;
+    CGFloat winH = sz.height + pad * 2.0;
+    NSRect frame = NSMakeRect(screenPt.x - winW * 0.5, screenPt.y - winH * 0.5, winW, winH);
+    NSPanel *dw = [[NSPanel alloc] initWithContentRect:frame
+                                             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+    dw.opaque = NO;
+    dw.backgroundColor = NSColor.clearColor;
+    dw.ignoresMouseEvents = YES;
+    dw.hasShadow = YES;
+    dw.level = kCGDockWindowLevel + 5;
+
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, winW, winH)];
+    root.wantsLayer = YES;
+    root.layer.masksToBounds = NO;
+
+    DKGlassFloorView *glass = [[DKGlassFloorView alloc] initWithFrame:NSMakeRect(pad, pad, sz.width, sz.height)];
+    glass.glassStyle = DKGlassStyleLiquidSquircle;
+    glass.darkAppearance = [self isDarkAppearance];
+    glass.cornerRadius = radius;
+    [root addSubview:glass];
+
+    if (snapImg) {
+        NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(pad, pad, sz.width, sz.height)];
+        iv.image = snapImg;
+        iv.imageScaling = NSImageScaleAxesIndependently;
+        [root addSubview:iv positioned:NSWindowAbove relativeTo:glass];
+    }
+
+    dw.contentView = root;
+    [dw orderFrontRegardless];
+    self.tileDragWindow = dw;
+    self.tileDragIconSize = sz.height;
+}
+
+- (void)beginDraggingWidgetPill:(DKDraggedWidgetPill)pill atScreenPoint:(NSPoint)screenPt {
+    if (pill == DKDraggedWidgetPillNone) return;
+    self.draggedWidgetPill = pill;
+    [self cancelHoverOverlayTimers];
+    [self.labelWindow hideTooltip];
+    [self.stackController dismiss];
+    [self.appGroupController dismiss];
+    [self.windowPreviewController dismissAnimated:NO];
+    [self.calendarPeekController dismissAnimated:NO];
+    [self.weatherPeekController dismissAnimated:NO];
+    [self showWidgetPillDragWindowForPill:pill atScreenPoint:screenPt];
+    [NSCursor.closedHandCursor set];
+    [self relayoutImmediate];
+}
+
+- (void)updateDraggedWidgetPillAtScreenPoint:(NSPoint)screenPt {
+    if (self.draggedWidgetPill == DKDraggedWidgetPillNone) return;
+    if (self.tileDragWindow) {
+        NSSize ws = self.tileDragWindow.frame.size;
+        [self.tileDragWindow setFrameOrigin:NSMakePoint(screenPt.x - ws.width * 0.5,
+                                                        screenPt.y - ws.height * 0.5)];
+    }
+
+    DKPreferences *prefs = self.model.preferences;
+    NSArray<DKTile *> *tiles = self.model.allTiles;
+    NSUInteger count = tiles.count;
+    if (count < 2) return;
+
+    NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
+    BOOL isHoriz = (prefs.orientation == DKOrientationBottom);
+    CGFloat pointerPrimary = isHoriz ? localPt.x : localPt.y;
+
+    // Pick insertion index in [1 .. count - 1] (Finder locked at 0, Trash locked at last)
+    NSUInteger maxIdx = count - 1;
+    NSUInteger targetIdx = maxIdx;
+    for (NSUInteger i = 1; i < count; ++i) {
+        DKTile *t = tiles[i];
+        CGFloat mid = isHoriz ? CGRectGetMidX(t.currentFrame) : CGRectGetMidY(t.currentFrame);
+        if (isHoriz) {
+            if (pointerPrimary < mid) {
+                targetIdx = i;
+                break;
+            }
+        } else {
+            // Vertical Dock tiles flow top-to-bottom (higher Y = lower index)
+            if (pointerPrimary > mid) {
+                targetIdx = i;
+                break;
+            }
+        }
+    }
+    if (targetIdx < 1) targetIdx = 1;
+    if (targetIdx > maxIdx) targetIdx = maxIdx;
+
+    // Also allow smoothly swapping relative order with any co-located standalone pill at targetIdx
+    NSString *dragKey = [self prefKeyForWidgetPill:self.draggedWidgetPill];
+    NSMutableArray<NSString *> *order = [prefs.widgetPillOrder mutableCopy] ?: [NSMutableArray arrayWithArray:@[@"calendar", @"weather", @"miniplayer"]];
+    for (NSString *otherKey in @[@"calendar", @"weather", @"miniplayer"]) {
+        if ([otherKey isEqualToString:dragKey]) continue;
+        NSUInteger otherIdx = NSNotFound;
+        CGRect otherFrame = CGRectZero;
+        if ([otherKey isEqualToString:@"calendar"] && self.lastCalStandaloneInsertIdx != NSNotFound) {
+            otherIdx = self.lastCalStandaloneInsertIdx;
+            otherFrame = self.calendarPillCurrentFrame;
+        } else if ([otherKey isEqualToString:@"weather"] && self.lastWeatherStandaloneInsertIdx != NSNotFound) {
+            otherIdx = self.lastWeatherStandaloneInsertIdx;
+            otherFrame = self.weatherPillCurrentFrame;
+        } else if ([otherKey isEqualToString:@"miniplayer"] && self.lastMPInsertIdx != NSNotFound) {
+            otherIdx = self.lastMPInsertIdx;
+            otherFrame = self.miniPlayerCurrentFrame;
+        }
+        if (otherIdx == targetIdx && !CGRectIsEmpty(otherFrame)) {
+            CGFloat otherMid = isHoriz ? CGRectGetMidX(otherFrame) : CGRectGetMidY(otherFrame);
+            BOOL wantBefore = isHoriz ? (pointerPrimary < otherMid) : (pointerPrimary > otherMid);
+            NSUInteger dragPos = [order indexOfObject:dragKey];
+            NSUInteger otherPos = [order indexOfObject:otherKey];
+            if (dragPos != NSNotFound && otherPos != NSNotFound) {
+                if (wantBefore && dragPos > otherPos) {
+                    [order removeObjectAtIndex:dragPos];
+                    [order insertObject:dragKey atIndex:otherPos];
+                    prefs.widgetPillOrder = order;
+                } else if (!wantBefore && dragPos < otherPos) {
+                    [order removeObjectAtIndex:dragPos];
+                    [order insertObject:dragKey atIndex:otherPos];
+                    prefs.widgetPillOrder = order;
+                }
+            }
+        }
+    }
+
+    if (self.draggedWidgetPill == DKDraggedWidgetPillMiniPlayer) {
+        prefs.miniPlayerDockIndex = (NSInteger)targetIdx;
+    } else if (self.draggedWidgetPill == DKDraggedWidgetPillWeather) {
+        prefs.weatherPillDockIndex = (NSInteger)targetIdx;
+    } else if (self.draggedWidgetPill == DKDraggedWidgetPillCalendar) {
+        prefs.calendarPillDockIndex = (NSInteger)targetIdx;
+    }
+    [self relayoutImmediate];
+}
+
 - (void)dockViewMouseDragged:(NSEvent *)event {
     NSPoint screenPt = [self.dockWindow convertPointToScreen:event.locationInWindow];
     self.lastScreenMouse = screenPt;
+
+    if (self.draggedWidgetPill != DKDraggedWidgetPillNone) {
+        [self updateDraggedWidgetPillAtScreenPoint:screenPt];
+        return;
+    }
+
+    CGFloat dragDistFromDown = hypot(screenPt.x - self.mouseDownScreenPt.x, screenPt.y - self.mouseDownScreenPt.y);
 
     if (self.miniPlayerPressedRegion != DKMiniPlayerHitNone) {
         NSPoint localPt = event.locationInWindow;
@@ -3765,6 +4715,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             }
             return;
         }
+        // Dragging >= 6pt anywhere on Mini Player (outside scrub bar) smoothly reorders it along the Dock
+        if (dragDistFromDown >= 6.0) {
+            self.miniPlayerPressedRegion = DKMiniPlayerHitNone;
+            self.miniPlayerLayer.pressedRegion = DKMiniPlayerHitNone;
+            [self beginDraggingWidgetPill:DKDraggedWidgetPillMiniPlayer atScreenPoint:screenPt];
+            [self updateDraggedWidgetPillAtScreenPoint:screenPt];
+            return;
+        }
         if (NSPointInRect(localPt, self.miniPlayerCurrentFrame)) {
             DKMiniPlayerHitRegion cur = [self.miniPlayerLayer hitRegionAtLocalPoint:mpLocal];
             self.miniPlayerLayer.pressedRegion = (cur == self.miniPlayerPressedRegion) ? cur : DKMiniPlayerHitNone;
@@ -3772,6 +4730,65 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             self.miniPlayerLayer.pressedRegion = DKMiniPlayerHitNone;
         }
         return;
+    }
+
+    // Dragging >= 6pt on Weather Pill reorders it along the Dock (never merging into an App Group)
+    if (self.weatherPillPressed) {
+        if (dragDistFromDown >= 6.0) {
+            self.weatherPillPressed = NO;
+            self.weatherPillLayer.pressed = NO;
+            DKTile *wTile = (!self.weatherPillLayer.standaloneMode) ? [self.model tileForBundleIdentifier:@"com.apple.weather"] : nil;
+            if (wTile && wTile.isDraggable) {
+                self.draggingWidgetAttachedTile = YES;
+                self.pressedTile = wTile;
+                [self beginDraggingTile:wTile atScreenPoint:screenPt];
+            } else {
+                [self beginDraggingWidgetPill:DKDraggedWidgetPillWeather atScreenPoint:screenPt];
+                [self updateDraggedWidgetPillAtScreenPoint:screenPt];
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+
+    // Dragging >= 6pt on Calendar Pill reorders it along the Dock (never merging into an App Group)
+    if (self.calendarPillPressed) {
+        if (dragDistFromDown >= 6.0) {
+            self.calendarPillPressed = NO;
+            self.calendarPillLayer.pressed = NO;
+            DKTile *cTile = (!self.calendarPillLayer.standaloneMode) ? [self.model tileForBundleIdentifier:@"com.apple.iCal"] : nil;
+            if (cTile && cTile.isDraggable) {
+                self.draggingWidgetAttachedTile = YES;
+                self.pressedTile = cTile;
+                [self beginDraggingTile:cTile atScreenPoint:screenPt];
+            } else {
+                [self beginDraggingWidgetPill:DKDraggedWidgetPillCalendar atScreenPoint:screenPt];
+                [self updateDraggedWidgetPillAtScreenPoint:screenPt];
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+
+    // Dragging >= 6pt anywhere on Messages Pill reorders Messages + unread avatars along the Dock (never into App Group)
+    if (self.pressedMessagesAvatarIndex >= 0 || self.messagesPillBodyPressed) {
+        if (dragDistFromDown >= 6.0) {
+            self.pressedMessagesAvatarIndex = -1;
+            self.messagesPillLayer.pressedAvatarIndex = -1;
+            self.messagesPillBodyPressed = NO;
+            DKTile *msgTile = [self.model tileForBundleIdentifier:@"com.apple.MobileSMS"];
+            if (msgTile && msgTile.isDraggable) {
+                self.draggingWidgetAttachedTile = YES;
+                self.pressedTile = msgTile;
+                [self beginDraggingTile:msgTile atScreenPoint:screenPt];
+            } else {
+                return;
+            }
+        } else {
+            return;
+        }
     }
 
     // 1. Live separator drag-to-resize (exact Dock behavior)
@@ -3874,6 +4891,22 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         return;
     }
 
+    if (self.draggedWidgetPill != DKDraggedWidgetPillNone) {
+        self.draggedWidgetPill = DKDraggedWidgetPillNone;
+        [self teardownTileDragWindow];
+        [NSCursor.arrowCursor set];
+        [self.model.preferences save];
+        [self relayoutImmediate];
+        [self reconcilePointerAtScreenPoint:screenPt];
+        return;
+    }
+
+    if (self.messagesPillBodyPressed) {
+        self.messagesPillBodyPressed = NO;
+        [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
+        return;
+    }
+
     if (self.miniPlayerPressedRegion != DKMiniPlayerHitNone) {
         DKMiniPlayerHitRegion pressedReg = self.miniPlayerPressedRegion;
         self.miniPlayerPressedRegion = DKMiniPlayerHitNone;
@@ -3960,6 +4993,26 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         return;
     }
 
+    if (self.weatherPillPressed) {
+        self.weatherPillPressed = NO;
+        self.weatherPillLayer.pressed = NO;
+        if (self.weatherPillSpringPos > 0.35 && !CGRectIsEmpty(self.weatherPillLayer.frame)) {
+            CGPoint wLocal = CGPointMake(localPt.x - self.weatherPillLayer.frame.origin.x,
+                                         localPt.y - self.weatherPillLayer.frame.origin.y);
+            if ([self.weatherPillLayer containsContentHitLocalPoint:wLocal]) {
+                if (self.weatherPeekController.isVisible) {
+                    [self.weatherPeekController dismissAnimated:YES];
+                } else {
+                    NSRect winF = self.dockWindow.frame;
+                    NSRect pillScr = NSOffsetRect(NSRectFromCGRect(self.weatherPillCurrentFrame), winF.origin.x, winF.origin.y);
+                    [self presentWeatherPeekAtScreenRect:pillScr tile:[self.model tileForBundleIdentifier:@"com.apple.weather"]];
+                }
+            }
+        }
+        [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
+        return;
+    }
+
     if (self.draggingSeparatorResize) {
         self.draggingSeparatorResize = NO;
         [self.model.preferences save];
@@ -3982,12 +5035,14 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     if (self.draggedTile) {
         DKTile *dragged = self.draggedTile;
         DKTile *mergeTarget = self.mergeTargetTile;
+        BOOL wasWidgetPillDrag = self.draggingWidgetAttachedTile;
         self.draggedTile = nil;
+        self.draggingWidgetAttachedTile = NO;
         [self clearDragMergeCandidate];
         [self teardownTileDragWindow];
 
-        // iOS-style Drag-to-Group merge when dropped onto a glowing target tile/group
-        if (mergeTarget && mergeTarget != dragged) {
+        // iOS-style Drag-to-Group merge when dropped onto a glowing target tile/group (never for widget pills)
+        if (!wasWidgetPillDrag && mergeTarget && mergeTarget != dragged) {
             DKTile *mergedGroup = [self.model mergeTile:dragged intoTargetTile:mergeTarget];
             if (mergedGroup) {
                 [mergedGroup beginPressScaleAtMs:CACurrentMediaTime() * 1000.0];
@@ -4000,11 +5055,11 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
             }
         }
 
-        // If dragged far enough from the Dock floor, remove with Poof (or Option-drag App Group to Ungroup!)
+        // If dragged far enough from the Dock floor, remove with Poof (never delete an active widget pill)
         DKFloatRect ff = self.lastLayout.floorFrame;
         NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
         NSRect keepZone = NSInsetRect(floorRect, -110.0, -110.0);
-        if (!NSPointInRect(screenPt, keepZone) && dragged.isRemovable) {
+        if (!wasWidgetPillDrag && !NSPointInRect(screenPt, keepZone) && dragged.isRemovable) {
             BOOL optHeld = ((event.modifierFlags & NSEventModifierFlagOption) != 0);
             if (dragged.kind == DKTileKindAppGroup && optHeld) {
                 [self.model ungroupTileToDock:dragged];
@@ -4137,6 +5192,12 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                     self.scrollToOpenLastTriggerSec = nowSec;
                     self.scrollToOpenAccumDelta = 0.0;
                     [self presentCalendarPeekForTile:hit];
+                    return;
+                } else if ([self isWeatherTile:hit]) {
+                    self.scrollToOpenTriggered = YES;
+                    self.scrollToOpenLastTriggerSec = nowSec;
+                    self.scrollToOpenAccumDelta = 0.0;
+                    [self presentWeatherPeekForTile:hit];
                     return;
                 } else if (hit.kind == DKTileKindApplication && hit.running && !hit.notResponding) {
                     self.scrollToOpenTriggered = YES;
@@ -4499,18 +5560,92 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                                          outMPScale:(float *)outMPScale
                                         outMsgScale:(float *)outMsgScale
                                         outCalScale:(float *)outCalScale {
+    [self computeResponsivePillScalesForScreenPrimary:screenPrimary
+                                      desiredTileSize:desiredTileSize
+                                        baseTileUnits:baseTileUnits
+                                          orientation:orientation
+                                    includeMiniPlayer:includeMiniPlayer
+                                  includeMessagesPill:includeMessagesPill
+                                       msgAvatarCount:msgAvatarCount
+                                  includeCalendarPill:includeCalendarPill
+                               calendarPillStandalone:calendarPillStandalone
+                                   includeWeatherPill:NO
+                                weatherPillStandalone:NO
+                                           outMPScale:outMPScale
+                                          outMsgScale:outMsgScale
+                                          outCalScale:outCalScale
+                                      outWeatherScale:NULL];
+}
+
++ (void)computeResponsivePillScalesForScreenPrimary:(CGFloat)screenPrimary
+                                    desiredTileSize:(float)desiredTileSize
+                                      baseTileUnits:(float)baseTileUnits
+                                        orientation:(DKOrientation)orientation
+                                  includeMiniPlayer:(BOOL)includeMiniPlayer
+                                includeMessagesPill:(BOOL)includeMessagesPill
+                                     msgAvatarCount:(NSUInteger)msgAvatarCount
+                                includeCalendarPill:(BOOL)includeCalendarPill
+                             calendarPillStandalone:(BOOL)calendarPillStandalone
+                                 includeWeatherPill:(BOOL)includeWeatherPill
+                              weatherPillStandalone:(BOOL)weatherPillStandalone
+                                         outMPScale:(float *)outMPScale
+                                        outMsgScale:(float *)outMsgScale
+                                        outCalScale:(float *)outCalScale
+                                    outWeatherScale:(float * _Nullable)outWeatherScale {
+    [self computeResponsivePillScalesForScreenPrimary:screenPrimary
+                                      desiredTileSize:desiredTileSize
+                                        baseTileUnits:baseTileUnits
+                                          orientation:orientation
+                                    includeMiniPlayer:includeMiniPlayer
+                                  includeMessagesPill:includeMessagesPill
+                                       msgAvatarCount:msgAvatarCount
+                                  includeCalendarPill:includeCalendarPill
+                               calendarPillStandalone:calendarPillStandalone
+                                   includeWeatherPill:includeWeatherPill
+                                weatherPillStandalone:weatherPillStandalone
+                                    preferredCalScale:0.0f
+                                preferredWeatherScale:0.0f
+                                           outMPScale:outMPScale
+                                          outMsgScale:outMsgScale
+                                          outCalScale:outCalScale
+                                      outWeatherScale:outWeatherScale];
+}
+
++ (void)computeResponsivePillScalesForScreenPrimary:(CGFloat)screenPrimary
+                                    desiredTileSize:(float)desiredTileSize
+                                      baseTileUnits:(float)baseTileUnits
+                                        orientation:(DKOrientation)orientation
+                                  includeMiniPlayer:(BOOL)includeMiniPlayer
+                                includeMessagesPill:(BOOL)includeMessagesPill
+                                     msgAvatarCount:(NSUInteger)msgAvatarCount
+                                includeCalendarPill:(BOOL)includeCalendarPill
+                             calendarPillStandalone:(BOOL)calendarPillStandalone
+                                 includeWeatherPill:(BOOL)includeWeatherPill
+                              weatherPillStandalone:(BOOL)weatherPillStandalone
+                                  preferredCalScale:(float)preferredCalScale
+                              preferredWeatherScale:(float)preferredWeatherScale
+                                         outMPScale:(float *)outMPScale
+                                        outMsgScale:(float *)outMsgScale
+                                        outCalScale:(float *)outCalScale
+                                    outWeatherScale:(float * _Nullable)outWeatherScale {
     float mpScale = (orientation == DKOrientationBottom) ? DK_MINI_PLAYER_SCALE_H : DK_MINI_PLAYER_SCALE_V;
-    float msgScale = (float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.18f;
-    float calScale = (orientation == DKOrientationBottom)
+    float msgScale = (float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.28f;
+    float defaultCalScale = (orientation == DKOrientationBottom)
         ? (calendarPillStandalone ? (DK_CALENDAR_PILL_SCALE_H + 0.95f) : DK_CALENDAR_PILL_SCALE_H)
         : DK_CALENDAR_PILL_SCALE_V;
+    float defaultWeatherScale = (orientation == DKOrientationBottom)
+        ? (weatherPillStandalone ? (DK_WEATHER_PILL_SCALE_H + 0.95f) : DK_WEATHER_PILL_SCALE_H)
+        : DK_WEATHER_PILL_SCALE_V;
+    float calScale = (orientation == DKOrientationBottom && preferredCalScale > 0.1f) ? preferredCalScale : defaultCalScale;
+    float weatherScale = (orientation == DKOrientationBottom && preferredWeatherScale > 0.1f) ? preferredWeatherScale : defaultWeatherScale;
 
     // Smooth continuous compression when multiple inline pills compete with many pinned apps on
     // compact displays (13"/14" MacBook), preserving comfortable app tile size instead of crushing icons.
     if (orientation == DKOrientationBottom && screenPrimary > 320.0) {
         float naturalPillUnits = (includeMiniPlayer ? mpScale : 0.0f) +
                                  (includeMessagesPill ? msgScale : 0.0f) +
-                                 (includeCalendarPill ? calScale : 0.0f);
+                                 (includeCalendarPill ? calScale : 0.0f) +
+                                 (includeWeatherPill ? weatherScale : 0.0f);
         if (naturalPillUnits > 0.1f) {
             float comfortableTilePx = fmaxf(38.0f, desiredTileSize * 0.78f);
             float availUnits = ((float)screenPrimary - 40.0f) / comfortableTilePx;
@@ -4519,16 +5654,24 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
                 float excess = totalUnits - availUnits;
                 float t = fminf(1.0f, fmaxf(0.0f, excess / 4.5f));
                 if (includeMiniPlayer) {
-                    mpScale = DK_MINI_PLAYER_SCALE_H - (DK_MINI_PLAYER_SCALE_H - 2.25f) * t;
+                    mpScale = DK_MINI_PLAYER_SCALE_H - (DK_MINI_PLAYER_SCALE_H - 2.38f) * t;
                 }
                 if (includeCalendarPill) {
-                    float minCal = calendarPillStandalone ? 2.40f : 1.58f;
+                    float minCal = (preferredCalScale > 0.1f)
+                        ? fminf(calScale, calendarPillStandalone ? 2.75f : 1.90f)
+                        : (calendarPillStandalone ? 2.40f : 1.58f);
                     calScale = calScale - (calScale - minCal) * t;
+                }
+                if (includeWeatherPill) {
+                    float minW = (preferredWeatherScale > 0.1f)
+                        ? fminf(weatherScale, weatherPillStandalone ? 2.85f : 1.95f)
+                        : (weatherPillStandalone ? 2.40f : 1.58f);
+                    weatherScale = weatherScale - (weatherScale - minW) * t;
                 }
                 if (includeMessagesPill && msgAvatarCount >= 2 && t > 0.50f) {
                     float mt = (t - 0.50f) * 2.0f;
                     float tightened = 0.96f - 0.12f * mt;
-                    msgScale = (float)MIN((NSUInteger)3, msgAvatarCount) * tightened + 0.16f;
+                    msgScale = (float)MIN((NSUInteger)3, msgAvatarCount) * tightened + 0.24f;
                 }
             }
         }
@@ -4537,6 +5680,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
     if (outMPScale) *outMPScale = mpScale;
     if (outMsgScale) *outMsgScale = msgScale;
     if (outCalScale) *outCalScale = calScale;
+    if (outWeatherScale) *outWeatherScale = weatherScale;
 }
 
 - (void)dockModelDidUpdateIcons:(DKDockModel *)model {
@@ -5188,6 +6332,7 @@ static void *kDKFolderProgressKVOContext = &kDKFolderProgressKVOContext;
         [self setMessagesPillVisible:YES];
     }
     [self syncCalendarWidgetState];
+    [self syncWeatherWidgetState];
     [self applyLiveBadgesAndLayout:NO];
     [self relayoutImmediate];
 }
