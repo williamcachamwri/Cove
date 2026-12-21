@@ -255,17 +255,33 @@
     }
 }
 
-+ (NSImage *)trashIconForFull:(BOOL)full darkAppearance:(BOOL)dark {
-    // Load system Dock.app runtime assets (never bundled inside DockClone)
-    NSString *resDir = @"/System/Library/CoreServices/Dock.app/Contents/Resources";
++ (nullable NSString *)resolvedTrashIconPathInDirectory:(NSString *)resourcesDir
+                                                   full:(BOOL)full
+                                         darkAppearance:(BOOL)dark {
+    if (resourcesDir.length == 0) return nil;
+    // Verified across macOS 14.6.1, 15.8.4, 26.7.4, and 27.2.1 Dock.app:
+    // Dark Mode Trash assets use suffix "2" (s-trashfull2@2x.png / trashfull2@2x.png), never "-dark".
     NSArray<NSString *> *bases = full ? @[@"s-trashfull", @"trashfull"] : @[@"s-trashempty", @"trashempty"];
-    NSArray<NSString *> *suffixes = dark ? @[@"-dark@2x.png", @"-dark.png", @"@2x.png", @".png"] : @[@"@2x.png", @".png"];
+    NSArray<NSString *> *suffixes = dark ? @[@"2@2x.png", @"2.png", @"@2x.png", @".png"] : @[@"@2x.png", @".png"];
+    NSFileManager *fm = NSFileManager.defaultManager;
     for (NSString *suffix in suffixes) {
         for (NSString *base in bases) {
-            NSString *path = [resDir stringByAppendingPathComponent:[base stringByAppendingString:suffix]];
-            NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
-            if (img.size.width > 0) return img;
+            NSString *path = [resourcesDir stringByAppendingPathComponent:[base stringByAppendingString:suffix]];
+            if ([fm fileExistsAtPath:path]) {
+                return path;
+            }
         }
+    }
+    return nil;
+}
+
++ (NSImage *)trashIconForFull:(BOOL)full darkAppearance:(BOOL)dark {
+    // Load system Dock.app runtime assets (never bundled inside Cove)
+    NSString *resDir = @"/System/Library/CoreServices/Dock.app/Contents/Resources";
+    NSString *path = [self resolvedTrashIconPathInDirectory:resDir full:full darkAppearance:dark];
+    if (path.length > 0) {
+        NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
+        if (img.size.width > 0) return img;
     }
 
     NSString *coreTypes = @"/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources";
@@ -303,7 +319,108 @@
 }
 
 + (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size {
+    return [self calendarIconForDate:date
+                                size:size
+                         modernStyle:DKIconAppearanceMonitor.sharedMonitor.supportsSystemIconAppearance];
+}
+
++ (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size modernStyle:(BOOL)modernStyle {
     CGFloat pt = (size >= 128.0) ? size : 256.0;
+    NSDate *targetDate = date ?: NSDate.date;
+
+    if (!modernStyle) {
+        // Authentic macOS 14 Sonoma / 15 Sequoia Calendar icon:
+        // White squircle with solid crimson-red top month bar + bold white abbreviated month + dark day numeral.
+        return [NSImage imageWithSize:NSMakeSize(pt, pt) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+            CGFloat w = dstRect.size.width;
+            CGFloat h = dstRect.size.height;
+            CGFloat pad = w * 0.095;
+            NSRect card = NSMakeRect(pad, pad, w - 2.0 * pad, h - 2.0 * pad);
+            CGFloat radius = card.size.width * 0.225;
+            NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:card xRadius:radius yRadius:radius];
+
+            [NSGraphicsContext saveGraphicsState];
+            NSShadow *shadow = [[NSShadow alloc] init];
+            shadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.24];
+            shadow.shadowOffset = NSMakeSize(0.0, -w * 0.018);
+            shadow.shadowBlurRadius = w * 0.035;
+            [shadow set];
+
+            NSGradient *bodyGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.945 green:0.948 blue:0.960 alpha:1.0]];
+            [bodyGrad drawInBezierPath:cardPath angle:-90.0];
+            [NSGraphicsContext restoreGraphicsState];
+
+            [NSGraphicsContext saveGraphicsState];
+            [cardPath addClip];
+
+            CGFloat headerH = card.size.height * 0.295;
+            NSRect headerRect = NSMakeRect(card.origin.x, NSMaxY(card) - headerH, card.size.width, headerH);
+            NSGradient *headerGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.945 green:0.275 blue:0.243 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.845 green:0.155 blue:0.130 alpha:1.0]];
+            [headerGrad drawInRect:headerRect angle:-90.0];
+
+            [[NSColor colorWithSRGBRed:0.60 green:0.08 blue:0.07 alpha:0.24] setFill];
+            NSRectFillUsingOperation(NSMakeRect(card.origin.x, NSMinY(headerRect), card.size.width, MAX(1.0, w * 0.006)),
+                                     NSCompositingOperationSourceOver);
+
+            NSDateFormatter *mf = [[NSDateFormatter alloc] init];
+            mf.locale = NSLocale.currentLocale;
+            mf.dateFormat = @"MMM";
+            NSString *monthStr = [[mf stringFromDate:targetDate] uppercaseStringWithLocale:NSLocale.currentLocale];
+
+            NSDateFormatter *df = [[NSDateFormatter alloc] init];
+            df.locale = NSLocale.currentLocale;
+            df.dateFormat = @"d";
+            NSString *dayStr = [df stringFromDate:targetDate];
+
+            NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+            para.alignment = NSTextAlignmentCenter;
+
+            CGFloat maxMonthW = card.size.width * 0.82;
+            CGFloat monthFontSize = headerH * 0.56;
+            NSDictionary *monthAttrs = nil;
+            NSSize msz = NSZeroSize;
+            for (int tries = 0; tries < 6; ++tries) {
+                monthAttrs = @{
+                    NSFontAttributeName: [NSFont systemFontOfSize:monthFontSize weight:NSFontWeightBold],
+                    NSForegroundColorAttributeName: NSColor.whiteColor,
+                    NSParagraphStyleAttributeName: para,
+                };
+                msz = [monthStr sizeWithAttributes:monthAttrs];
+                if (msz.width <= maxMonthW) break;
+                monthFontSize *= (maxMonthW / msz.width) * 0.96;
+            }
+            NSRect mRect = NSMakeRect(card.origin.x + (card.size.width - maxMonthW) * 0.5,
+                                      NSMinY(headerRect) + (headerH - msz.height) * 0.46,
+                                      maxMonthW,
+                                      msz.height + 2.0);
+            [monthStr drawInRect:mRect withAttributes:monthAttrs];
+
+            CGFloat bodyH = card.size.height - headerH;
+            NSDictionary *dayAttrs = @{
+                NSFontAttributeName: [NSFont systemFontOfSize:card.size.height * 0.50 weight:NSFontWeightRegular],
+                NSForegroundColorAttributeName: [NSColor colorWithWhite:0.12 alpha:1.0],
+                NSParagraphStyleAttributeName: para,
+            };
+            NSSize dsz = [dayStr sizeWithAttributes:dayAttrs];
+            NSRect dRect = NSMakeRect(card.origin.x,
+                                      card.origin.y + (bodyH - dsz.height) * 0.52,
+                                      card.size.width,
+                                      dsz.height);
+            [dayStr drawInRect:dRect withAttributes:dayAttrs];
+
+            [[NSColor colorWithWhite:0.0 alpha:0.10] setStroke];
+            cardPath.lineWidth = MAX(1.0, w * 0.008);
+            [cardPath stroke];
+
+            [NSGraphicsContext restoreGraphicsState];
+            return YES;
+        }];
+    }
+
     DKIconAppearanceMonitor *mon = DKIconAppearanceMonitor.sharedMonitor;
     DKIconAppearanceStyle style = mon.style;
     NSColor *tint = mon.tintColor;
@@ -445,11 +562,18 @@
 }
 
 + (NSImage *)clockIconForDate:(NSDate *)date size:(CGFloat)size darkAppearance:(BOOL)dark {
+    return [self clockIconForDate:date
+                             size:size
+                   darkAppearance:dark
+                      modernStyle:DKIconAppearanceMonitor.sharedMonitor.supportsSystemIconAppearance];
+}
+
++ (NSImage *)clockIconForDate:(NSDate *)date size:(CGFloat)size darkAppearance:(BOOL)dark modernStyle:(BOOL)modernStyle {
     (void)dark;
     CGFloat pt = (size >= 128.0) ? size : 256.0;
     DKIconAppearanceMonitor *mon = DKIconAppearanceMonitor.sharedMonitor;
-    DKIconAppearanceStyle style = mon.style;
-    NSColor *tint = mon.tintColor;
+    DKIconAppearanceStyle style = modernStyle ? mon.style : DKIconAppearanceStyleDefaultLight;
+    NSColor *tint = modernStyle ? mon.tintColor : nil;
     NSCalendar *cal = NSCalendar.currentCalendar;
     NSDateComponents *comps = [cal components:(NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitNanosecond)
                                      fromDate:date ?: NSDate.date];
