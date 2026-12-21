@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-21
+
+### Features
+- add Bezel HUD toggle and live preview controls in Settings (355ce25)
+- add seamless Dock-anchored Liquid Glass bezel HUD with roll-digit animations (4b457f0)
+- add Volume, Brightness, and Keyboard Backlight system HUD monitor (48c4ce3)
+
+### Bug Fixes
+- apply Show Suggested and Recent Apps toggle immediately on Dock (bfbd2d8)
+- stabilize Dock drag reorder and allow moving Calendar and Messages pills anywhere (9c81962)
+- rebuild larger 1:1 macOS 14-27 adaptive Settings mockups (342ddc3)
+- prevent compact inline pill clipping and text overlap (d5b2dca)
+- enforce Dock resize bounds and Option 16pt snap (5684320)
+- show App Group hover tooltip immediately and guard overlay dismiss reentry (9a49e48)
+- refine App Groups Settings UI, 1:1 mockups, and inline rename (6f7b950)
+- track menu-bar app Foreground and UIElement transitions like Dock (a0dddae)
+- use Liquid Glass container on macOS 26-27 stack grid panels (1aa523c)
+- match macOS 14-27 floor chrome, adaptive badges, and press darken (c7c869e)
+- add macOS 14-27 capability era profile and native icon pipelines (27ae3c2)
+- generate full multi-resolution AppIcon.icns fallback for macOS 14-15 (ca62265)
+- match macOS 14-15 classic floor radius, shadow, and tile seam precision (fae1a8b)
+- match macOS 14-27 Trash, Calendar, and Clock Dock icons (0591691)
+- repair IconServices dispatch and macOS 14-27 icon appearance (e54cd1e)
+- isolate the tooltip shadow test fixture (4126fd4)
+- compile the Dock import regression test (e9548ba)
+- declare dock layout persistence for callers (6b85995)
+- harden Cove and target macOS 14 (2105ec4)
+
+### Other Changes
+- add Dock-anchored Bezel HUD geometry, animation, and lifecycle regression tests (0681fb5)
+- add drag reorder hysteresis, cross-separator pill move, and live Recents tests (79ce804)
+- streamline workflow to single macos-26 runner (fde9fa0)
+- add Dock resize clamping and compact pill layout regression tests (1549280)
+- add menu-bar app lifecycle and App Group tooltip regression tests (6d551da)
+- add macOS 14-27 era, glass floor, native icon, and badge tests (add9f61)
+- add macOS 14-27 Dock parity and IconServices regression tests (9ede1b4)
+- split DKDockBarController into focused ObjC categories (a66f9ca)
+- organize Sources into domain-based subdirectories (58f7505)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.8] - 2026-12-21
 
 ### Features

@@ -6,6 +6,22 @@
     <description>Cove native macOS Liquid Glass Dock updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.9</title>
+      <sparkle:version>331</sparkle:version>
+      <sparkle:shortVersionString>1.0.9</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <pubDate>Mon, 21 Dec 2026 17:37:34 +0000</pubDate>
+      <description><![CDATA[
+        <style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h3 { font-size: 14px; margin: 12px 0 6px; } ul { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; }</style>
+        <h3>✨ Features</h3><ul><li>add Bezel HUD toggle and live preview controls in Settings (355ce25)</li><li>add seamless Dock-anchored Liquid Glass bezel HUD with roll-digit animations (4b457f0)</li><li>add Volume, Brightness, and Keyboard Backlight system HUD monitor (48c4ce3)</li></ul><h3>🐛 Bug Fixes</h3><ul><li>apply Show Suggested and Recent Apps toggle immediately on Dock (bfbd2d8)</li><li>stabilize Dock drag reorder and allow moving Calendar and Messages pills anywhere (9c81962)</li><li>rebuild larger 1:1 macOS 14-27 adaptive Settings mockups (342ddc3)</li><li>prevent compact inline pill clipping and text overlap (d5b2dca)</li><li>enforce Dock resize bounds and Option 16pt snap (5684320)</li><li>show App Group hover tooltip immediately and guard overlay dismiss reentry (9a49e48)</li><li>refine App Groups Settings UI, 1:1 mockups, and inline rename (6f7b950)</li><li>track menu-bar app Foreground and UIElement transitions like Dock (a0dddae)</li><li>use Liquid Glass container on macOS 26-27 stack grid panels (1aa523c)</li><li>match macOS 14-27 floor chrome, adaptive badges, and press darken (c7c869e)</li><li>add macOS 14-27 capability era profile and native icon pipelines (27ae3c2)</li><li>generate full multi-resolution AppIcon.icns fallback for macOS 14-15 (ca62265)</li><li>match macOS 14-15 classic floor radius, shadow, and tile seam precision (fae1a8b)</li><li>match macOS 14-27 Trash, Calendar, and Clock Dock icons (0591691)</li><li>repair IconServices dispatch and macOS 14-27 icon appearance (e54cd1e)</li><li>isolate the tooltip shadow test fixture (4126fd4)</li><li>compile the Dock import regression test (e9548ba)</li><li>declare dock layout persistence for callers (6b85995)</li><li>harden Cove and target macOS 14 (2105ec4)</li></ul><h3>🔧 Other Changes</h3><ul><li>add Dock-anchored Bezel HUD geometry, animation, and lifecycle regression tests (0681fb5)</li><li>add drag reorder hysteresis, cross-separator pill move, and live Recents tests (79ce804)</li><li>streamline workflow to single macos-26 runner (fde9fa0)</li><li>add Dock resize clamping and compact pill layout regression tests (1549280)</li><li>add menu-bar app lifecycle and App Group tooltip regression tests (6d551da)</li><li>add macOS 14-27 era, glass floor, native icon, and badge tests (add9f61)</li><li>add macOS 14-27 Dock parity and IconServices regression tests (9ede1b4)</li><li>split DKDockBarController into focused ObjC categories (a66f9ca)</li><li>organize Sources into domain-based subdirectories (58f7505)</li></ul><h3>Contributors</h3><ul><li>@williamcachamwri</li></ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/williamcachamwri/Cove/releases/download/v1.0.9/Cove-v1.0.9-arm64.dmg"
+        sparkle:edSignature="mP4Y38Znpo8bHKSl+nsl3I1OcYf0bWcvULedq0ocU2GuzC35TvE8zIyH1y7ynsCGujJEukf/clSuzvR4U7CJAw=="
+        length="6807710"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.0.8</title>
       <sparkle:version>297</sparkle:version>
       <sparkle:shortVersionString>1.0.8</sparkle:shortVersionString>
