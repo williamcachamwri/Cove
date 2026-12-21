@@ -2,10 +2,14 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <Carbon/Carbon.h>
 #import <CoreAudio/CoreAudio.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/graphics/IOGraphicsLib.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import <dlfcn.h>
+#import <fcntl.h>
 #import <libproc.h>
 #import <math.h>
 #import <objc/message.h>
@@ -14,6 +18,7 @@
 #import <signal.h>
 #import <stdatomic.h>
 #import <sys/proc_info.h>
+#import <unistd.h>
 
 static const uint32_t kDKNXSysDefinedEventType = 14;
 static const int32_t kDKNXKeySoundUp = 0;
@@ -158,6 +163,13 @@ static void DKPlayNativeVolumeFeedbackSound(void) {
     c.bluetoothOutput = self.bluetoothOutput;
     c.direction = self.direction;
     c.limitBump = self.limitBump;
+    c.titleText = self.titleText;
+    c.subtitleBadge = self.subtitleBadge;
+    c.activeFlag = self.activeFlag;
+    c.hasNumericValue = self.hasNumericValue;
+    c.persistent = self.persistent;
+    c.displayDuration = self.displayDuration;
+    c.actionFileURL = self.actionFileURL;
     return c;
 }
 
@@ -181,8 +193,40 @@ static void DKPlayNativeVolumeFeedbackSound(void) {
 @property (nonatomic, assign, readwrite) BOOL active;
 @property (nonatomic, assign, readwrite) BOOL interceptionAvailable;
 @property (nonatomic, assign, readwrite) BOOL bluetoothOutput;
+@property (nonatomic, assign, readwrite) BOOL micActive;
+@property (nonatomic, assign, readwrite) BOOL micMuted;
 @property (nonatomic, strong, readwrite, nullable) DKSystemHUDEvent *lastEvent;
 @property (nonatomic, assign) BOOL pausedForSleep;
+@property (nonatomic, assign) BOOL lastCapsLockOn;
+@property (nonatomic, assign) BOOL hasInitializedCapsLock;
+
+// Input source & Battery observer state
+@property (nonatomic, copy, nullable) NSString *lastInputSourceID;
+@property (nonatomic, assign) BOOL inputSourceObserverInstalled;
+@property (nonatomic, assign) CFRunLoopSourceRef powerRunLoopSource;
+@property (nonatomic, assign) BOOL hasPowerBaseline;
+@property (nonatomic, assign) BOOL lastPowerCharging;
+@property (nonatomic, assign) NSInteger lastPowerPercent;
+@property (nonatomic, assign) BOOL emittedLowBattery20;
+@property (nonatomic, assign) BOOL emittedLowBattery10;
+
+// Bluetooth device tracking
+@property (nonatomic, copy, nullable) NSString *lastBluetoothDeviceName;
+@property (nonatomic, assign) BOOL hasAudioRouteBaseline;
+
+// CoreAudio Input (Live Mic privacy & quick mute)
+@property (nonatomic, assign) AudioDeviceID currentInputDeviceID;
+@property (nonatomic, assign) BOOL defaultInputListenerInstalled;
+@property (nonatomic, copy, nullable) AudioObjectPropertyListenerBlock defaultInputBlock;
+@property (nonatomic, strong) NSMutableArray<DKInstalledAudioListener *> *inputDeviceListeners;
+
+// ~/Downloads VNODE live watcher & Finder copy progress feed
+@property (nonatomic, strong) dispatch_queue_t downloadsQueue;
+@property (nonatomic, strong, nullable) dispatch_source_t downloadsVnodeSource;
+@property (nonatomic, assign) int downloadsFD;
+@property (nonatomic, strong, nullable) dispatch_source_t downloadsPollTimer;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *trackedPartialDownloads;
+@property (nonatomic, assign) BOOL finderCopyActive;
 
 // CGEventTap state
 @property (nonatomic, assign) CFMachPortRef eventTap;
@@ -264,10 +308,18 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
         _audioQueueKey = &_audioQueueKey;
         dispatch_queue_set_specific(_audioQueue, _audioQueueKey, _audioQueueKey, NULL);
         _osdQueue = dispatch_queue_create("com.william.cove.system-hud.osd", DISPATCH_QUEUE_SERIAL);
+        _downloadsQueue = dispatch_queue_create("com.william.cove.system-hud.downloads", DISPATCH_QUEUE_SERIAL);
         _deviceListeners = [NSMutableArray array];
+        _inputDeviceListeners = [NSMutableArray array];
         _volumeByDevice = [NSMutableDictionary dictionary];
+        _trackedPartialDownloads = [NSMutableDictionary dictionary];
+        _downloadsFD = -1;
         _mainDisplayID = CGMainDisplayID();
         _lastSuspendedOSDPID = -1;
+        _monitorInputAndCapsLock = YES;
+        _monitorBluetoothAndBattery = YES;
+        _monitorLiveMic = YES;
+        _monitorDownloadsActivity = YES;
         if (observeSystem) {
             [self loadBrightnessBackends];
         }
@@ -292,6 +344,9 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
     if (!self.observeSystem) return;
 
     [self installAudioObservers];
+    [self installInputSourceObserver];
+    [self installPowerSourceObserver];
+    [self startDownloadsWatcher];
     if (![self installMediaKeyEventTap]) {
         [self scheduleTapRetry];
     }
@@ -304,6 +359,9 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
 
     [self cancelTapRetry];
     [self teardownMediaKeyEventTap];
+    [self removeInputSourceObserver];
+    [self removePowerSourceObserver];
+    [self stopDownloadsWatcher];
 
     [self.brightnessAnimTimer invalidate];
     self.brightnessAnimTimer = nil;
@@ -381,7 +439,16 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
     ev.bluetoothOutput = bluetoothOutput;
     ev.direction = (direction > 0) ? 1 : ((direction < 0) ? -1 : 0);
     ev.limitBump = limitBump;
+    ev.hasNumericValue = (kind == DKSystemHUDKindVolume ||
+                          kind == DKSystemHUDKindBrightness ||
+                          kind == DKSystemHUDKindKeyboardBacklight ||
+                          kind == DKSystemHUDKindBattery);
     [self emitEvent:ev];
+}
+
+- (void)injectTestSystemEvent:(DKSystemHUDEvent *)event {
+    if (!event) return;
+    [self emitEvent:event];
 }
 
 #pragma mark - CGEventTap Media Key Interception
@@ -389,7 +456,10 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
 - (BOOL)installMediaKeyEventTap {
     if (self.eventTap) return YES;
 
-    CGEventMask mask = CGEventMaskBit(kDKNXSysDefinedEventType);
+    // Include passive kCGEventFlagsChanged for instant Caps Lock ON/OFF detection (NEVER swallowed!)
+    CGEventMask mask = CGEventMaskBit(kDKNXSysDefinedEventType) | CGEventMaskBit(kCGEventFlagsChanged);
+    self.lastCapsLockOn = ((NSEvent.modifierFlags & NSEventModifierFlagCapsLock) != 0);
+    self.hasInitializedCapsLock = YES;
     CGEventTapLocation locations[2] = { kCGHIDEventTap, kCGSessionEventTap };
     CFMachPortRef tap = NULL;
     for (int i = 0; i < 2; ++i) {
@@ -521,7 +591,33 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
         return cgEvent;
     }
 
-    if (!self.active || self.pausedForSleep || type != (CGEventType)kDKNXSysDefinedEventType) {
+    if (!self.active || self.pausedForSleep) {
+        return cgEvent;
+    }
+
+    // Passive Caps Lock transition detection (NEVER consumes kCGEventFlagsChanged!)
+    if (type == kCGEventFlagsChanged) {
+        if (self.monitorInputAndCapsLock) {
+            BOOL capsOn = ((CGEventGetFlags(cgEvent) & kCGEventFlagMaskAlphaShift) != 0);
+            if (!self.hasInitializedCapsLock) {
+                self.lastCapsLockOn = capsOn;
+                self.hasInitializedCapsLock = YES;
+            } else if (capsOn != self.lastCapsLockOn) {
+                self.lastCapsLockOn = capsOn;
+                DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+                ev.kind = DKSystemHUDKindCapsLock;
+                ev.titleText = NSLocalizedString(@"Caps Lock", nil);
+                ev.subtitleBadge = capsOn ? @"ON" : @"OFF";
+                ev.activeFlag = capsOn;
+                ev.hasNumericValue = NO;
+                ev.displayDuration = 1.65;
+                [self emitEvent:ev];
+            }
+        }
+        return cgEvent;
+    }
+
+    if (type != (CGEventType)kDKNXSysDefinedEventType) {
         return cgEvent;
     }
 
@@ -850,8 +946,11 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
 
         AudioDeviceID devID = [s resolveDefaultOutputDevice];
         BOOL bt = [s queryIsBluetoothDevice:devID];
+        NSString *btName = bt ? [s queryDeviceName:devID] : nil;
         os_unfair_lock_lock(&s->_stateLock);
         s.currentAudioDeviceID = devID;
+        s.lastBluetoothDeviceName = btName;
+        s.hasAudioRouteBaseline = YES;
         os_unfair_lock_unlock(&s->_stateLock);
         dispatch_async(dispatch_get_main_queue(), ^{
             s.bluetoothOutput = bt;
@@ -865,6 +964,7 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
         }
 
         [s installDeviceAudioListenersOnAudioQueue:devID];
+        [s installInputMicObserversOnAudioQueue];
 
         if (!s.defaultDeviceListenerInstalled) {
             AudioObjectPropertyAddress addr = {
@@ -879,19 +979,52 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
                 if (!ss || !ss.active) return;
                 AudioDeviceID nextDev = [ss resolveDefaultOutputDevice];
                 BOOL nextBT = [ss queryIsBluetoothDevice:nextDev];
+                NSString *nextName = nextBT ? [ss queryDeviceName:nextDev] : nil;
                 os_unfair_lock_lock(&ss->_stateLock);
+                NSString *prevBTName = ss.lastBluetoothDeviceName;
+                BOOL hadBaseline = ss.hasAudioRouteBaseline;
                 ss.currentAudioDeviceID = nextDev;
+                ss.lastBluetoothDeviceName = nextName;
                 os_unfair_lock_unlock(&ss->_stateLock);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     ss.bluetoothOutput = nextBT;
                 });
                 [ss installDeviceAudioListenersOnAudioQueue:nextDev];
-                // Sync baseline silently on route switch (plugging in headphones should not flash HUD).
                 float v = 0.0f;
                 if ([ss readKnownVolume:&v onDevice:nextDev]) {
                     ss.lastEmittedVolume = v;
                     ss.lastEmittedMuted = [ss readMuteStateOnDevice:nextDev];
                     ss.hasLastEmittedVolume = YES;
+                }
+                // Emit sleek Bluetooth audio connect/disconnect HUD event when switching to/from BT!
+                if (hadBaseline && ss.monitorBluetoothAndBattery && !ss.pausedForSleep) {
+                    if (nextBT && nextName.length > 0 && ![nextName isEqualToString:prevBTName]) {
+                        NSInteger btBattery = [ss queryBluetoothBatteryPercentForDeviceName:nextName];
+                        DKSystemHUDEvent *btEv = [[DKSystemHUDEvent alloc] init];
+                        btEv.kind = DKSystemHUDKindBluetooth;
+                        btEv.titleText = nextName;
+                        btEv.bluetoothOutput = YES;
+                        btEv.activeFlag = YES;
+                        btEv.displayDuration = 2.4;
+                        if (btBattery >= 0 && btBattery <= 100) {
+                            btEv.hasNumericValue = YES;
+                            btEv.value = (float)btBattery / 100.0f;
+                        } else {
+                            btEv.hasNumericValue = NO;
+                            btEv.subtitleBadge = NSLocalizedString(@"Connected", nil);
+                        }
+                        [ss emitEvent:btEv];
+                    } else if (!nextBT && prevBTName.length > 0) {
+                        DKSystemHUDEvent *btEv = [[DKSystemHUDEvent alloc] init];
+                        btEv.kind = DKSystemHUDKindBluetooth;
+                        btEv.titleText = prevBTName;
+                        btEv.bluetoothOutput = NO;
+                        btEv.activeFlag = NO;
+                        btEv.hasNumericValue = NO;
+                        btEv.subtitleBadge = NSLocalizedString(@"Disconnected", nil);
+                        btEv.displayDuration = 2.0;
+                        [ss emitEvent:btEv];
+                    }
                 }
             };
             if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, s.audioQueue, blk) == noErr) {
@@ -905,6 +1038,7 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
 - (void)removeAudioObservers {
     void (^cleanup)(void) = ^{
         [self removeDeviceAudioListenersLockedOnAudioQueue];
+        [self removeInputMicObserversLockedOnAudioQueue];
         if (self.defaultDeviceListenerInstalled && self.defaultDeviceBlock) {
             AudioObjectPropertyAddress addr = {
                 kAudioHardwarePropertyDefaultOutputDevice,
@@ -1602,6 +1736,665 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
     pid_t pid = DKFindNewestOSDUIHelperPID();
     if (pid > 0) {
         kill(pid, wasActive ? SIGKILL : SIGCONT);
+    }
+}
+
+#pragma mark - Bluetooth Device Name, Battery, Live Mic Privacy & Quick Mute
+
+- (nullable NSString *)queryDeviceName:(AudioDeviceID)devID {
+    if (devID == kAudioObjectUnknown) return nil;
+    CFStringRef nameRef = NULL;
+    UInt32 sz = sizeof(nameRef);
+    AudioObjectPropertyAddress addr = {
+        kAudioObjectPropertyName,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectGetPropertyData(devID, &addr, 0, NULL, &sz, &nameRef) == noErr && nameRef) {
+        NSString *s = [(__bridge NSString *)nameRef copy];
+        CFRelease(nameRef);
+        return s;
+    }
+    return nil;
+}
+
+- (NSInteger)queryBluetoothBatteryPercentForDeviceName:(NSString *)deviceName {
+    if (deviceName.length == 0) return -1;
+    io_iterator_t it = IO_OBJECT_NULL;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleDeviceManagementHIDEventService"), &it) != KERN_SUCCESS) {
+        return -1;
+    }
+    NSInteger found = -1;
+    io_service_t svc = IO_OBJECT_NULL;
+    while ((svc = IOIteratorNext(it)) != IO_OBJECT_NULL) {
+        CFTypeRef prod = IORegistryEntryCreateCFProperty(svc, CFSTR("Product"), kCFAllocatorDefault, 0);
+        CFTypeRef batt = IORegistryEntryCreateCFProperty(svc, CFSTR("BatteryPercent"), kCFAllocatorDefault, 0);
+        if (prod && CFGetTypeID(prod) == CFStringGetTypeID() &&
+            batt && CFGetTypeID(batt) == CFNumberGetTypeID()) {
+            NSString *prodStr = (__bridge NSString *)prod;
+            if ([prodStr localizedCaseInsensitiveContainsString:deviceName] ||
+                [deviceName localizedCaseInsensitiveContainsString:prodStr]) {
+                int pct = -1;
+                if (CFNumberGetValue((CFNumberRef)batt, kCFNumberIntType, &pct) && pct >= 0 && pct <= 100) {
+                    found = pct;
+                }
+            }
+        }
+        if (prod) CFRelease(prod);
+        if (batt) CFRelease(batt);
+        IOObjectRelease(svc);
+        if (found >= 0) break;
+    }
+    IOObjectRelease(it);
+    return found;
+}
+
+- (AudioDeviceID)resolveDefaultInputDevice {
+    AudioDeviceID devID = kAudioObjectUnknown;
+    UInt32 sz = sizeof(devID);
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDefaultInputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    OSStatus st = AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &sz, &devID);
+    return (st == noErr) ? devID : kAudioObjectUnknown;
+}
+
+- (BOOL)queryIsInputDeviceRunning:(AudioDeviceID)devID {
+    if (devID == kAudioObjectUnknown) return NO;
+    UInt32 running = 0;
+    UInt32 sz = sizeof(running);
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyDeviceIsRunningSomewhere,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectGetPropertyData(devID, &addr, 0, NULL, &sz, &running) == noErr) {
+        return (running != 0);
+    }
+    return NO;
+}
+
+- (BOOL)readInputMuteOnDevice:(AudioDeviceID)devID {
+    if (devID == kAudioObjectUnknown) return NO;
+    AudioObjectPropertyElement elems[3] = { kAudioObjectPropertyElementMain, 1, 2 };
+    for (int i = 0; i < 3; ++i) {
+        AudioObjectPropertyAddress addr = { kAudioDevicePropertyMute, kAudioDevicePropertyScopeInput, elems[i] };
+        if (!AudioObjectHasProperty(devID, &addr)) continue;
+        UInt32 m = 0;
+        UInt32 sz = sizeof(m);
+        if (AudioObjectGetPropertyData(devID, &addr, 0, NULL, &sz, &m) == noErr) {
+            return (m != 0);
+        }
+    }
+    return NO;
+}
+
+- (BOOL)writeInputMute:(BOOL)muted onDevice:(AudioDeviceID)devID {
+    if (devID == kAudioObjectUnknown) return NO;
+    AudioObjectPropertyElement elems[3] = { kAudioObjectPropertyElementMain, 1, 2 };
+    UInt32 flag = muted ? 1 : 0;
+    BOOL wrote = NO;
+    for (int i = 0; i < 3; ++i) {
+        AudioObjectPropertyAddress addr = { kAudioDevicePropertyMute, kAudioDevicePropertyScopeInput, elems[i] };
+        if (!AudioObjectHasProperty(devID, &addr)) continue;
+        Boolean settable = false;
+        if (AudioObjectIsPropertySettable(devID, &addr, &settable) != noErr || !settable) continue;
+        if (AudioObjectSetPropertyData(devID, &addr, 0, NULL, sizeof(flag), &flag) == noErr) {
+            wrote = YES;
+        }
+    }
+    return wrote;
+}
+
+- (void)removeInputDeviceListenersLockedOnAudioQueue {
+    for (DKInstalledAudioListener *l in self.inputDeviceListeners) {
+        AudioObjectPropertyAddress addr = l.address;
+        AudioObjectRemovePropertyListenerBlock(l.deviceID, &addr, self.audioQueue, l.block);
+    }
+    [self.inputDeviceListeners removeAllObjects];
+}
+
+- (void)handleInputMicStateChangeOnAudioQueue {
+    if (!self.active || self.pausedForSleep || !self.monitorLiveMic) return;
+    AudioDeviceID inID = self.currentInputDeviceID;
+    BOOL running = [self queryIsInputDeviceRunning:inID];
+    BOOL muted = running ? [self readInputMuteOnDevice:inID] : NO;
+
+    BOOL prevRunning = self.micActive;
+    BOOL prevMuted = self.micMuted;
+    if (running == prevRunning && muted == prevMuted) return;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.micActive = running;
+        self.micMuted = muted;
+    });
+
+    DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+    ev.kind = DKSystemHUDKindMicActivity;
+    ev.activeFlag = running;
+    ev.muted = muted;
+    ev.persistent = running;
+    ev.hasNumericValue = NO;
+    ev.titleText = muted ? NSLocalizedString(@"Mic Muted", nil) : NSLocalizedString(@"Mic Active", nil);
+    ev.subtitleBadge = muted ? NSLocalizedString(@"Unmute", nil) : NSLocalizedString(@"Mute", nil);
+    [self emitEvent:ev];
+}
+
+- (void)attachInputDeviceListenersOnAudioQueue:(AudioDeviceID)devID {
+    [self removeInputDeviceListenersLockedOnAudioQueue];
+    if (devID == kAudioObjectUnknown) return;
+
+    AudioObjectPropertyAddress addrs[2] = {
+        { kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+        { kAudioDevicePropertyMute, kAudioDevicePropertyScopeInput, kAudioObjectPropertyElementMain },
+    };
+    __weak typeof(self) weakSelf = self;
+    for (int i = 0; i < 2; ++i) {
+        if (!AudioObjectHasProperty(devID, &addrs[i])) continue;
+        AudioObjectPropertyListenerBlock blk = ^(UInt32 inCount, const AudioObjectPropertyAddress *inAddrs) {
+            (void)inCount; (void)inAddrs;
+            [weakSelf handleInputMicStateChangeOnAudioQueue];
+        };
+        if (AudioObjectAddPropertyListenerBlock(devID, &addrs[i], self.audioQueue, blk) == noErr) {
+            DKInstalledAudioListener *entry = [[DKInstalledAudioListener alloc] init];
+            entry.deviceID = devID;
+            entry.address = addrs[i];
+            entry.block = blk;
+            [self.inputDeviceListeners addObject:entry];
+        }
+    }
+}
+
+- (void)installInputMicObserversOnAudioQueue {
+    AudioDeviceID inID = [self resolveDefaultInputDevice];
+    self.currentInputDeviceID = inID;
+    [self attachInputDeviceListenersOnAudioQueue:inID];
+    [self handleInputMicStateChangeOnAudioQueue];
+
+    if (!self.defaultInputListenerInstalled) {
+        AudioObjectPropertyAddress addr = {
+            kAudioHardwarePropertyDefaultInputDevice,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        __weak typeof(self) weakSelf = self;
+        AudioObjectPropertyListenerBlock blk = ^(UInt32 inCount, const AudioObjectPropertyAddress *inAddrs) {
+            (void)inCount; (void)inAddrs;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || !s.active) return;
+            AudioDeviceID nextIn = [s resolveDefaultInputDevice];
+            s.currentInputDeviceID = nextIn;
+            [s attachInputDeviceListenersOnAudioQueue:nextIn];
+            [s handleInputMicStateChangeOnAudioQueue];
+        };
+        if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, self.audioQueue, blk) == noErr) {
+            self.defaultInputBlock = blk;
+            self.defaultInputListenerInstalled = YES;
+        }
+    }
+}
+
+- (void)removeInputMicObserversLockedOnAudioQueue {
+    [self removeInputDeviceListenersLockedOnAudioQueue];
+    if (self.defaultInputListenerInstalled && self.defaultInputBlock) {
+        AudioObjectPropertyAddress addr = {
+            kAudioHardwarePropertyDefaultInputDevice,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &addr, self.audioQueue, self.defaultInputBlock);
+        self.defaultInputBlock = nil;
+        self.defaultInputListenerInstalled = NO;
+    }
+}
+
+- (void)toggleInputMicMute {
+    if (!self.observeSystem) {
+        BOOL nextMuted = !self.micMuted;
+        self.micMuted = nextMuted;
+        DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+        ev.kind = DKSystemHUDKindMicActivity;
+        ev.activeFlag = YES;
+        ev.muted = nextMuted;
+        ev.persistent = YES;
+        ev.hasNumericValue = NO;
+        ev.titleText = nextMuted ? NSLocalizedString(@"Mic Muted", nil) : NSLocalizedString(@"Mic Active", nil);
+        ev.subtitleBadge = nextMuted ? NSLocalizedString(@"Unmute", nil) : NSLocalizedString(@"Mute", nil);
+        [self emitEvent:ev];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.audioQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        AudioDeviceID inID = s.currentInputDeviceID;
+        if (inID == kAudioObjectUnknown) inID = [s resolveDefaultInputDevice];
+        BOOL curMuted = [s readInputMuteOnDevice:inID];
+        BOOL nextMuted = !curMuted;
+        [s writeInputMute:nextMuted onDevice:inID];
+        BOOL confirmed = [s readInputMuteOnDevice:inID];
+        BOOL running = [s queryIsInputDeviceRunning:inID];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            s.micActive = running;
+            s.micMuted = confirmed;
+        });
+        DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+        ev.kind = DKSystemHUDKindMicActivity;
+        ev.activeFlag = running;
+        ev.muted = confirmed;
+        ev.persistent = running;
+        ev.hasNumericValue = NO;
+        ev.titleText = confirmed ? NSLocalizedString(@"Mic Muted", nil) : NSLocalizedString(@"Mic Active", nil);
+        ev.subtitleBadge = confirmed ? NSLocalizedString(@"Unmute", nil) : NSLocalizedString(@"Mute", nil);
+        [s emitEvent:ev];
+    });
+}
+
+#pragma mark - Input Source (VN Telex <-> EN ABC) Observer
+
++ (NSString *)shortLanguageCodeForInputSourceID:(nullable NSString *)sourceID
+                                  localizedName:(nullable NSString *)localizedName
+                                      languages:(nullable NSArray<NSString *> *)languages {
+    NSString *lowID = sourceID.lowercaseString ?: @"";
+    NSString *lowName = localizedName.lowercaseString ?: @"";
+    if ([lowID containsString:@"viet"] || [lowID containsString:@"telex"] || [lowID containsString:@"vni"] ||
+        [lowName containsString:@"telex"] || [lowName containsString:@"viet"] || [lowName containsString:@"vni"]) {
+        return @"VI";
+    }
+    NSString *lang = [languages.firstObject isKindOfClass:[NSString class]] ? languages.firstObject : nil;
+    if (lang.length >= 2) {
+        NSString *prefix = [[lang componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]].firstObject uppercaseString];
+        if (prefix.length >= 2 && prefix.length <= 3) return prefix;
+    }
+    if ([lowName containsString:@"abc"] || [lowName containsString:@"u.s."] || [lowName containsString:@"english"]) {
+        return @"EN";
+    }
+    return @"KB";
+}
+
+static void DKInputSourceChangedCallback(CFNotificationCenterRef center,
+                                         void *observer,
+                                         CFNotificationName name,
+                                         const void *object,
+                                         CFDictionaryRef userInfo) {
+    (void)center; (void)name; (void)object; (void)userInfo;
+    DKSystemHUDMonitor *mon = (__bridge DKSystemHUDMonitor *)observer;
+    if (!mon) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [mon handleInputSourceChangedOnMain];
+    });
+}
+
+- (void)installInputSourceObserver {
+    if (self.inputSourceObserverInstalled || !self.observeSystem) return;
+    TISInputSourceRef cur = TISCopyCurrentKeyboardInputSource();
+    if (cur) {
+        CFStringRef sid = (CFStringRef)TISGetInputSourceProperty(cur, kTISPropertyInputSourceID);
+        if (sid) self.lastInputSourceID = [(__bridge NSString *)sid copy];
+        CFRelease(cur);
+    }
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(),
+                                    (__bridge const void *)self,
+                                    DKInputSourceChangedCallback,
+                                    kTISNotifySelectedKeyboardInputSourceChanged,
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+    self.inputSourceObserverInstalled = YES;
+}
+
+- (void)removeInputSourceObserver {
+    if (!self.inputSourceObserverInstalled) return;
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDistributedCenter(),
+                                       (__bridge const void *)self,
+                                       kTISNotifySelectedKeyboardInputSourceChanged,
+                                       NULL);
+    self.inputSourceObserverInstalled = NO;
+}
+
+- (void)handleInputSourceChangedOnMain {
+    if (!self.active || self.pausedForSleep || !self.monitorInputAndCapsLock) return;
+    TISInputSourceRef cur = TISCopyCurrentKeyboardInputSource();
+    if (!cur) return;
+    CFStringRef sidRef = (CFStringRef)TISGetInputSourceProperty(cur, kTISPropertyInputSourceID);
+    CFStringRef nameRef = (CFStringRef)TISGetInputSourceProperty(cur, kTISPropertyLocalizedName);
+    CFArrayRef langsRef = (CFArrayRef)TISGetInputSourceProperty(cur, kTISPropertyInputSourceLanguages);
+    NSString *sid = sidRef ? [(__bridge NSString *)sidRef copy] : @"";
+    NSString *name = nameRef ? [(__bridge NSString *)nameRef copy] : @"Input";
+    NSArray<NSString *> *langs = langsRef ? [(__bridge NSArray<NSString *> *)langsRef copy] : nil;
+    CFRelease(cur);
+
+    if (sid.length == 0 || [sid isEqualToString:self.lastInputSourceID]) return;
+    self.lastInputSourceID = sid;
+
+    DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+    ev.kind = DKSystemHUDKindInputSource;
+    ev.titleText = name;
+    ev.subtitleBadge = [DKSystemHUDMonitor shortLanguageCodeForInputSourceID:sid localizedName:name languages:langs];
+    ev.activeFlag = YES;
+    ev.hasNumericValue = NO;
+    ev.displayDuration = 1.65;
+    [self emitEvent:ev];
+}
+
+#pragma mark - Battery / MagSafe Charging & Low Battery Alerts (IOKit IOPowerSources)
+
+static void DKPowerSourceChangedCallback(void *context) {
+    DKSystemHUDMonitor *mon = (__bridge DKSystemHUDMonitor *)context;
+    if (!mon) return;
+    [mon handlePowerSourceUpdateOnMain];
+}
+
+- (void)installPowerSourceObserver {
+    if (self.powerRunLoopSource || !self.observeSystem) return;
+    [self handlePowerSourceUpdateOnMain]; // Establish silent baseline first
+    CFRunLoopSourceRef src = IOPSNotificationCreateRunLoopSource(DKPowerSourceChangedCallback, (__bridge void *)self);
+    if (src) {
+        CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+        self.powerRunLoopSource = src;
+    }
+}
+
+- (void)removePowerSourceObserver {
+    if (!self.powerRunLoopSource) return;
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), self.powerRunLoopSource, kCFRunLoopCommonModes);
+    CFRelease(self.powerRunLoopSource);
+    self.powerRunLoopSource = NULL;
+}
+
+- (void)handlePowerSourceUpdateOnMain {
+    CFTypeRef blob = IOPSCopyPowerSourcesInfo();
+    if (!blob) return;
+    CFArrayRef list = IOPSCopyPowerSourcesList(blob);
+    if (!list) { CFRelease(blob); return; }
+
+    BOOL foundBattery = NO;
+    BOOL isCharging = NO;
+    BOOL isPluggedAC = NO;
+    NSInteger percent = -1;
+
+    CFIndex n = CFArrayGetCount(list);
+    for (CFIndex i = 0; i < n; ++i) {
+        CFDictionaryRef desc = IOPSGetPowerSourceDescription(blob, CFArrayGetValueAtIndex(list, i));
+        if (!desc) continue;
+        NSDictionary *d = (__bridge NSDictionary *)desc;
+        NSString *type = d[@kIOPSTypeKey];
+        if (![type isEqualToString:@kIOPSInternalBatteryType]) continue;
+        foundBattery = YES;
+        NSNumber *cur = d[@kIOPSCurrentCapacityKey];
+        NSNumber *max = d[@kIOPSMaxCapacityKey];
+        if (cur && max && max.integerValue > 0) {
+            percent = (NSInteger)llround(((double)cur.doubleValue / (double)max.doubleValue) * 100.0);
+            percent = MAX(0, MIN(100, percent));
+        }
+        NSString *ps = d[@kIOPSPowerSourceStateKey];
+        isPluggedAC = [ps isEqualToString:@kIOPSACPowerValue];
+        isCharging = [d[@kIOPSIsChargingKey] boolValue] || isPluggedAC;
+        break;
+    }
+    CFRelease(list);
+    CFRelease(blob);
+
+    if (!foundBattery || percent < 0) return;
+
+    if (!self.hasPowerBaseline) {
+        self.hasPowerBaseline = YES;
+        self.lastPowerCharging = isCharging;
+        self.lastPowerPercent = percent;
+        self.emittedLowBattery20 = (percent <= 20);
+        self.emittedLowBattery10 = (percent <= 10);
+        return;
+    }
+
+    BOOL prevCharging = self.lastPowerCharging;
+    NSInteger prevPct = self.lastPowerPercent;
+    self.lastPowerCharging = isCharging;
+    self.lastPowerPercent = percent;
+
+    if (isCharging) {
+        self.emittedLowBattery20 = NO;
+        self.emittedLowBattery10 = NO;
+    }
+
+    if (!self.active || self.pausedForSleep || !self.monitorBluetoothAndBattery) return;
+
+    NSString *title = nil;
+    if (isCharging != prevCharging) {
+        title = isCharging
+            ? ((percent >= 100) ? NSLocalizedString(@"Charged", nil) : NSLocalizedString(@"Charging", nil))
+            : NSLocalizedString(@"On Battery", nil);
+    } else if (isCharging && prevPct < 100 && percent >= 100) {
+        title = NSLocalizedString(@"Charged", nil);
+    } else if (!isCharging && percent <= 10 && !self.emittedLowBattery10) {
+        self.emittedLowBattery10 = YES;
+        title = NSLocalizedString(@"Low Battery", nil);
+    } else if (!isCharging && percent <= 20 && !self.emittedLowBattery20) {
+        self.emittedLowBattery20 = YES;
+        title = NSLocalizedString(@"Low Battery", nil);
+    }
+
+    if (title.length > 0) {
+        DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+        ev.kind = DKSystemHUDKindBattery;
+        ev.titleText = title;
+        ev.value = (float)percent / 100.0f;
+        ev.activeFlag = isCharging;
+        ev.hasNumericValue = YES;
+        ev.direction = (percent >= prevPct) ? 1 : -1;
+        ev.displayDuration = 2.4;
+        [self emitEvent:ev];
+    }
+}
+
+#pragma mark - ~/Downloads Live Activity Watcher & Finder Copy Progress Feed
+
++ (BOOL)isPartialDownloadFilename:(NSString *)filename {
+    if (filename.length == 0 || [filename hasPrefix:@"."]) return NO;
+    NSString *low = filename.lowercaseString;
+    return [low hasSuffix:@".crdownload"] ||
+           [low hasSuffix:@".download"] ||
+           [low hasSuffix:@".part"] ||
+           [low hasSuffix:@".opdownload"] ||
+           [low hasSuffix:@".tmpdownload"];
+}
+
++ (NSString *)displayFilenameForPartialDownload:(NSString *)filename {
+    if (filename.length == 0) return @"Download";
+    NSArray<NSString *> *suffixes = @[@".crdownload", @".download", @".part", @".opdownload", @".tmpdownload"];
+    NSString *low = filename.lowercaseString;
+    for (NSString *suf in suffixes) {
+        if ([low hasSuffix:suf] && filename.length > suf.length) {
+            return [filename substringToIndex:(filename.length - suf.length)];
+        }
+    }
+    return filename;
+}
+
+- (void)startDownloadsWatcher {
+    if (self.downloadsVnodeSource || !self.observeSystem) return;
+    NSString *dlPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+    int fd = open(dlPath.fileSystemRepresentation, O_EVTONLY);
+    if (fd < 0) return;
+    self.downloadsFD = fd;
+
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE,
+                                                   (uintptr_t)fd,
+                                                   DISPATCH_VNODE_WRITE | DISPATCH_VNODE_RENAME,
+                                                   self.downloadsQueue);
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(src, ^{
+        [weakSelf scanDownloadsDirectoryOnQueue];
+    });
+    dispatch_source_set_cancel_handler(src, ^{
+        close(fd);
+    });
+    self.downloadsVnodeSource = src;
+    dispatch_resume(src);
+}
+
+- (void)stopDownloadsWatcher {
+    if (self.downloadsPollTimer) {
+        dispatch_source_cancel(self.downloadsPollTimer);
+        self.downloadsPollTimer = nil;
+    }
+    if (self.downloadsVnodeSource) {
+        dispatch_source_cancel(self.downloadsVnodeSource);
+        self.downloadsVnodeSource = nil;
+        self.downloadsFD = -1;
+    }
+    dispatch_async(self.downloadsQueue, ^{
+        [self.trackedPartialDownloads removeAllObjects];
+    });
+}
+
+- (void)ensureDownloadsPollTimerOnQueue:(BOOL)running {
+    if (running) {
+        if (self.downloadsPollTimer) return;
+        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.downloadsQueue);
+        dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(450 * NSEC_PER_MSEC)),
+                                  (uint64_t)(450 * NSEC_PER_MSEC), (uint64_t)(100 * NSEC_PER_MSEC));
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(t, ^{
+            [weakSelf scanDownloadsDirectoryOnQueue];
+        });
+        self.downloadsPollTimer = t;
+        dispatch_resume(t);
+    } else if (self.downloadsPollTimer) {
+        dispatch_source_cancel(self.downloadsPollTimer);
+        self.downloadsPollTimer = nil;
+    }
+}
+
+- (void)scanDownloadsDirectoryOnQueue {
+    if (!self.active || self.pausedForSleep || !self.monitorDownloadsActivity) {
+        [self ensureDownloadsPollTimerOnQueue:NO];
+        return;
+    }
+    NSString *dlDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:dlDir error:nil];
+    if (!entries) return;
+
+    NSMutableSet<NSString *> *activePartials = [NSMutableSet set];
+    NSString *primaryPartial = nil;
+    float primaryProgress = -1.0f;
+
+    for (NSString *name in entries) {
+        if (![DKSystemHUDMonitor isPartialDownloadFilename:name]) continue;
+        NSString *fullPath = [dlDir stringByAppendingPathComponent:name];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:fullPath error:nil];
+        NSDate *modDate = attrs[NSFileModificationDate];
+        // Ignore stale orphaned .crdownload/.part files untouched for > 2 minutes so they never stick the Live Activity.
+        if (modDate && fabs(modDate.timeIntervalSinceNow) > 120.0 && !self.trackedPartialDownloads[name]) {
+            continue;
+        }
+        [activePartials addObject:name];
+        if (!primaryPartial) {
+            primaryPartial = name;
+            // Read Safari .download bundle Info.plist for exact byte progress when available!
+            if ([name.lowercaseString hasSuffix:@".download"]) {
+                NSString *plistPath = [fullPath stringByAppendingPathComponent:@"Info.plist"];
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+                double soFar = [info[@"DownloadEntryProgressBytesSoFar"] doubleValue];
+                double total = [info[@"DownloadEntryProgressTotalToLoad"] doubleValue];
+                if (total > 0.0 && soFar >= 0.0) {
+                    primaryProgress = DKClamp01((float)(soFar / total));
+                }
+            }
+            if (primaryProgress < 0.0f) {
+                unsigned long long bytes = [attrs fileSize];
+                NSNumber *prevBytes = self.trackedPartialDownloads[name];
+                if (prevBytes && bytes > prevBytes.unsignedLongLongValue) {
+                    // Smooth asymptotic activity indicator when total size isn't exposed by Chrome/Firefox
+                    primaryProgress = fminf(0.92f, 0.18f + 0.74f * (1.0f - expf(-(float)bytes / 28000000.0f)));
+                } else {
+                    primaryProgress = 0.20f;
+                }
+                self.trackedPartialDownloads[name] = @(bytes);
+            } else {
+                self.trackedPartialDownloads[name] = @(1);
+            }
+        }
+    }
+
+    // Detect completed downloads: previously tracked partial disappeared and target file now exists!
+    NSMutableArray<NSString *> *finishedNames = [NSMutableArray array];
+    for (NSString *tracked in [self.trackedPartialDownloads.allKeys copy]) {
+        if (![activePartials containsObject:tracked]) {
+            [finishedNames addObject:tracked];
+            [self.trackedPartialDownloads removeObjectForKey:tracked];
+        }
+    }
+
+    if (primaryPartial) {
+        [self ensureDownloadsPollTimerOnQueue:YES];
+        DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+        ev.kind = DKSystemHUDKindDownloadActivity;
+        ev.titleText = [DKSystemHUDMonitor displayFilenameForPartialDownload:primaryPartial];
+        ev.value = (primaryProgress >= 0.0f) ? primaryProgress : 0.25f;
+        ev.hasNumericValue = YES;
+        ev.activeFlag = NO;
+        ev.persistent = YES;
+        [self emitEvent:ev];
+        return;
+    }
+
+    [self ensureDownloadsPollTimerOnQueue:NO];
+    for (NSString *donePartial in finishedNames) {
+        NSString *finalName = [DKSystemHUDMonitor displayFilenameForPartialDownload:donePartial];
+        NSString *finalPath = [dlDir stringByAppendingPathComponent:finalName];
+        if ([fm fileExistsAtPath:finalPath]) {
+            DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+            ev.kind = DKSystemHUDKindDownloadActivity;
+            ev.titleText = finalName;
+            ev.subtitleBadge = NSLocalizedString(@"Drop Shelf", nil);
+            ev.value = 1.0f;
+            ev.hasNumericValue = NO;
+            ev.activeFlag = YES; // Completed!
+            ev.persistent = NO;  // Transient 5s completion banner -> clickable to Drop Shelf!
+            ev.displayDuration = 5.0;
+            ev.actionFileURL = [NSURL fileURLWithPath:finalPath];
+            [self emitEvent:ev];
+            return;
+        }
+    }
+
+    // If a download was cancelled without creating a final file, clear persistent download activity cleanly
+    if (finishedNames.count > 0) {
+        DKSystemHUDEvent *clearEv = [[DKSystemHUDEvent alloc] init];
+        clearEv.kind = DKSystemHUDKindDownloadActivity;
+        clearEv.activeFlag = NO;
+        clearEv.persistent = NO;
+        clearEv.displayDuration = 0.0;
+        [self emitEvent:clearEv];
+    }
+}
+
+- (void)updateFinderCopyProgress:(double)progress active:(BOOL)active {
+    if (!self.monitorDownloadsActivity) return;
+    if (active) {
+        self.finderCopyActive = YES;
+        DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+        ev.kind = DKSystemHUDKindDownloadActivity;
+        ev.titleText = NSLocalizedString(@"Finder Transfer", nil);
+        ev.value = DKClamp01((float)progress);
+        ev.hasNumericValue = YES;
+        ev.activeFlag = NO;
+        ev.persistent = YES;
+        [self emitEvent:ev];
+    } else if (self.finderCopyActive) {
+        self.finderCopyActive = NO;
+        DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+        ev.kind = DKSystemHUDKindDownloadActivity;
+        ev.titleText = NSLocalizedString(@"Transfer Complete", nil);
+        ev.subtitleBadge = NSLocalizedString(@"Done", nil);
+        ev.value = 1.0f;
+        ev.hasNumericValue = NO;
+        ev.activeFlag = YES;
+        ev.persistent = NO;
+        ev.displayDuration = 2.2;
+        [self emitEvent:ev];
     }
 }
 

@@ -113,7 +113,13 @@
                           [args containsObject:@"--preview-app-group-grid"] ||
                           [args containsObject:@"--preview-app-group-arc"] ||
                           [args containsObject:@"--preview-bezel-volume"] ||
-                          [args containsObject:@"--preview-bezel-brightness"];
+                          [args containsObject:@"--preview-bezel-brightness"] ||
+                          [args containsObject:@"--preview-bezel-brightness-low"] ||
+                          [args containsObject:@"--preview-bezel-brightness-high"] ||
+                          [args containsObject:@"--preview-bezel-input"] ||
+                          [args containsObject:@"--preview-bezel-mic"] ||
+                          [args containsObject:@"--preview-bezel-download"] ||
+                          [args containsObject:@"--preview-bezel-download-done"];
 
     NSString *bid = NSBundle.mainBundle.bundleIdentifier;
     if (bid.length > 0 && !allowSecondary) {
@@ -309,6 +315,74 @@
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             weakSelf.controller.bezelHUDDismissDelay = 30.0;
             [weakSelf.controller previewBezelHUDKind:DKSystemHUDKindBrightness value:0.35f muted:NO direction:1];
+        });
+    }
+    if ([args containsObject:@"--preview-bezel-brightness-low"]) {
+        self.preferences.showBezelHUD = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            weakSelf.controller.bezelHUDDismissDelay = 30.0;
+            [weakSelf.controller previewBezelHUDKind:DKSystemHUDKindBrightness value:0.12f muted:NO direction:-1];
+        });
+    }
+    if ([args containsObject:@"--preview-bezel-brightness-high"]) {
+        self.preferences.showBezelHUD = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            weakSelf.controller.bezelHUDDismissDelay = 30.0;
+            [weakSelf.controller previewBezelHUDKind:DKSystemHUDKindBrightness value:0.95f muted:NO direction:1];
+        });
+    }
+    if ([args containsObject:@"--preview-bezel-input"]) {
+        self.preferences.showBezelHUD = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+            ev.kind = DKSystemHUDKindInputSource;
+            ev.titleText = @"Vietnamese Telex";
+            ev.subtitleBadge = @"VI";
+            ev.hasNumericValue = NO;
+            ev.displayDuration = 30.0;
+            [weakSelf.controller.systemHUDMonitor injectTestSystemEvent:ev];
+        });
+    }
+    if ([args containsObject:@"--preview-bezel-mic"]) {
+        self.preferences.showBezelHUD = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+            ev.kind = DKSystemHUDKindMicActivity;
+            ev.titleText = @"Mic Active";
+            ev.subtitleBadge = @"Mute";
+            ev.activeFlag = YES;
+            ev.muted = NO;
+            ev.hasNumericValue = NO;
+            ev.persistent = YES;
+            [weakSelf.controller.systemHUDMonitor injectTestSystemEvent:ev];
+        });
+    }
+    if ([args containsObject:@"--preview-bezel-download"]) {
+        self.preferences.showBezelHUD = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+            ev.kind = DKSystemHUDKindDownloadActivity;
+            ev.titleText = @"Cove-1.6.dmg";
+            ev.value = 0.68f;
+            ev.hasNumericValue = YES;
+            ev.activeFlag = NO;
+            ev.persistent = YES;
+            [weakSelf.controller.systemHUDMonitor injectTestSystemEvent:ev];
+        });
+    }
+    if ([args containsObject:@"--preview-bezel-download-done"]) {
+        self.preferences.showBezelHUD = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+            ev.kind = DKSystemHUDKindDownloadActivity;
+            ev.titleText = @"Cove-1.6.dmg";
+            ev.subtitleBadge = @"Drop Shelf";
+            ev.activeFlag = YES;
+            ev.hasNumericValue = NO;
+            ev.persistent = NO;
+            ev.displayDuration = 30.0;
+            ev.actionFileURL = [NSURL fileURLWithPath:@"/System/Applications/Calculator.app"];
+            [weakSelf.controller.systemHUDMonitor injectTestSystemEvent:ev];
         });
     }
 

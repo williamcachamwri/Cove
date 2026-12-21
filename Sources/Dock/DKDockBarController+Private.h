@@ -138,7 +138,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign) BOOL pointerInsideWeatherPill;
 @property (nonatomic, assign) BOOL weatherPillPressed;
 
-// Dock-anchored Liquid Glass Bezel HUD (Volume / Brightness / Keyboard Backlight)
+// Dock-anchored Liquid Glass Bezel HUD (2-Layer Priority Scheduler:
+// Layer 1 transient hardware/system events + Layer 2 persistent Live Activities)
 @property (nonatomic, assign) double bezelHUDSpringPos;
 @property (nonatomic, assign) double bezelHUDSpringVel;
 @property (nonatomic, assign) double bezelHUDTarget;
@@ -146,6 +147,9 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, strong, nullable) NSTimer *bezelHUDDismissTimer;
 @property (nonatomic, assign) BOOL pointerInsideBezelHUD;
 @property (nonatomic, assign) BOOL scrubbingBezelHUD;
+@property (nonatomic, strong, nullable) DKSystemHUDEvent *activeLiveMicEvent;
+@property (nonatomic, strong, nullable) DKSystemHUDEvent *activeLiveDownloadEvent;
+@property (nonatomic, assign) BOOL showingTransientBezelEvent;
 @property (nonatomic, strong, nullable) NSPanel *bezelStandaloneWindow;
 @property (nonatomic, strong, nullable) DKGlassFloorView *bezelStandaloneGlassView;
 @property (nonatomic, strong, nullable) DKBezelHUDLayer *bezelStandaloneHUDLayer;
@@ -384,6 +388,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (void)syncBezelHUDMonitorState;
 - (void)setBezelHUDVisible:(BOOL)visible;
 - (void)scheduleBezelHUDDismissAfterDelay:(NSTimeInterval)delay;
+- (nullable DKSystemHUDEvent *)highestPriorityLiveBezelEvent;
+- (void)reconcileLiveBezelActivityAfterTransient;
 - (void)updateStandaloneBezelHUDWithProgress:(CGFloat)progress
                                       screen:(NSScreen *)screen
                               darkAppearance:(BOOL)darkAppearance

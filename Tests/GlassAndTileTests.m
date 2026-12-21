@@ -2372,6 +2372,165 @@ int main(int argc, const char *argv[]) {
                     printf("  Trash drop zone & anti-Trash App Group guard tests passed\n");
                 }
 
+                // 33. Brightness Sun Ray Elongation (1:1 Atoll), System Event Helpers & 2-Layer Priority Scheduler
+                {
+                    // 33a. Continuous 8-ray sun elongation (sun.min dots -> sun.max radiating rays)
+                    DKBezelHUDLayer *sunLayer = [[DKBezelHUDLayer alloc] init];
+                    sunLayer.revealProgress = 1.0;
+                    [sunLayer layoutForEarRect:CGRectMake(0.0, 0.0, 292.0, 36.0) darkAppearance:YES scale:2.0];
+
+                    DKSystemHUDEvent *bLow = [[DKSystemHUDEvent alloc] init];
+                    bLow.kind = DKSystemHUDKindBrightness;
+                    bLow.value = 0.08f;
+                    [sunLayer applyEvent:bLow animated:NO];
+                    CGFloat rayLow = sunLayer.sunRayLength;
+                    assert(rayLow < 0.25);
+
+                    DKSystemHUDEvent *bMid = [[DKSystemHUDEvent alloc] init];
+                    bMid.kind = DKSystemHUDKindBrightness;
+                    bMid.value = 0.52f;
+                    [sunLayer applyEvent:bMid animated:NO];
+                    CGFloat rayMid = sunLayer.sunRayLength;
+                    assert(rayMid > rayLow + 0.8 && rayMid < 2.2);
+
+                    DKSystemHUDEvent *bHigh = [[DKSystemHUDEvent alloc] init];
+                    bHigh.kind = DKSystemHUDKindBrightness;
+                    bHigh.value = 0.96f;
+                    [sunLayer applyEvent:bHigh animated:NO];
+                    CGFloat rayHigh = sunLayer.sunRayLength;
+                    assert(rayHigh > 2.65 && rayHigh > rayMid + 0.6);
+
+                    // 33b. Pure Input Source & Partial Download classification helpers
+                    assert([[DKSystemHUDMonitor shortLanguageCodeForInputSourceID:@"com.apple.inputmethod.VietnameseIM.VietnameseTelex"
+                                                                    localizedName:@"Vietnamese Telex"
+                                                                        languages:@[@"vi"]] isEqualToString:@"VI"]);
+                    assert([[DKSystemHUDMonitor shortLanguageCodeForInputSourceID:@"com.apple.keylayout.ABC"
+                                                                    localizedName:@"ABC"
+                                                                        languages:@[@"en"]] isEqualToString:@"EN"]);
+                    assert([DKSystemHUDMonitor isPartialDownloadFilename:@"Archive.zip.crdownload"] == YES);
+                    assert([DKSystemHUDMonitor isPartialDownloadFilename:@"Cove-1.6.dmg.download"] == YES);
+                    assert([DKSystemHUDMonitor isPartialDownloadFilename:@"Notes.pdf"] == NO);
+                    assert([DKSystemHUDMonitor isPartialDownloadFilename:@".hidden.part"] == NO);
+                    assert([[DKSystemHUDMonitor displayFilenameForPartialDownload:@"Cove-1.6.dmg.download"] isEqualToString:@"Cove-1.6.dmg"]);
+
+                    // 33c. 2-Layer Priority Scheduler: Layer 2 Live Mic -> Layer 1 Volume yields -> returns to Live Mic -> Download precedence -> Drop Shelf handoff
+                    prefs.orientation = DKOrientationBottom;
+                    prefs.autohide = NO;
+                    prefs.showBezelHUD = YES;
+                    prefs.bezelHUDLiveMic = YES;
+                    prefs.bezelHUDDownloadsActivity = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    ctrl.bezelHUDDismissDelay = 0.30;
+                    [ctrl relayoutImmediate];
+
+                    DKSystemHUDEvent *micOn = [[DKSystemHUDEvent alloc] init];
+                    micOn.kind = DKSystemHUDKindMicActivity;
+                    micOn.titleText = @"Mic Active";
+                    micOn.subtitleBadge = @"Mute";
+                    micOn.activeFlag = YES;
+                    micOn.muted = NO;
+                    micOn.hasNumericValue = NO;
+                    micOn.persistent = YES;
+                    [ctrl.systemHUDMonitor injectTestSystemEvent:micOn];
+                    for (int f = 0; f < 30; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.008]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert(ctrl.bezelHUDRevealProgress > 0.85);
+                    assert([ctrl.bezelHUDLayer.displayedTitle isEqualToString:@"Mic Active"]);
+                    assert([ctrl.bezelHUDLayer.displayedBadgeText isEqualToString:@"Mute"]);
+                    assert(!CGRectIsEmpty(ctrl.bezelHUDLayer.actionPillFrame));
+                    // Verify GPU CABasicAnimation keeps CPU tick idle once settled (0% idle CPU!)
+                    for (int t = 0; t < 45; ++t) {
+                        [ctrl.bezelHUDLayer tickVisualsWithDeltaSeconds:1.0 / 60.0];
+                    }
+                    assert([ctrl.bezelHUDLayer tickVisualsWithDeltaSeconds:1.0 / 60.0] == NO);
+
+                    // Layer 1 transient Volume interrupts Layer 2 Mic immediately
+                    [ctrl previewBezelHUDKind:DKSystemHUDKindVolume value:0.82f muted:NO direction:1];
+                    [ctrl relayoutImmediate];
+                    assert([ctrl.bezelHUDLayer.displayedTitle isEqualToString:@"Volume"]);
+                    assert([ctrl.bezelHUDLayer.displayedNumericString isEqualToString:@"82"]);
+
+                    // Once Volume transient expires, Notch MUST smoothly return to Layer 2 Mic (NEVER retract!)
+                    for (int f = 0; f < 45; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.012]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert(ctrl.bezelHUDRevealProgress > 0.85);
+                    assert([ctrl.bezelHUDLayer.displayedTitle isEqualToString:@"Mic Active"]);
+
+                    // Clicking Mic Mute pill toggles mic muted state cleanly
+                    [ctrl.systemHUDMonitor toggleInputMicMute];
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+                    [ctrl relayoutImmediate];
+                    assert([ctrl.bezelHUDLayer.displayedTitle isEqualToString:@"Mic Muted"]);
+                    assert([ctrl.bezelHUDLayer.displayedBadgeText isEqualToString:@"Unmute"]);
+
+                    // Layer 2 Finder/Download activity takes precedence over Layer 2 Mic while active
+                    [ctrl.systemHUDMonitor updateFinderCopyProgress:0.45 active:YES];
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+                    [ctrl relayoutImmediate];
+                    assert([ctrl.bezelHUDLayer.displayedTitle isEqualToString:@"Finder Transfer"]);
+                    assert([ctrl.bezelHUDLayer.displayedNumericString isEqualToString:@"45"]);
+
+                    // Stop Mic and finish Download with Drop Shelf handoff URL
+                    DKSystemHUDEvent *micOff = [[DKSystemHUDEvent alloc] init];
+                    micOff.kind = DKSystemHUDKindMicActivity;
+                    micOff.activeFlag = NO;
+                    micOff.persistent = NO;
+                    micOff.displayDuration = 0.0;
+                    [ctrl.systemHUDMonitor injectTestSystemEvent:micOff];
+
+                    NSURL *doneURL = [NSURL fileURLWithPath:@"/System/Applications/Calculator.app"];
+                    DKSystemHUDEvent *dlDone = [[DKSystemHUDEvent alloc] init];
+                    dlDone.kind = DKSystemHUDKindDownloadActivity;
+                    dlDone.titleText = @"Calculator.app";
+                    dlDone.subtitleBadge = @"Drop Shelf";
+                    dlDone.activeFlag = YES;
+                    dlDone.hasNumericValue = NO;
+                    dlDone.persistent = NO;
+                    dlDone.displayDuration = 2.0;
+                    dlDone.actionFileURL = doneURL;
+                    [ctrl.systemHUDMonitor injectTestSystemEvent:dlDone];
+                    for (int f = 0; f < 15; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.008]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert([ctrl.bezelHUDLayer.displayedTitle isEqualToString:@"Calculator.app"]);
+                    assert([ctrl.bezelHUDLayer.displayedBadgeText isEqualToString:@"Drop Shelf"]);
+                    CGRect pillLocal = ctrl.bezelHUDLayer.actionPillFrame;
+                    assert(!CGRectIsEmpty(pillLocal));
+                    CGPoint pillMidLocal = CGPointMake(CGRectGetMidX(pillLocal), CGRectGetMidY(pillLocal));
+                    assert([ctrl.bezelHUDLayer containsActionPillLocalPoint:pillMidLocal] == YES);
+
+                    // Simulate clicking the "Drop Shelf" pill on the Dock Notch
+                    NSPoint winPt = NSMakePoint(ctrl.bezelHUDCurrentFrame.origin.x + pillMidLocal.x,
+                                                ctrl.bezelHUDCurrentFrame.origin.y + pillMidLocal.y);
+                    NSEvent *clickEv = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                                                          location:winPt
+                                                     modifierFlags:0
+                                                         timestamp:CACurrentMediaTime()
+                                                      windowNumber:ctrl.dockWindow.windowNumber
+                                                           context:nil
+                                                       eventNumber:1
+                                                        clickCount:1
+                                                          pressure:1.0];
+                    [ctrl dockViewMouseDown:clickEv];
+                    assert([ctrl.dropShelfController.heldURLs containsObject:doneURL]);
+                    [ctrl.dropShelfController clearAllItems];
+                    [ctrl.dropShelfController dismissAnimated:NO];
+
+                    // Wait for Notch to collapse back cleanly now that both Layer 2 activities are stopped
+                    for (int f = 0; f < 55; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.012]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert(ctrl.bezelHUDRevealProgress < 0.05);
+                    assert(ctrl.bezelHUDLayer.hidden == YES);
+                    printf("  Sun ray elongation, system event helpers, 2-layer HUD scheduler & Drop Shelf handoff tests passed\n");
+                }
+
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");
             }
         }

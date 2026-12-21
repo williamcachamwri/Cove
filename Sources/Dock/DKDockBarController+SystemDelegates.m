@@ -268,6 +268,16 @@
     self.liveProgressByBundleID = progressByBundleID ?: @{};
     self.liveProgressByTitle = progressByTitle ?: @{};
     [self applyLiveProgressAndLayout:YES];
+
+    // Feed live Finder AXProgressValue copy/transfer progress into the Dock Notch Layer 2 Download/Copy Activity
+    NSNumber *finderProg = self.liveProgressByBundleID[@"com.apple.finder"] ?: self.liveProgressByTitle[@"Finder"];
+    if (finderProg) {
+        double v = finderProg.doubleValue;
+        BOOL valid = (!isnan(v) && !isinf(v) && v >= 0.0 && v < 1.0);
+        [self.systemHUDMonitor updateFinderCopyProgress:(valid ? v : 0.0) active:valid];
+    } else {
+        [self.systemHUDMonitor updateFinderCopyProgress:0.0 active:NO];
+    }
 }
 
 - (void)systemObserver:(DKSystemObserver *)observer

@@ -1282,6 +1282,26 @@ static void testTrashDropAndAntiTrashAppGroup(NSString *tempDir) {
     assert([DKActions symbolicHotKeyIDForDesktopIndex:0] == -1);
     assert([DKActions symbolicHotKeyIDForDesktopIndex:17] == -1);
     (void)[DKActions systemAutoSwooshSpacesEnabled];
+
+    // Verify 2-layer Dock Notch preference defaults & round-trip persistence
+    NSString *hudSuite = [NSString stringWithFormat:@"com.dockclone.hudprefs.%@", NSUUID.UUID.UUIDString];
+    DKPreferences *hp1 = [[DKPreferences alloc] initWithDomain:hudSuite];
+    assert(hp1.showBezelHUD == YES);
+    assert(hp1.bezelHUDInputAndCapsLock == YES);
+    assert(hp1.bezelHUDBluetoothAndBattery == YES);
+    assert(hp1.bezelHUDLiveMic == YES);
+    assert(hp1.bezelHUDDownloadsActivity == YES);
+    hp1.bezelHUDInputAndCapsLock = NO;
+    hp1.bezelHUDLiveMic = NO;
+    [hp1 save];
+    DKPreferences *hp2 = [[DKPreferences alloc] initWithDomain:hudSuite];
+    [hp2 load];
+    assert(hp2.bezelHUDInputAndCapsLock == NO);
+    assert(hp2.bezelHUDBluetoothAndBattery == YES);
+    assert(hp2.bezelHUDLiveMic == NO);
+    assert(hp2.bezelHUDDownloadsActivity == YES);
+    [NSUserDefaults.standardUserDefaults removePersistentDomainForName:hudSuite];
+
     printf("TrashDropAndAntiTrashAppGroupTests: ALL PASSED\n");
 }
 

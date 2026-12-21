@@ -294,7 +294,11 @@ private enum CoveSearchCatalog {
         .init(tab: .appGroups, section: "Opening Style", title: "Default Group Style", keywords: ["group", "folder", "glass", "grid", "radial", "arc", "fan", "ios", "pages"]),
         .init(tab: .appGroups, section: "Dock Groups", title: "Dock Groups", keywords: ["group", "bundle", "folder", "apps", "add", "delete", "rename", "ungroup"]),
 
-        .init(tab: .behavior, section: "Dock Tools", title: "Dock-Anchored System HUD", keywords: ["volume", "brightness", "backlight", "osd", "bezel", "hud", "notch", "speaker", "sun"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Dock-Anchored System HUD", keywords: ["volume", "brightness", "backlight", "osd", "bezel", "hud", "notch", "speaker", "sun", "input", "telex", "caps lock", "bluetooth", "airpods", "battery", "magsafe", "microphone", "mic", "mute", "downloads", "finder", "drop shelf"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Input Source & Caps Lock", keywords: ["keyboard", "language", "vietnamese", "telex", "abc", "input", "caps lock"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Bluetooth & Battery Events", keywords: ["bluetooth", "airpods", "headphones", "battery", "charging", "magsafe", "power"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Live Microphone Privacy", keywords: ["microphone", "mic", "mute", "unmute", "privacy", "call", "zoom", "meet"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Downloads & Finder Progress", keywords: ["downloads", "safari", "finder", "copy", "progress", "drop shelf", "activity"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Hover Window Previews", keywords: ["expose", "thumbnails", "windows", "preview", "close", "hover"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Drop Shelf on File Drag", keywords: ["yoink", "dropover", "shelf", "drag", "drop", "files", "hold"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Open Folder Stacks on Hover", keywords: ["downloads", "stack", "fan", "grid", "quicklook", "hover"]),
@@ -440,8 +444,14 @@ final class CoveSettingsStore: ObservableObject {
     @Published var showDropShelf: Bool = true
     @Published var stackHoverToOpen: Bool = true
     @Published var showBezelHUD: Bool = true
+    @Published var bezelHUDInputAndCapsLock: Bool = true
+    @Published var bezelHUDBluetoothAndBattery: Bool = true
+    @Published var bezelHUDLiveMic: Bool = true
+    @Published var bezelHUDDownloadsActivity: Bool = true
     private var previewVolumeStep: Int = 78
-    private var previewBrightnessStep: Int = 35
+    private var previewBrightnessStep: Int = 15
+    private var previewInputVietnamese: Bool = false
+    private var previewMicMuted: Bool = false
 
     @Published var showMiniPlayer: Bool = true
     @Published var nowPlayingSummary: String = "Idle — play audio in any app to reveal the Mini Player"
@@ -572,6 +582,10 @@ final class CoveSettingsStore: ObservableObject {
             showDropShelf = p.showDropShelf
             stackHoverToOpen = p.stackHoverToOpen
             showBezelHUD = p.showBezelHUD
+            bezelHUDInputAndCapsLock = p.bezelHUDInputAndCapsLock
+            bezelHUDBluetoothAndBattery = p.bezelHUDBluetoothAndBattery
+            bezelHUDLiveMic = p.bezelHUDLiveMic
+            bezelHUDDownloadsActivity = p.bezelHUDDownloadsActivity
             showMiniPlayer = p.showMiniPlayer
             showMessagesPill = p.showMessagesPill
             maxMessagesAvatars = max(1, min(3, p.maxMessagesAvatars))
@@ -831,6 +845,10 @@ final class CoveSettingsStore: ObservableObject {
         p.showDropShelf = showDropShelf
         p.stackHoverToOpen = stackHoverToOpen
         p.showBezelHUD = showBezelHUD
+        p.bezelHUDInputAndCapsLock = bezelHUDInputAndCapsLock
+        p.bezelHUDBluetoothAndBattery = bezelHUDBluetoothAndBattery
+        p.bezelHUDLiveMic = bezelHUDLiveMic
+        p.bezelHUDDownloadsActivity = bezelHUDDownloadsActivity
         p.showMiniPlayer = showMiniPlayer
         p.showMessagesPill = showMessagesPill
         p.maxMessagesAvatars = max(1, min(3, maxMessagesAvatars))
@@ -874,10 +892,52 @@ final class CoveSettingsStore: ObservableObject {
             showBezelHUD = true
             applyAndSave()
         }
-        let next = (previewBrightnessStep >= 75) ? 35 : (previewBrightnessStep + 10)
+        let next: Int
+        if previewBrightnessStep < 50 {
+            next = 55
+        } else if previewBrightnessStep < 90 {
+            next = 95
+        } else {
+            next = 15
+        }
         let dir = (next >= previewBrightnessStep) ? 1 : -1
         previewBrightnessStep = next
         ctrl.previewBezelHUDKind(.brightness, value: Float(next) / 100.0, muted: false, direction: dir)
+    }
+
+    func triggerBezelHUDInputPreview() {
+        guard let ctrl = controller else { return }
+        if !showBezelHUD {
+            showBezelHUD = true
+            applyAndSave()
+        }
+        previewInputVietnamese.toggle()
+        let ev = DKSystemHUDEvent()
+        ev.kind = .inputSource
+        ev.titleText = previewInputVietnamese ? "Vietnamese Telex" : "ABC"
+        ev.subtitleBadge = previewInputVietnamese ? "VI" : "EN"
+        ev.hasNumericValue = false
+        ev.displayDuration = 2.0
+        ctrl.systemHUDMonitor.injectTestSystemEvent(ev)
+    }
+
+    func triggerBezelHUDMicPreview() {
+        guard let ctrl = controller else { return }
+        if !showBezelHUD {
+            showBezelHUD = true
+            applyAndSave()
+        }
+        previewMicMuted.toggle()
+        let ev = DKSystemHUDEvent()
+        ev.kind = .micActivity
+        ev.muted = previewMicMuted
+        ev.activeFlag = true
+        ev.titleText = previewMicMuted ? "Mic Muted" : "Mic Active"
+        ev.subtitleBadge = previewMicMuted ? "Unmute" : "Mute"
+        ev.hasNumericValue = false
+        ev.persistent = false
+        ev.displayDuration = 2.6
+        ctrl.systemHUDMonitor.injectTestSystemEvent(ev)
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -3590,7 +3650,7 @@ struct CovePreferencesView: View {
             Section("Dock Tools") {
                 CoveSettingRow(
                     title: "Dock-Anchored System HUD",
-                    description: "Replaces the macOS Volume, Brightness, and Keyboard Backlight overlay with a seamless Liquid Glass notch fused to the center of the Dock."
+                    description: "Replaces the macOS Volume, Brightness, and Keyboard Backlight overlay with a unified Liquid Glass notch fused to the center of the Dock."
                 ) {
                     Toggle("", isOn: $store.showBezelHUD)
                         .labelsHidden()
@@ -3599,16 +3659,60 @@ struct CovePreferencesView: View {
 
                 if store.showBezelHUD {
                     CoveSettingRow(
-                        title: "Preview System HUD",
-                        description: "Step Volume or Brightness to test the Liquid Glass merge, speaker/sun motion, and rolling digits."
+                        title: "Input Source & Caps Lock",
+                        description: "Briefly show keyboard language switches (VI/EN) and Caps Lock state in the Dock notch."
                     ) {
-                        HStack(spacing: 8) {
+                        Toggle("", isOn: $store.bezelHUDInputAndCapsLock)
+                            .labelsHidden()
+                            .onChange(of: store.bezelHUDInputAndCapsLock) { _, _ in store.applyAndSave() }
+                    }
+
+                    CoveSettingRow(
+                        title: "Bluetooth & Battery Events",
+                        description: "Show Bluetooth audio connections with battery level, MagSafe charging, and low battery alerts."
+                    ) {
+                        Toggle("", isOn: $store.bezelHUDBluetoothAndBattery)
+                            .labelsHidden()
+                            .onChange(of: store.bezelHUDBluetoothAndBattery) { _, _ in store.applyAndSave() }
+                    }
+
+                    CoveSettingRow(
+                        title: "Live Microphone Privacy",
+                        description: "Keep a compact indicator with one-click Mute/Unmute while an app uses your microphone."
+                    ) {
+                        Toggle("", isOn: $store.bezelHUDLiveMic)
+                            .labelsHidden()
+                            .onChange(of: store.bezelHUDLiveMic) { _, _ in store.applyAndSave() }
+                    }
+
+                    CoveSettingRow(
+                        title: "Downloads & Finder Progress",
+                        description: "Show active Downloads and Finder copies in the notch with one-click handoff to Drop Shelf on completion."
+                    ) {
+                        Toggle("", isOn: $store.bezelHUDDownloadsActivity)
+                            .labelsHidden()
+                            .onChange(of: store.bezelHUDDownloadsActivity) { _, _ in store.applyAndSave() }
+                    }
+
+                    CoveSettingRow(
+                        title: "Preview System HUD",
+                        description: "Preview hardware sliders, elongating sun rays, input badges, and live microphone controls."
+                    ) {
+                        HStack(spacing: 6) {
                             Button("Volume") {
                                 store.triggerBezelHUDVolumePreview()
                             }
                             .controlSize(.small)
                             Button("Brightness") {
                                 store.triggerBezelHUDBrightnessPreview()
+                            }
+                            .controlSize(.small)
+                            Button("Input") {
+                                store.triggerBezelHUDInputPreview()
+                            }
+                            .controlSize(.small)
+                            Button("Mic") {
+                                store.triggerBezelHUDMicPreview()
                             }
                             .controlSize(.small)
                         }

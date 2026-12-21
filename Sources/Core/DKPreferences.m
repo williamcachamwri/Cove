@@ -214,6 +214,10 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
         _showDropShelf = YES;
         _stackHoverToOpen = YES;
         _showBezelHUD = YES;
+        _bezelHUDInputAndCapsLock = YES;
+        _bezelHUDBluetoothAndBattery = YES;
+        _bezelHUDLiveMic = YES;
+        _bezelHUDDownloadsActivity = YES;
         _appGroupStyle = DKAppGroupOpenStyleGlassGrid;
         _festiveFinderIcon = YES;
         _hasCompletedOnboarding = NO;
@@ -341,6 +345,10 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     if ([d objectForKey:@"show-drop-shelf"]) self.showDropShelf = [d boolForKey:@"show-drop-shelf"];
     if ([d objectForKey:@"stack-hover-to-open"]) self.stackHoverToOpen = [d boolForKey:@"stack-hover-to-open"];
     if ([d objectForKey:@"show-bezel-hud"]) self.showBezelHUD = [d boolForKey:@"show-bezel-hud"];
+    if ([d objectForKey:@"bezel-hud-input-capslock"]) self.bezelHUDInputAndCapsLock = [d boolForKey:@"bezel-hud-input-capslock"];
+    if ([d objectForKey:@"bezel-hud-bluetooth-battery"]) self.bezelHUDBluetoothAndBattery = [d boolForKey:@"bezel-hud-bluetooth-battery"];
+    if ([d objectForKey:@"bezel-hud-live-mic"]) self.bezelHUDLiveMic = [d boolForKey:@"bezel-hud-live-mic"];
+    if ([d objectForKey:@"bezel-hud-downloads-activity"]) self.bezelHUDDownloadsActivity = [d boolForKey:@"bezel-hud-downloads-activity"];
     if ([d objectForKey:@"app-group-style"]) {
         NSInteger st = [d integerForKey:@"app-group-style"];
         self.appGroupStyle = (st == DKAppGroupOpenStyleRadialArc) ? DKAppGroupOpenStyleRadialArc : DKAppGroupOpenStyleGlassGrid;
@@ -430,6 +438,10 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     [d setBool:self.showDropShelf forKey:@"show-drop-shelf"];
     [d setBool:self.stackHoverToOpen forKey:@"stack-hover-to-open"];
     [d setBool:self.showBezelHUD forKey:@"show-bezel-hud"];
+    [d setBool:self.bezelHUDInputAndCapsLock forKey:@"bezel-hud-input-capslock"];
+    [d setBool:self.bezelHUDBluetoothAndBattery forKey:@"bezel-hud-bluetooth-battery"];
+    [d setBool:self.bezelHUDLiveMic forKey:@"bezel-hud-live-mic"];
+    [d setBool:self.bezelHUDDownloadsActivity forKey:@"bezel-hud-downloads-activity"];
     [d setInteger:self.appGroupStyle forKey:@"app-group-style"];
     [d setBool:self.festiveFinderIcon forKey:@"festive-finder-icon"];
     [d setBool:self.hasCompletedOnboarding forKey:@"has-completed-onboarding"];

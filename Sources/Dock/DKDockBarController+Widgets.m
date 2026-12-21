@@ -754,16 +754,67 @@
     }
 }
 
-#pragma mark - Dock-Anchored Liquid Glass Bezel HUD (Volume / Brightness / Backlight)
+#pragma mark - Dock-Anchored Liquid Glass Bezel HUD (2-Layer Priority Scheduler)
+
+- (nullable DKSystemHUDEvent *)highestPriorityLiveBezelEvent {
+    // Active Downloads / Finder copy takes visual precedence over Live Mic when both run simultaneously.
+    if (self.activeLiveDownloadEvent) return self.activeLiveDownloadEvent;
+    if (self.activeLiveMicEvent) return self.activeLiveMicEvent;
+    return nil;
+}
+
+- (void)applyBezelHUDEventToLayers:(DKSystemHUDEvent *)event {
+    if (!event) return;
+    BOOL alreadyVisible = (self.bezelHUDSpringPos > 0.15);
+    [self.bezelHUDLayer applyEvent:event animated:alreadyVisible];
+    if (self.bezelStandaloneHUDLayer) {
+        [self.bezelStandaloneHUDLayer applyEvent:event animated:alreadyVisible];
+    }
+}
+
+- (void)reconcileLiveBezelActivityAfterTransient {
+    self.showingTransientBezelEvent = NO;
+    DKSystemHUDEvent *live = [self highestPriorityLiveBezelEvent];
+    if (live && self.model.preferences.showBezelHUD && !self.systemAsleepOrLocked) {
+        [self applyBezelHUDEventToLayers:live];
+        [self setBezelHUDVisible:YES];
+        [self wakeupAnimationLoop];
+    } else {
+        [self setBezelHUDVisible:NO];
+    }
+}
 
 - (void)syncBezelHUDMonitorState {
-    if (!self.model.preferences.showBezelHUD) {
+    DKPreferences *p = self.model.preferences;
+    self.systemHUDMonitor.monitorInputAndCapsLock = p.bezelHUDInputAndCapsLock;
+    self.systemHUDMonitor.monitorBluetoothAndBattery = p.bezelHUDBluetoothAndBattery;
+    self.systemHUDMonitor.monitorLiveMic = p.bezelHUDLiveMic;
+    self.systemHUDMonitor.monitorDownloadsActivity = p.bezelHUDDownloadsActivity;
+
+    if (!p.showBezelHUD) {
         [self.systemHUDMonitor stop];
         [self.bezelHUDDismissTimer invalidate];
         self.bezelHUDDismissTimer = nil;
+        self.activeLiveMicEvent = nil;
+        self.activeLiveDownloadEvent = nil;
+        self.showingTransientBezelEvent = NO;
         [self setBezelHUDVisible:NO];
         return;
     }
+
+    BOOL clearedLive = NO;
+    if (!p.bezelHUDLiveMic && self.activeLiveMicEvent) {
+        self.activeLiveMicEvent = nil;
+        clearedLive = YES;
+    }
+    if (!p.bezelHUDDownloadsActivity && self.activeLiveDownloadEvent) {
+        self.activeLiveDownloadEvent = nil;
+        clearedLive = YES;
+    }
+    if (clearedLive && !self.showingTransientBezelEvent) {
+        [self reconcileLiveBezelActivityAfterTransient];
+    }
+
     if (self.model.observeSystem && !self.systemAsleepOrLocked) {
         [self.systemHUDMonitor start];
     }
@@ -800,7 +851,7 @@
         if (s.pointerInsideBezelHUD || s.scrubbingBezelHUD) {
             return;
         }
-        [s setBezelHUDVisible:NO];
+        [s reconcileLiveBezelActivityAfterTransient];
     }];
 }
 
@@ -842,8 +893,11 @@
     self.bezelStandaloneWindow = win;
     self.bezelStandaloneGlassView = glass;
     self.bezelStandaloneHUDLayer = hud;
-    if (self.systemHUDMonitor.lastEvent) {
-        [hud applyEvent:self.systemHUDMonitor.lastEvent animated:NO];
+    DKSystemHUDEvent *seed = self.showingTransientBezelEvent
+        ? self.systemHUDMonitor.lastEvent
+        : ([self highestPriorityLiveBezelEvent] ?: self.systemHUDMonitor.lastEvent);
+    if (seed) {
+        [hud applyEvent:seed animated:NO];
     }
 }
 
@@ -897,14 +951,48 @@
     (void)monitor;
     if (!event || !self.model.preferences.showBezelHUD || self.systemAsleepOrLocked) return;
 
-    BOOL alreadyVisible = (self.bezelHUDSpringPos > 0.15);
-    [self.bezelHUDLayer applyEvent:event animated:alreadyVisible];
-    if (self.bezelStandaloneHUDLayer) {
-        [self.bezelStandaloneHUDLayer applyEvent:event animated:alreadyVisible];
+    // Layer 2: Persistent Live Activities (Live Mic privacy indicator & Active Downloads / Finder copy).
+    // Layer 2 yields immediately to any Layer 1 transient event (Volume / Brightness / Input / Bluetooth / Battery)
+    // and smoothly resumes as soon as the transient dismiss timer expires.
+    if (event.kind == DKSystemHUDKindMicActivity) {
+        if (event.persistent || event.displayDuration <= 0.05) {
+            self.activeLiveMicEvent = event.persistent ? [event copy] : nil;
+            if (!self.showingTransientBezelEvent) {
+                [self reconcileLiveBezelActivityAfterTransient];
+            }
+            return;
+        }
+        // Timed Settings preview of Mic HUD -> fall through to Layer 1 transient banner
     }
+
+    if (event.kind == DKSystemHUDKindDownloadActivity) {
+        if (event.persistent) {
+            self.activeLiveDownloadEvent = [event copy];
+            if (!self.showingTransientBezelEvent) {
+                [self applyBezelHUDEventToLayers:self.activeLiveDownloadEvent];
+                [self setBezelHUDVisible:YES];
+                [self wakeupAnimationLoop];
+            }
+            return;
+        }
+        self.activeLiveDownloadEvent = nil;
+        if (!event.activeFlag && event.displayDuration <= 0.01) {
+            // Cancelled / ended without a completion banner
+            if (!self.showingTransientBezelEvent) {
+                [self reconcileLiveBezelActivityAfterTransient];
+            }
+            return;
+        }
+        // Download completed -> fall through to Layer 1 transient 5s banner with clickable Drop Shelf pill!
+    }
+
+    // Layer 1: Transient Events (Volume, Brightness, Backlight, Input Source, Caps Lock, Bluetooth, Battery, Download Done)
+    self.showingTransientBezelEvent = YES;
+    [self applyBezelHUDEventToLayers:event];
     [self setBezelHUDVisible:YES];
     [self wakeupAnimationLoop];
-    [self scheduleBezelHUDDismissAfterDelay:MAX(0.2, self.bezelHUDDismissDelay)];
+    NSTimeInterval delay = (event.displayDuration > 0.05) ? event.displayDuration : MAX(0.2, self.bezelHUDDismissDelay);
+    [self scheduleBezelHUDDismissAfterDelay:delay];
 }
 
 - (void)previewBezelHUDKind:(DKSystemHUDKind)kind

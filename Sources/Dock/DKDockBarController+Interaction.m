@@ -29,15 +29,19 @@
                        CGRectContainsPoint(self.bezelHUDCurrentFrame, localPt));
     if (inBezelHUD) {
         self.pointerInsideBezelHUD = YES;
-        [self.bezelHUDDismissTimer invalidate];
-        self.bezelHUDDismissTimer = nil;
+        if (self.showingTransientBezelEvent) {
+            [self.bezelHUDDismissTimer invalidate];
+            self.bezelHUDDismissTimer = nil;
+        }
         [self stopFishing];
         [self.labelWindow hideTooltip];
         CGPoint hudLocal = CGPointMake(localPt.x - self.bezelHUDCurrentFrame.origin.x,
                                        localPt.y - self.bezelHUDCurrentFrame.origin.y);
         BOOL overBar = [self.bezelHUDLayer containsProgressBarLocalPoint:hudLocal];
+        BOOL overAction = [self.bezelHUDLayer containsActionPillLocalPoint:hudLocal];
         self.bezelHUDLayer.barInteractiveActive = overBar;
-        if (overBar) {
+        self.bezelHUDLayer.actionPillHovered = overAction;
+        if (overBar || overAction) {
             [NSCursor.pointingHandCursor set];
         } else {
             [NSCursor.arrowCursor set];
@@ -48,7 +52,8 @@
     } else if (self.pointerInsideBezelHUD) {
         self.pointerInsideBezelHUD = NO;
         self.bezelHUDLayer.barInteractiveActive = NO;
-        if (self.bezelHUDTarget > 0.5 && !self.scrubbingBezelHUD && !self.bezelHUDDismissTimer) {
+        self.bezelHUDLayer.actionPillHovered = NO;
+        if (self.showingTransientBezelEvent && self.bezelHUDTarget > 0.5 && !self.scrubbingBezelHUD && !self.bezelHUDDismissTimer) {
             [self scheduleBezelHUDDismissAfterDelay:0.95];
         }
         [self wakeupAnimationLoop];
@@ -283,7 +288,8 @@
     if (self.pointerInsideBezelHUD) {
         self.pointerInsideBezelHUD = NO;
         self.bezelHUDLayer.barInteractiveActive = NO;
-        if (self.bezelHUDTarget > 0.5 && !self.scrubbingBezelHUD && !self.bezelHUDDismissTimer) {
+        self.bezelHUDLayer.actionPillHovered = NO;
+        if (self.showingTransientBezelEvent && self.bezelHUDTarget > 0.5 && !self.scrubbingBezelHUD && !self.bezelHUDDismissTimer) {
             [self scheduleBezelHUDDismissAfterDelay:0.95];
         }
     }
@@ -397,12 +403,26 @@
     NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
     self.mouseDownScreenPt = screenPt;
 
-    // Interactive Bezel HUD capsule progress bar scrubbing (click/drag adjusts Volume / Brightness / Backlight directly)
+    // Interactive Bezel HUD capsule: clickable action pills (Mic Mute / Download -> Drop Shelf) + hardware scrubbers
     if (self.bezelHUDSpringPos > 0.35 &&
         !CGRectIsEmpty(self.bezelHUDCurrentFrame) &&
         CGRectContainsPoint(self.bezelHUDCurrentFrame, localPt)) {
         CGPoint hudLocal = CGPointMake(localPt.x - self.bezelHUDCurrentFrame.origin.x,
                                        localPt.y - self.bezelHUDCurrentFrame.origin.y);
+        if ([self.bezelHUDLayer containsActionPillLocalPoint:hudLocal]) {
+            DKSystemHUDKind kind = self.bezelHUDLayer.currentKind;
+            if (kind == DKSystemHUDKindMicActivity) {
+                [self.systemHUDMonitor toggleInputMicMute];
+            } else if (kind == DKSystemHUDKindDownloadActivity && self.bezelHUDLayer.currentActionFileURL != nil) {
+                NSURL *fileURL = self.bezelHUDLayer.currentActionFileURL;
+                [self.dropShelfController addFileURLs:@[fileURL]];
+                [self.bezelHUDDismissTimer invalidate];
+                self.bezelHUDDismissTimer = nil;
+                [self reconcileLiveBezelActivityAfterTransient];
+            }
+            [self wakeupAnimationLoop];
+            return;
+        }
         if ([self.bezelHUDLayer containsProgressBarLocalPoint:hudLocal]) {
             self.scrubbingBezelHUD = YES;
             self.bezelHUDLayer.barInteractiveActive = YES;

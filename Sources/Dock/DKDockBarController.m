@@ -718,6 +718,10 @@
     self.bezelHUDDismissTimer = nil;
     self.pointerInsideBezelHUD = NO;
     self.scrubbingBezelHUD = NO;
+    self.bezelHUDLayer.actionPillHovered = NO;
+    self.activeLiveMicEvent = nil;
+    self.activeLiveDownloadEvent = nil;
+    self.showingTransientBezelEvent = NO;
     [self hideStandaloneBezelHUDWindow];
     self.contextMenuOpen = NO;
     self.twoFingerTouchActive = NO;
@@ -802,6 +806,10 @@
     self.bezelHUDTarget = 0.0;
     self.bezelHUDSpringPos = 0.0;
     self.bezelHUDSpringVel = 0.0;
+    self.bezelHUDLayer.actionPillHovered = NO;
+    self.activeLiveMicEvent = nil;
+    self.activeLiveDownloadEvent = nil;
+    self.showingTransientBezelEvent = NO;
     self.bezelHUDLayer.hidden = YES;
     [self hideStandaloneBezelHUDWindow];
 }

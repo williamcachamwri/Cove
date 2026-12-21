@@ -128,10 +128,17 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
 @property (nonatomic, assign, readwrite) float displayedValue;
 @property (nonatomic, assign, readwrite) BOOL muted;
 @property (nonatomic, assign, readwrite) BOOL bluetoothOutput;
+@property (nonatomic, assign, readwrite) BOOL activeFlag;
+@property (nonatomic, strong, readwrite, nullable) NSURL *currentActionFileURL;
 @property (nonatomic, assign, readwrite) NSInteger displayedPercent;
 @property (nonatomic, assign, readwrite) CGFloat sunRotationRadians;
+@property (nonatomic, assign, readwrite) CGFloat sunRayLength;
 @property (nonatomic, assign, readwrite) CGRect progressTrackFrame;
+@property (nonatomic, assign, readwrite) CGRect actionPillFrame;
 @property (nonatomic, assign) CGFloat backingScale;
+@property (nonatomic, assign) BOOL showNumericControls;
+@property (nonatomic, assign) BOOL actionPillInteractive;
+@property (nonatomic, assign) CGFloat lastBuiltSunRayLen;
 
 // Content wrapper (scales/fades softly with revealProgress)
 @property (nonatomic, strong) CALayer *contentLayer;
@@ -146,16 +153,30 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
 @property (nonatomic, strong) CALayer *headphonesLayer;
 @property (nonatomic, strong) CAShapeLayer *muteSlashLayer;
 
-// Brightness 8-dot sun (core disc + smoothly rotating 8-dot ray ring)
+// Brightness 8-ray elongating sun (core disc + rotating 8-ray ring: sun.min dots <-> sun.max rays 1:1 Atoll!)
 @property (nonatomic, strong) CALayer *brightnessIconGroup;
 @property (nonatomic, strong) CAShapeLayer *sunCoreLayer;
 @property (nonatomic, strong) CALayer *sunRaysRotatingLayer;
-@property (nonatomic, strong) NSArray<CAShapeLayer *> *sunDotLayers;
+@property (nonatomic, strong) NSArray<CAShapeLayer *> *sunRayLayers;
 
 // Keyboard backlight icon
 @property (nonatomic, strong) CALayer *backlightIconGroup;
 @property (nonatomic, strong) CAShapeLayer *backlightBaseLayer;
 @property (nonatomic, strong) NSArray<CAShapeLayer *> *backlightRayLayers;
+
+// System Event / Live Activity symbol icon + Mic orange dot + Download circular progress ring
+@property (nonatomic, strong) CALayer *eventIconGroup;
+@property (nonatomic, strong) CALayer *eventSymbolLayer;
+@property (nonatomic, strong) CALayer *micLiveDotLayer;
+@property (nonatomic, strong) CAShapeLayer *downloadRingTrackLayer;
+@property (nonatomic, strong) CAShapeLayer *downloadRingFillLayer;
+@property (nonatomic, copy) NSString *currentEventSymbolName;
+@property (nonatomic, strong, nullable) NSColor *currentEventSymbolTint;
+
+// Right-side badge / interactive action pill ("VI", "ON", "Connected", "Mute", "Drop Shelf")
+@property (nonatomic, strong) CALayer *badgePillLayer;
+@property (nonatomic, strong) CATextLayer *badgeTextLayer;
+@property (nonatomic, copy) NSString *currentBadgeText;
 
 // Title text
 @property (nonatomic, strong) CATextLayer *titleLayer;
@@ -212,6 +233,10 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
         _darkAppearance = YES;
         _currentKind = DKSystemHUDKindVolume;
         _currentTitleText = @"Volume";
+        _currentBadgeText = @"";
+        _currentEventSymbolName = @"";
+        _showNumericControls = YES;
+        _lastBuiltSunRayLen = -1.0;
         _iconPulseScalePos = 1.0;
         _titleFadePos = 1.0;
 
@@ -223,6 +248,7 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
         [self buildTitleLayer];
         [self buildProgressBarLayers];
         [self buildDigitSlotLayers];
+        [self buildBadgePillLayer];
         [self updateIconPalette];
         [self updateProgressBarColors];
     }
@@ -306,15 +332,18 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
     CGPathRelease(sp);
     [_volumeIconGroup addSublayer:_muteSlashLayer];
 
-    // 2. Brightness icon group — 1:1 minimalist dotted-ray sun matching reference Image 2!
+    // 2. Brightness icon group — 1:1 Atoll elongating 8-ray sun (sun.min crisp dots -> sun.max radiating rays!)
     _brightnessIconGroup = [CALayer layer];
     _brightnessIconGroup.hidden = YES;
     _brightnessIconGroup.actions = DKNoAnimActions();
     [_iconContainerLayer addSublayer:_brightnessIconGroup];
 
     _sunCoreLayer = [CAShapeLayer layer];
+    _sunCoreLayer.frame = CGRectMake(0.0, 0.0, 18.0, 18.0);
+    _sunCoreLayer.anchorPoint = CGPointMake(0.5, 0.5);
+    _sunCoreLayer.position = CGPointMake(9.0, 9.0);
     _sunCoreLayer.actions = DKNoAnimActions();
-    CGPathRef corePath = CGPathCreateWithEllipseInRect(CGRectMake(5.5, 5.5, 7.0, 7.0), NULL);
+    CGPathRef corePath = CGPathCreateWithEllipseInRect(CGRectMake(5.75, 5.75, 6.5, 6.5), NULL);
     _sunCoreLayer.path = corePath;
     CGPathRelease(corePath);
     [_brightnessIconGroup addSublayer:_sunCoreLayer];
@@ -325,17 +354,18 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
     _sunRaysRotatingLayer.actions = DKNoAnimActions();
     [_brightnessIconGroup addSublayer:_sunRaysRotatingLayer];
 
-    NSMutableArray<CAShapeLayer *> *dots = [NSMutableArray arrayWithCapacity:8];
-    CGPathRef dotPath = CGPathCreateWithEllipseInRect(CGRectMake(-1.05, -1.05, 2.1, 2.1), NULL);
+    NSMutableArray<CAShapeLayer *> *rays = [NSMutableArray arrayWithCapacity:8];
     for (int i = 0; i < 8; ++i) {
-        CAShapeLayer *dot = [CAShapeLayer layer];
-        dot.path = dotPath;
-        dot.actions = DKNoAnimActions();
-        [_sunRaysRotatingLayer addSublayer:dot];
-        [dots addObject:dot];
+        CAShapeLayer *ray = [CAShapeLayer layer];
+        ray.frame = CGRectMake(0.0, 0.0, 18.0, 18.0);
+        ray.fillColor = nil;
+        ray.lineWidth = 1.90;
+        ray.lineCap = kCALineCapRound;
+        ray.actions = DKNoAnimActions();
+        [_sunRaysRotatingLayer addSublayer:ray];
+        [rays addObject:ray];
     }
-    CGPathRelease(dotPath);
-    _sunDotLayers = dots;
+    _sunRayLayers = rays;
 
     // 3. Keyboard backlight icon group
     _backlightIconGroup = [CALayer layer];
@@ -375,6 +405,48 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
         [kbRays addObject:r];
     }
     _backlightRayLayers = kbRays;
+
+    // 4. Unified System Event & Live Activity icon group (SF Symbol + Mic orange dot + Download ring)
+    _eventIconGroup = [CALayer layer];
+    _eventIconGroup.hidden = YES;
+    _eventIconGroup.actions = DKNoAnimActions();
+    [_iconContainerLayer addSublayer:_eventIconGroup];
+
+    _downloadRingTrackLayer = [CAShapeLayer layer];
+    _downloadRingTrackLayer.frame = CGRectMake(0.0, 0.0, 18.0, 18.0);
+    _downloadRingTrackLayer.fillColor = nil;
+    _downloadRingTrackLayer.lineWidth = 1.8;
+    _downloadRingTrackLayer.hidden = YES;
+    _downloadRingTrackLayer.actions = DKNoAnimActions();
+    CGMutablePathRef ringPath = CGPathCreateMutable();
+    CGPathAddArc(ringPath, NULL, 9.0, 9.0, 7.4, M_PI_2, M_PI_2 - 2.0 * M_PI, true);
+    _downloadRingTrackLayer.path = ringPath;
+    [_eventIconGroup addSublayer:_downloadRingTrackLayer];
+
+    _downloadRingFillLayer = [CAShapeLayer layer];
+    _downloadRingFillLayer.frame = CGRectMake(0.0, 0.0, 18.0, 18.0);
+    _downloadRingFillLayer.fillColor = nil;
+    _downloadRingFillLayer.lineWidth = 1.85;
+    _downloadRingFillLayer.lineCap = kCALineCapRound;
+    _downloadRingFillLayer.strokeStart = 0.0;
+    _downloadRingFillLayer.strokeEnd = 0.0;
+    _downloadRingFillLayer.hidden = YES;
+    _downloadRingFillLayer.actions = DKNoAnimActions();
+    _downloadRingFillLayer.path = ringPath;
+    CGPathRelease(ringPath);
+    [_eventIconGroup addSublayer:_downloadRingFillLayer];
+
+    _eventSymbolLayer = [CALayer layer];
+    _eventSymbolLayer.contentsGravity = kCAGravityResizeAspect;
+    _eventSymbolLayer.actions = DKNoAnimActions();
+    [_eventIconGroup addSublayer:_eventSymbolLayer];
+
+    _micLiveDotLayer = [CALayer layer];
+    _micLiveDotLayer.cornerRadius = 2.5;
+    _micLiveDotLayer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:0.62 blue:0.04 alpha:1.0].CGColor;
+    _micLiveDotLayer.hidden = YES;
+    _micLiveDotLayer.actions = DKNoAnimActions();
+    [_eventIconGroup addSublayer:_micLiveDotLayer];
 }
 
 - (void)buildTitleLayer {
@@ -409,6 +481,22 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
     _digitSlots = slots;
 }
 
+- (void)buildBadgePillLayer {
+    _badgePillLayer = [CALayer layer];
+    _badgePillLayer.cornerRadius = 7.0;
+    _badgePillLayer.cornerCurve = kCACornerCurveContinuous;
+    _badgePillLayer.hidden = YES;
+    _badgePillLayer.actions = DKNoAnimActions();
+    [_contentLayer addSublayer:_badgePillLayer];
+
+    _badgeTextLayer = [CATextLayer layer];
+    _badgeTextLayer.alignmentMode = kCAAlignmentCenter;
+    _badgeTextLayer.wrapped = NO;
+    _badgeTextLayer.truncationMode = kCATruncationNone;
+    _badgeTextLayer.actions = DKNoAnimActions();
+    [_badgePillLayer addSublayer:_badgeTextLayer];
+}
+
 #pragma mark - Color & Symbol Styling
 
 - (NSColor *)primaryForegroundColor {
@@ -423,23 +511,126 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
         : [NSColor colorWithWhite:0.08 alpha:0.76];
 }
 
+static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *tint, CGFloat boxSidePt, CGFloat insetPt, CGFloat scale) {
+    if (!img || !tint || boxSidePt <= 1.0) return NULL;
+    CGFloat sc = MAX(2.0, scale);
+    NSInteger px = (NSInteger)ceil(boxSidePt * sc);
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                    pixelsWide:px
+                                                                    pixelsHigh:px
+                                                                 bitsPerSample:8
+                                                               samplesPerPixel:4
+                                                                      hasAlpha:YES
+                                                                      isPlanar:NO
+                                                                colorSpaceName:NSCalibratedRGBColorSpace
+                                                                   bytesPerRow:0
+                                                                  bitsPerPixel:0];
+    if (!rep) return NULL;
+    rep.size = NSMakeSize(boxSidePt, boxSidePt);
+
+    NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    if (!ctx) return NULL;
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = ctx;
+    ctx.imageInterpolation = NSImageInterpolationHigh;
+
+    CGFloat maxSide = MAX(2.0, boxSidePt - 2.0 * insetPt);
+    NSSize nat = img.size;
+    CGFloat drawW = maxSide;
+    CGFloat drawH = maxSide;
+    if (nat.width > 0.1 && nat.height > 0.1) {
+        CGFloat fit = MIN(maxSide / nat.width, maxSide / nat.height);
+        drawW = nat.width * fit;
+        drawH = nat.height * fit;
+    }
+    NSRect dst = NSMakeRect((boxSidePt - drawW) * 0.5, (boxSidePt - drawH) * 0.5, drawW, drawH);
+    [img drawInRect:dst fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+    [tint setFill];
+    NSRectFillUsingOperation(NSMakeRect(0.0, 0.0, boxSidePt, boxSidePt), NSCompositingOperationSourceIn);
+
+    [NSGraphicsContext restoreGraphicsState];
+    return rep.CGImage;
+}
+
 - (void)updateHeadphonesGlyph {
     NSImage *img = [NSImage imageWithSystemSymbolName:@"headphones" accessibilityDescription:nil];
     if (!img) return;
     NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:14.0 weight:NSFontWeightSemibold];
     img = [img imageWithSymbolConfiguration:cfg] ?: img;
-    CGFloat sc = MAX(1.0, self.backingScale);
-    NSSize sz = NSMakeSize(18.0, 18.0);
-    NSImage *tinted = [NSImage imageWithSize:sz flipped:NO drawingHandler:^BOOL(NSRect dst) {
-        NSRect iconRect = NSInsetRect(dst, 1.0, 1.0);
-        [img drawInRect:iconRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
-        [[self primaryForegroundColor] setFill];
-        NSRectFillUsingOperation(dst, NSCompositingOperationSourceIn);
-        return YES;
-    }];
-    CGImageRef cg = [tinted CGImageForProposedRect:NULL context:nil hints:@{ NSImageHintCTM: [NSAffineTransform transform] }];
+    CGFloat sc = MAX(2.0, self.backingScale);
+    CGImageRef cg = DKRenderCrispSymbolCGImage(img, self.primaryForegroundColor, 18.0, 1.0, sc);
     self.headphonesLayer.contents = (__bridge id)cg;
     self.headphonesLayer.contentsScale = sc;
+}
+
+- (void)updateEventSymbolGlyph {
+    if (self.currentEventSymbolName.length == 0) {
+        self.eventSymbolLayer.contents = nil;
+        return;
+    }
+    NSImage *img = [NSImage imageWithSystemSymbolName:self.currentEventSymbolName accessibilityDescription:nil];
+    if (!img && [self.currentEventSymbolName isEqualToString:@"airpodspro"]) {
+        img = [NSImage imageWithSystemSymbolName:@"headphones" accessibilityDescription:nil];
+    }
+    if (!img) return;
+    BOOL insideRing = (self.currentKind == DKSystemHUDKindDownloadActivity && !self.activeFlag);
+    CGFloat ptSz = insideRing ? 9.5 : 14.0;
+    NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:ptSz weight:NSFontWeightSemibold];
+    img = [img imageWithSymbolConfiguration:cfg] ?: img;
+    NSColor *tint = self.currentEventSymbolTint ?: self.primaryForegroundColor;
+    CGFloat sc = MAX(2.0, self.backingScale);
+    CGFloat inset = insideRing ? 4.2 : 1.0;
+    CGImageRef cg = DKRenderCrispSymbolCGImage(img, tint, 18.0, inset, sc);
+    self.eventSymbolLayer.contents = (__bridge id)cg;
+    self.eventSymbolLayer.contentsScale = sc;
+}
+
+- (void)updateBadgePillStyling {
+    if (self.currentBadgeText.length == 0) {
+        self.badgePillLayer.hidden = YES;
+        return;
+    }
+    self.badgePillLayer.hidden = NO;
+    NSColor *bg = nil;
+    NSColor *fg = self.primaryForegroundColor;
+    BOOL hover = self.actionPillInteractive && self.actionPillHovered;
+
+    if (self.currentKind == DKSystemHUDKindMicActivity) {
+        if (self.muted) {
+            bg = [NSColor colorWithSRGBRed:1.0 green:0.27 blue:0.23 alpha:(hover ? 0.42 : 0.28)];
+            fg = [NSColor colorWithSRGBRed:1.0 green:0.54 blue:0.50 alpha:1.0];
+        } else {
+            bg = [NSColor colorWithSRGBRed:1.0 green:0.62 blue:0.04 alpha:(hover ? 0.36 : 0.22)];
+            fg = self.darkAppearance
+                ? [NSColor colorWithSRGBRed:1.0 green:0.78 blue:0.34 alpha:1.0]
+                : [NSColor colorWithSRGBRed:0.74 green:0.42 blue:0.0 alpha:1.0];
+        }
+    } else if (self.currentKind == DKSystemHUDKindDownloadActivity && self.activeFlag) {
+        bg = [NSColor colorWithSRGBRed:0.20 green:0.78 blue:0.35 alpha:(hover ? 0.38 : 0.22)];
+        fg = self.darkAppearance
+            ? [NSColor colorWithSRGBRed:0.52 green:0.95 blue:0.62 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.08 green:0.52 blue:0.20 alpha:1.0];
+    } else if (self.currentKind == DKSystemHUDKindCapsLock && self.activeFlag) {
+        bg = [NSColor colorWithSRGBRed:0.24 green:0.60 blue:1.0 alpha:0.28];
+        fg = self.darkAppearance
+            ? [NSColor colorWithSRGBRed:0.64 green:0.84 blue:1.0 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.05 green:0.36 blue:0.82 alpha:1.0];
+    } else {
+        bg = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:(hover ? 0.24 : 0.15)]
+            : [NSColor colorWithWhite:0.0 alpha:(hover ? 0.16 : 0.09)];
+        fg = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.92]
+            : [NSColor colorWithWhite:0.08 alpha:0.86];
+    }
+    self.badgePillLayer.backgroundColor = bg.CGColor;
+    self.badgePillLayer.borderWidth = hover ? 0.75 : 0.5;
+    self.badgePillLayer.borderColor = (self.darkAppearance
+        ? [NSColor colorWithWhite:1.0 alpha:(hover ? 0.32 : 0.16)]
+        : [NSColor colorWithWhite:0.0 alpha:(hover ? 0.18 : 0.10)]).CGColor;
+
+    NSFont *font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
+    self.badgeTextLayer.string = DKAttributedHUDText(self.currentBadgeText, font, fg, NSTextAlignmentCenter);
 }
 
 - (void)updateIconPalette {
@@ -450,14 +641,20 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
     }
     self.muteSlashLayer.strokeColor = fg;
     self.sunCoreLayer.fillColor = fg;
-    for (CAShapeLayer *dot in self.sunDotLayers) {
-        dot.fillColor = fg;
+    for (CAShapeLayer *ray in self.sunRayLayers) {
+        ray.strokeColor = fg;
     }
     self.backlightBaseLayer.strokeColor = fg;
     for (CAShapeLayer *r in self.backlightRayLayers) {
         r.strokeColor = fg;
     }
+    self.downloadRingTrackLayer.strokeColor = (self.darkAppearance
+        ? [NSColor colorWithWhite:1.0 alpha:0.20]
+        : [NSColor colorWithWhite:0.0 alpha:0.15]).CGColor;
+    self.downloadRingFillLayer.strokeColor = [NSColor colorWithSRGBRed:0.26 green:0.68 blue:1.0 alpha:1.0].CGColor;
     [self updateHeadphonesGlyph];
+    [self updateEventSymbolGlyph];
+    [self updateBadgePillStyling];
     [self updateTitleAttributedString];
     [self refreshDigitAttributedStrings];
 }
@@ -474,6 +671,24 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
             : [NSColor colorWithSRGBRed:0.46 green:0.78 blue:0.49 alpha:1.0]; // Exact sage-mint green (Image 1)
     } else if (self.currentKind == DKSystemHUDKindBrightness) {
         fill = [NSColor colorWithSRGBRed:0.96 green:0.80 blue:0.34 alpha:1.0]; // Exact warm luminous amber (Image 2)
+    } else if (self.currentKind == DKSystemHUDKindBattery) {
+        if (self.activeFlag) {
+            fill = [NSColor colorWithSRGBRed:0.22 green:0.82 blue:0.42 alpha:1.0]; // Emerald MagSafe charging
+        } else if (self.targetValue <= 0.105f) {
+            fill = [NSColor colorWithSRGBRed:1.0 green:0.27 blue:0.23 alpha:1.0]; // Critical red
+        } else if (self.targetValue <= 0.205f) {
+            fill = [NSColor colorWithSRGBRed:0.98 green:0.76 blue:0.24 alpha:1.0]; // Low battery amber
+        } else {
+            fill = [NSColor colorWithSRGBRed:0.46 green:0.78 blue:0.49 alpha:1.0];
+        }
+    } else if (self.currentKind == DKSystemHUDKindBluetooth) {
+        fill = (self.targetValue <= 0.205f)
+            ? [NSColor colorWithSRGBRed:0.98 green:0.76 blue:0.24 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.34 green:0.72 blue:1.0 alpha:1.0];
+    } else if (self.currentKind == DKSystemHUDKindDownloadActivity) {
+        fill = self.activeFlag
+            ? [NSColor colorWithSRGBRed:0.22 green:0.82 blue:0.42 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.26 green:0.68 blue:1.0 alpha:1.0];
     } else {
         fill = self.darkAppearance
             ? [NSColor colorWithSRGBRed:0.86 green:0.92 blue:1.00 alpha:0.96]
@@ -505,6 +720,10 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
 
 - (NSString *)displayedTitle {
     return self.currentTitleText ?: @"";
+}
+
+- (NSString *)displayedBadgeText {
+    return self.currentBadgeText ?: @"";
 }
 
 - (NSString *)displayedNumericString {
@@ -570,17 +789,52 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
     BOOL prevMuted = self.muted;
 
     self.currentKind = event.kind;
-    self.muted = (event.kind == DKSystemHUDKindVolume) ? event.muted : NO;
-    self.bluetoothOutput = (event.kind == DKSystemHUDKindVolume) ? event.bluetoothOutput : NO;
+    self.muted = (event.kind == DKSystemHUDKindVolume || event.kind == DKSystemHUDKindMicActivity) ? event.muted : NO;
+    self.bluetoothOutput = (event.kind == DKSystemHUDKindVolume || event.kind == DKSystemHUDKindBluetooth) ? event.bluetoothOutput : NO;
+    self.activeFlag = event.activeFlag;
+    self.currentActionFileURL = event.actionFileURL;
     self.targetValue = (self.muted && event.kind == DKSystemHUDKindVolume) ? 0.0f : (float)DKClampCG(event.value, 0.0, 1.0);
 
-    NSString *nextTitle = @"Volume";
-    if (event.kind == DKSystemHUDKindVolume) {
-        nextTitle = self.muted ? NSLocalizedString(@"Muted", nil) : NSLocalizedString(@"Volume", nil);
-    } else if (event.kind == DKSystemHUDKindBrightness) {
-        nextTitle = NSLocalizedString(@"Brightness", nil);
-    } else {
-        nextTitle = NSLocalizedString(@"Backlight", nil);
+    BOOL isHardwareSlider = (event.kind == DKSystemHUDKindVolume ||
+                             event.kind == DKSystemHUDKindBrightness ||
+                             event.kind == DKSystemHUDKindKeyboardBacklight);
+    BOOL wantNumeric = isHardwareSlider || event.hasNumericValue;
+    if (event.kind == DKSystemHUDKindDownloadActivity && event.activeFlag) {
+        wantNumeric = NO; // Completed download replaces bar with clickable "Drop Shelf" action pill!
+    }
+    self.showNumericControls = wantNumeric;
+
+    NSString *nextTitle = event.titleText;
+    if (nextTitle.length == 0) {
+        switch (event.kind) {
+            case DKSystemHUDKindVolume:
+                nextTitle = self.muted ? NSLocalizedString(@"Muted", nil) : NSLocalizedString(@"Volume", nil);
+                break;
+            case DKSystemHUDKindBrightness:
+                nextTitle = NSLocalizedString(@"Brightness", nil);
+                break;
+            case DKSystemHUDKindKeyboardBacklight:
+                nextTitle = NSLocalizedString(@"Backlight", nil);
+                break;
+            case DKSystemHUDKindInputSource:
+                nextTitle = NSLocalizedString(@"Input", nil);
+                break;
+            case DKSystemHUDKindCapsLock:
+                nextTitle = NSLocalizedString(@"Caps Lock", nil);
+                break;
+            case DKSystemHUDKindBluetooth:
+                nextTitle = NSLocalizedString(@"Bluetooth", nil);
+                break;
+            case DKSystemHUDKindBattery:
+                nextTitle = event.activeFlag ? NSLocalizedString(@"Charging", nil) : NSLocalizedString(@"Battery", nil);
+                break;
+            case DKSystemHUDKindMicActivity:
+                nextTitle = self.muted ? NSLocalizedString(@"Mic Muted", nil) : NSLocalizedString(@"Mic Active", nil);
+                break;
+            case DKSystemHUDKindDownloadActivity:
+                nextTitle = event.activeFlag ? NSLocalizedString(@"Downloaded", nil) : NSLocalizedString(@"Downloading", nil);
+                break;
+        }
     }
     if (![self.currentTitleText isEqualToString:nextTitle]) {
         self.currentTitleText = nextTitle;
@@ -588,15 +842,117 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
         [self updateTitleAttributedString];
     }
 
-    // Show matching icon group
+    // Configure right-side badge / clickable action pill
+    NSString *nextBadge = @"";
+    BOOL pillInteractive = NO;
+    if (!wantNumeric) {
+        if (event.subtitleBadge.length > 0) {
+            nextBadge = event.subtitleBadge;
+        } else if (event.kind == DKSystemHUDKindCapsLock) {
+            nextBadge = event.activeFlag ? @"ON" : @"OFF";
+        } else if (event.kind == DKSystemHUDKindBluetooth) {
+            nextBadge = event.activeFlag ? NSLocalizedString(@"Connected", nil) : NSLocalizedString(@"Disconnected", nil);
+        } else if (event.kind == DKSystemHUDKindMicActivity) {
+            nextBadge = self.muted ? NSLocalizedString(@"Unmute", nil) : NSLocalizedString(@"Mute", nil);
+        } else if (event.kind == DKSystemHUDKindDownloadActivity && event.activeFlag) {
+            nextBadge = NSLocalizedString(@"Drop Shelf", nil);
+        }
+        pillInteractive = (event.kind == DKSystemHUDKindMicActivity) ||
+                          (event.kind == DKSystemHUDKindDownloadActivity && event.activeFlag && event.actionFileURL != nil);
+    }
+    self.currentBadgeText = nextBadge;
+    self.actionPillInteractive = pillInteractive;
+    if (!pillInteractive) {
+        self.actionPillHovered = NO;
+    }
+
+    // Show matching icon group & SF Symbol for System Events / Live Activities
     self.volumeIconGroup.hidden = (event.kind != DKSystemHUDKindVolume);
     self.brightnessIconGroup.hidden = (event.kind != DKSystemHUDKindBrightness);
     self.backlightIconGroup.hidden = (event.kind != DKSystemHUDKindKeyboardBacklight);
+    BOOL isEventKind = !isHardwareSlider;
+    self.eventIconGroup.hidden = !isEventKind;
+    self.downloadRingTrackLayer.hidden = !(event.kind == DKSystemHUDKindDownloadActivity && !event.activeFlag);
+    self.downloadRingFillLayer.hidden = !(event.kind == DKSystemHUDKindDownloadActivity && !event.activeFlag);
+    BOOL micBreathing = (event.kind == DKSystemHUDKindMicActivity && !self.muted);
+    self.micLiveDotLayer.hidden = !micBreathing;
+    if (micBreathing && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        if (![self.micLiveDotLayer animationForKey:@"micBreathingPulse"]) {
+            CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            pulse.fromValue = @1.0;
+            pulse.toValue = @0.38;
+            pulse.duration = 0.95;
+            pulse.autoreverses = YES;
+            pulse.repeatCount = HUGE_VALF;
+            pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [self.micLiveDotLayer addAnimation:pulse forKey:@"micBreathingPulse"];
+        }
+    } else {
+        [self.micLiveDotLayer removeAnimationForKey:@"micBreathingPulse"];
+        self.micLiveDotLayer.opacity = 1.0f;
+    }
+
+    if (isEventKind) {
+        NSString *sym = @"sparkle";
+        NSColor *tint = nil;
+        switch (event.kind) {
+            case DKSystemHUDKindInputSource:
+                sym = @"globe";
+                tint = self.primaryForegroundColor;
+                break;
+            case DKSystemHUDKindCapsLock:
+                sym = event.activeFlag ? @"capslock.fill" : @"capslock";
+                tint = event.activeFlag
+                    ? [NSColor colorWithSRGBRed:0.42 green:0.74 blue:1.0 alpha:1.0]
+                    : [NSColor colorWithWhite:(self.darkAppearance ? 1.0 : 0.1) alpha:0.55];
+                break;
+            case DKSystemHUDKindBluetooth:
+                sym = @"airpodspro";
+                tint = event.activeFlag
+                    ? [NSColor colorWithSRGBRed:0.38 green:0.76 blue:1.0 alpha:1.0]
+                    : [NSColor colorWithWhite:(self.darkAppearance ? 1.0 : 0.1) alpha:0.52];
+                break;
+            case DKSystemHUDKindBattery:
+                if (event.activeFlag) {
+                    sym = @"bolt.fill";
+                    tint = [NSColor colorWithSRGBRed:0.22 green:0.84 blue:0.44 alpha:1.0];
+                } else if (self.targetValue <= 0.105f) {
+                    sym = @"battery.0percent";
+                    tint = [NSColor colorWithSRGBRed:1.0 green:0.27 blue:0.23 alpha:1.0];
+                } else if (self.targetValue <= 0.205f) {
+                    sym = @"battery.25percent";
+                    tint = [NSColor colorWithSRGBRed:0.98 green:0.76 blue:0.24 alpha:1.0];
+                } else {
+                    sym = @"battery.75percent";
+                    tint = self.primaryForegroundColor;
+                }
+                break;
+            case DKSystemHUDKindMicActivity:
+                sym = self.muted ? @"mic.slash.fill" : @"mic.fill";
+                tint = self.muted
+                    ? [NSColor colorWithSRGBRed:1.0 green:0.36 blue:0.32 alpha:0.95]
+                    : [NSColor colorWithSRGBRed:1.0 green:0.62 blue:0.04 alpha:1.0];
+                break;
+            case DKSystemHUDKindDownloadActivity:
+                sym = event.activeFlag ? @"checkmark.circle.fill" : @"arrow.down";
+                tint = event.activeFlag
+                    ? [NSColor colorWithSRGBRed:0.22 green:0.84 blue:0.44 alpha:1.0]
+                    : [NSColor colorWithSRGBRed:0.38 green:0.76 blue:1.0 alpha:1.0];
+                break;
+            default:
+                break;
+        }
+        self.currentEventSymbolName = sym;
+        self.currentEventSymbolTint = tint;
+        [self updateEventSymbolGlyph];
+    }
+
     self.speakerConeLayer.hidden = self.bluetoothOutput;
     for (CAShapeLayer *w in self.speakerWaveLayers) {
         w.hidden = self.bluetoothOutput;
     }
     self.headphonesLayer.hidden = !self.bluetoothOutput;
+    [self updateBadgePillStyling];
 
     NSInteger pct = (NSInteger)llround((double)self.targetValue * 100.0);
     NSInteger dir = event.direction;
@@ -843,17 +1199,43 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
     self.muteSlashLayer.strokeEnd = (CGFloat)DKClampCG(self.muteSlashPos, 0.0, 1.0);
     self.muteSlashLayer.opacity = (self.muteSlashPos > 0.01) ? 1.0f : 0.0f;
 
-    // Brightness dotted-ray sun (smooth rotation + subtle breathing ray orbit)
-    CGFloat orbitR = 5.9 + 1.05 * (CGFloat)DKClampCG(self.valueSpringPos, 0.0, 1.0);
+    // Brightness elongating 8-ray sun (1:1 Atoll sun.min crisp dots -> sun.max radiating rays + smooth rotation!)
+    CGFloat brightFrac = (CGFloat)DKClampCG(self.valueSpringPos, 0.0, 1.0);
+    // Smoothstep across 0.08..0.96 so low brightness stays crisp circular dots (sun.min)
+    // and higher brightness continuously elongates all 8 rays outward into rounded sunbeams (sun.max)!
+    CGFloat t = DKClampCG((brightFrac - 0.08) / 0.88, 0.0, 1.0);
+    CGFloat smoothT = t * t * (3.0 - 2.0 * t);
+    CGFloat rayLen = 0.05 + 2.80 * smoothT; // 0.05pt dot -> 2.85pt full sun ray
+    CGFloat innerR = 5.05 + 0.25 * smoothT;
+    CGFloat outerR = innerR + rayLen;
+    self.sunRayLength = rayLen;
+
+    if (fabs(rayLen - self.lastBuiltSunRayLen) > 0.012) {
+        self.lastBuiltSunRayLen = rayLen;
+        for (int i = 0; i < 8; ++i) {
+            CGFloat a = (CGFloat)i * (M_PI / 4.0);
+            CGFloat ca = cos(a);
+            CGFloat sa = sin(a);
+            CGMutablePathRef rp = CGPathCreateMutable();
+            CGPathMoveToPoint(rp, NULL, 9.0 + ca * innerR, 9.0 + sa * innerR);
+            CGPathAddLineToPoint(rp, NULL, 9.0 + ca * outerR, 9.0 + sa * outerR);
+            self.sunRayLayers[(NSUInteger)i].path = rp;
+            CGPathRelease(rp);
+        }
+    }
+    float rayAlpha = (float)(0.68 + 0.32 * brightFrac);
     for (int i = 0; i < 8; ++i) {
-        CGFloat a = (CGFloat)i * (M_PI / 4.0);
-        CAShapeLayer *dot = self.sunDotLayers[(NSUInteger)i];
-        dot.position = CGPointMake(9.0 + cos(a) * orbitR, 9.0 + sin(a) * orbitR);
-        dot.opacity = (float)(0.58 + 0.42 * DKClampCG(self.valueSpringPos, 0.0, 1.0));
+        self.sunRayLayers[(NSUInteger)i].opacity = rayAlpha;
     }
     self.sunRaysRotatingLayer.transform = CATransform3DMakeRotation((CGFloat)self.sunAnglePos, 0.0, 0.0, 1.0);
-    CGFloat sunScale = (CGFloat)(0.92 + 0.12 * DKClampCG(self.valueSpringPos, 0.0, 1.0));
-    self.brightnessIconGroup.transform = CATransform3DMakeScale(sunScale, sunScale, 1.0);
+    CGFloat coreScale = 0.88 + 0.14 * brightFrac;
+    self.sunCoreLayer.transform = CATransform3DMakeScale(coreScale, coreScale, 1.0);
+    self.brightnessIconGroup.transform = CATransform3DIdentity;
+
+    // Download circular ring progress
+    if (self.currentKind == DKSystemHUDKindDownloadActivity && !self.activeFlag) {
+        self.downloadRingFillLayer.strokeEnd = MAX(0.06, brightFrac);
+    }
 
     // Keyboard backlight rays intensity
     for (int i = 0; i < 5; ++i) {
@@ -968,10 +1350,11 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
     self.muteSlashLayer.contentsScale = sc;
 
     self.brightnessIconGroup.frame = CGRectMake(0.0, 0.0, iconSide, iconSide);
-    self.sunCoreLayer.frame = CGRectMake(0.0, 0.0, iconSide, iconSide);
+    self.sunCoreLayer.bounds = CGRectMake(0.0, 0.0, iconSide, iconSide);
+    self.sunCoreLayer.position = CGPointMake(iconSide * 0.5, iconSide * 0.5);
     self.sunCoreLayer.contentsScale = sc;
-    for (CAShapeLayer *dot in self.sunDotLayers) {
-        dot.contentsScale = sc;
+    for (CAShapeLayer *ray in self.sunRayLayers) {
+        ray.contentsScale = sc;
     }
 
     self.backlightIconGroup.frame = CGRectMake(0.0, 0.0, iconSide, iconSide);
@@ -981,45 +1364,92 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
         r.contentsScale = sc;
     }
 
-    // Right: 3-column Rolling Odometer counter (right-aligned)
-    CGFloat digitsTotalW = kDKDigitSlotWidth * 3.0;
-    CGFloat digitsRight = W - sidePad;
-    CGFloat digitsLeft = digitsRight - digitsTotalW;
-    for (NSUInteger i = 0; i < 3; ++i) {
-        DKBezelDigitSlot *slot = self.digitSlots[i];
-        CGRect sr = CGRectMake(digitsLeft + (CGFloat)i * kDKDigitSlotWidth,
-                               floor(midY - kDKDigitSlotHeight * 0.5),
-                               kDKDigitSlotWidth,
-                               kDKDigitSlotHeight);
-        slot.containerLayer.frame = sr;
-        slot.edgeFadeMask.frame = slot.containerLayer.bounds;
-        slot.currentTextLayer.contentsScale = sc;
-        slot.outgoingTextLayer.contentsScale = sc;
+    self.eventIconGroup.frame = CGRectMake(0.0, 0.0, iconSide, iconSide);
+    self.eventSymbolLayer.frame = CGRectMake(0.0, 0.0, iconSide, iconSide);
+    self.eventSymbolLayer.contentsScale = sc;
+    self.downloadRingTrackLayer.contentsScale = sc;
+    self.downloadRingFillLayer.contentsScale = sc;
+    self.micLiveDotLayer.frame = CGRectMake(iconSide - 4.5, iconSide - 4.5, 5.0, 5.0);
+
+    // Right side: either Numeric Controls (progress bar + rolling odometer digits) OR crisp Badge / Action Pill!
+    CGFloat rightOccupiedLeft = W - sidePad;
+    if (self.showNumericControls) {
+        self.progressTrackLayer.hidden = NO;
+        self.badgePillLayer.hidden = YES;
+        self.actionPillFrame = CGRectZero;
+
+        CGFloat digitsTotalW = kDKDigitSlotWidth * 3.0;
+        CGFloat digitsRight = W - sidePad;
+        CGFloat digitsLeft = digitsRight - digitsTotalW;
+        for (NSUInteger i = 0; i < 3; ++i) {
+            DKBezelDigitSlot *slot = self.digitSlots[i];
+            slot.containerLayer.hidden = NO;
+            CGRect sr = CGRectMake(digitsLeft + (CGFloat)i * kDKDigitSlotWidth,
+                                   floor(midY - kDKDigitSlotHeight * 0.5),
+                                   kDKDigitSlotWidth,
+                                   kDKDigitSlotHeight);
+            slot.containerLayer.frame = sr;
+            slot.edgeFadeMask.frame = slot.containerLayer.bounds;
+            slot.currentTextLayer.contentsScale = sc;
+            slot.outgoingTextLayer.contentsScale = sc;
+        }
+
+        CGFloat barGapToDigits = (W >= 256.0) ? 7.0 : 6.0;
+        CGFloat barW = (W >= 256.0) ? 48.0 : MAX(34.0, floor(W * 0.18));
+        CGFloat barX = digitsLeft - barGapToDigits - barW;
+        self.progressTrackFrame = CGRectMake(barX, floor(midY - 2.6), barW, 5.2);
+        rightOccupiedLeft = barX;
+    } else {
+        self.progressTrackLayer.hidden = YES;
+        self.progressTrackFrame = CGRectZero;
+        for (DKBezelDigitSlot *slot in self.digitSlots) {
+            slot.containerLayer.hidden = YES;
+        }
+        if (self.currentBadgeText.length > 0) {
+            self.badgePillLayer.hidden = NO;
+            NSFont *bf = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
+            NSSize bsz = [self.currentBadgeText sizeWithAttributes:@{ NSFontAttributeName: bf }];
+            CGFloat pillW = MIN(92.0, MAX(34.0, ceil(bsz.width) + 16.0));
+            CGFloat pillH = 20.0;
+            CGFloat pillX = round(W - sidePad - pillW);
+            CGFloat pillY = floor(midY - pillH * 0.5);
+            CGRect pf = CGRectMake(pillX, pillY, pillW, pillH);
+            self.badgePillLayer.frame = pf;
+            self.badgeTextLayer.frame = CGRectMake(3.0, floor((pillH - ceil(bsz.height)) * 0.5) - 0.5, MAX(12.0, pillW - 6.0), ceil(bsz.height) + 1.5);
+            self.badgeTextLayer.contentsScale = sc;
+            self.actionPillFrame = self.actionPillInteractive ? pf : CGRectZero;
+            rightOccupiedLeft = pillX;
+        } else {
+            self.badgePillLayer.hidden = YES;
+            self.actionPillFrame = CGRectZero;
+        }
     }
 
-    // Compact rounded capsule progress bar left of the digits (matches Image 1 & 2!)
-    CGFloat barGapToDigits = (W >= 256.0) ? 7.0 : 6.0;
-    CGFloat barW = (W >= 256.0) ? 48.0 : MAX(34.0, floor(W * 0.18));
-    CGFloat barX = digitsLeft - barGapToDigits - barW;
-    self.progressTrackFrame = CGRectMake(barX, floor(midY - 2.6), barW, 5.2);
-
-    // Label between icon and progress bar
+    // Label between icon and right control
     CGFloat titleX = CGRectGetMaxX(iconRect) + 10.0;
-    CGFloat titleW = MAX(32.0, barX - titleX - 10.0);
+    CGFloat titleW = MAX(32.0, rightOccupiedLeft - titleX - 10.0);
     self.titleLayer.frame = CGRectMake(titleX, floor(midY - 8.5), titleW, 17.5);
     self.titleLayer.contentsScale = sc;
 
     if (appearanceChanged) {
         [self updateIconPalette];
         [self updateProgressBarColors];
+    } else {
+        [self updateBadgePillStyling];
     }
     [self applyVisualTransforms];
 }
 
-#pragma mark - Interactive Scrub Bar Hit Testing
+#pragma mark - Interactive Scrub Bar & Action Pill Hit Testing
 
 - (BOOL)containsProgressBarLocalPoint:(CGPoint)localPt {
-    if (self.hidden || self.revealProgress < 0.45) return NO;
+    if (self.hidden || self.revealProgress < 0.45 || !self.showNumericControls) return NO;
+    // Allow interactive scrub only for direct hardware sliders (Volume / Brightness / Backlight)
+    if (self.currentKind != DKSystemHUDKindVolume &&
+        self.currentKind != DKSystemHUDKindBrightness &&
+        self.currentKind != DKSystemHUDKindKeyboardBacklight) {
+        return NO;
+    }
     CGRect tr = self.progressTrackFrame;
     if (tr.size.width < 8.0) return NO;
     CGRect generousHit = CGRectInset(tr, -8.0, -12.0);
@@ -1031,6 +1461,19 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
     if (tr.size.width <= 1.0) return self.targetValue;
     CGFloat raw = (localPt.x - tr.origin.x) / tr.size.width;
     return (float)DKClampCG(raw, 0.0, 1.0);
+}
+
+- (BOOL)containsActionPillLocalPoint:(CGPoint)localPt {
+    if (self.hidden || self.revealProgress < 0.45 || !self.actionPillInteractive) return NO;
+    CGRect pf = self.actionPillFrame;
+    if (pf.size.width < 8.0) return NO;
+    return CGRectContainsPoint(CGRectInset(pf, -6.0, -6.0), localPt);
+}
+
+- (void)setActionPillHovered:(BOOL)actionPillHovered {
+    if (_actionPillHovered == actionPillHovered) return;
+    _actionPillHovered = actionPillHovered;
+    [self updateBadgePillStyling];
 }
 
 @end
