@@ -3,6 +3,7 @@
 #import "DKTypes.h"
 #import "DKAnimatedProperty.h"
 #import "DKPreferences.h"
+#import "DKIconAppearanceMonitor.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -19,9 +20,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)updateAppearanceDark:(BOOL)dark;
 @end
 
-// Mirrors ECStatusLabelLayer (notification badge pill)
+// Mirrors ECStatusLabelLayer (notification badge pill, 27.2.1 @ 0x1000a1ae0)
 @interface DKStatusLabelLayer : CALayer
 @property (nonatomic, copy, nullable) NSString *text;
++ (NSColor *)badgeBackgroundColorForStyle:(DKIconAppearanceStyle)style
+                                tintColor:(nullable NSColor *)tintColor
+                           darkAppearance:(BOOL)dark
+                             highContrast:(BOOL)highContrast
+                       reduceTransparency:(BOOL)reduceTransparency
+                             outTextColor:(NSColor * _Nullable * _Nullable)outTextColor;
+- (void)updateAppearanceForStyle:(DKIconAppearanceStyle)style
+                       tintColor:(nullable NSColor *)tintColor
+                  darkAppearance:(BOOL)dark
+                    highContrast:(BOOL)highContrast
+              reduceTransparency:(BOOL)reduceTransparency;
 - (void)layoutForTileSize:(CGFloat)tileSize scale:(CGFloat)scale;
 @end
 
@@ -42,6 +54,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL isSeparator;
 @property (nonatomic, assign) BOOL isSpacer;
 @property (nonatomic, assign) DKOrientation orientation;
+@property (nonatomic, assign) CGFloat floorThickness;
 
 - (void)setIconImage:(nullable NSImage *)image;
 // Exact 0x10007faf0 press transform (scale + lift along orientation normal)

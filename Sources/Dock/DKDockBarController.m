@@ -819,8 +819,11 @@
         self.preferredScreen = nil;
     }
     BOOL dark = [self isDarkAppearance];
+    BOOL floorDark = self.floorView.usesNativeGlassEffectView
+        ? [DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceMonitor.sharedMonitor.style darkDock:dark]
+        : dark;
     self.model.darkAppearance = dark;
-    self.floorView.darkAppearance = dark;
+    self.floorView.darkAppearance = floorDark;
     [self.floorView refreshOptics];
     self.messagesGlassView.darkAppearance = dark;
     [self.messagesGlassView refreshOptics];
@@ -962,6 +965,7 @@
     }
     if (tile) {
         [tile.layer setPressedDimmed:YES animated:YES];
+        if (tile.identifier) self.iconGlassViews[tile.identifier].appIconPressed = YES;
     }
     [self relayoutImmediate];
 }
@@ -973,6 +977,7 @@
     self.menuTile = nil;
     if (prevTile) {
         [prevTile.layer setPressedDimmed:NO animated:YES];
+        if (prevTile.identifier) self.iconGlassViews[prevTile.identifier].appIconPressed = NO;
     }
     [self reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
 }

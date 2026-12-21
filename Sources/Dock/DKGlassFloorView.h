@@ -24,6 +24,8 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
 @property (nonatomic, readonly) BOOL usesNativeGlassEffectView;
 @property (nonatomic, readonly) BOOL opticsTuned;
 
+@property (nonatomic, assign) BOOL appIconPressed;
+
 - (void)setAppIconForegroundImage:(nullable CGImageRef)cgImage
                 compositingFilter:(nullable NSString *)filterName
               allowsColorMatching:(BOOL)allowsColorMatching
@@ -43,6 +45,14 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
 
 @property (nonatomic, readonly) NSTextField *titleField;
 @property (nonatomic, readonly) NSTextField *subtitleField;
+
+// Exact era-calibrated tooltip metrics:
+// - macOS 26/27 (ECCartoucheGlassLayerController): minHeight 26pt, cornerRadius 13pt capsule
+// - macOS 14/15 (ECCartoucheBackdropLayerController @ 0x10007a3bc): minHeight 24pt, cornerRadius 4pt cartouche
++ (CGFloat)minimumHeightForNativeGlass:(BOOL)nativeGlass;
++ (CGFloat)preferredCornerRadiusForHeight:(CGFloat)height
+                              hasSubtitle:(BOOL)hasSubtitle
+                              nativeGlass:(BOOL)nativeGlass;
 
 - (void)showLabel:(NSString *)title
    secondaryLabel:(nullable NSString *)subtitle

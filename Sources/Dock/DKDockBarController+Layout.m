@@ -223,10 +223,11 @@
     BOOL weatherPillStandalone = (weatherTileIdx == NSNotFound);
     float weatherSqueeze = (float)fmin(1.0, fmax(0.0, self.weatherPillSpringPos));
 
+    BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
     CGFloat screenPrimary = (prefs.orientation == DKOrientationBottom) ? screen.frame.size.width : screen.frame.size.height;
     float prefCalScale = 0.0f, prefWeatherScale = 0.0f;
     if (prefs.orientation == DKOrientationBottom && (includeCalendarPill || includeWeatherPill)) {
-        DKFloorInsets estInsets = DKComputeInsetsAndTileSize(prefs.tileSize, true);
+        DKFloorInsets estInsets = DKComputeInsetsAndTileSize(prefs.tileSize, useNativeGlass);
         float estEffTileF = estInsets.effectiveTileSize;
         float roughUnits = baseSteadyUnits + 2.0f +
                            (includeMiniPlayer ? DK_MINI_PLAYER_SCALE_H : 0.0f) +
@@ -236,7 +237,7 @@
         if (roughUnits > 0.0f && roughUnits * estEffTileF > (float)screenPrimary + 12.0f) {
             estEffTileF = fmaxf(DK_TILE_SIZE_MIN, ((float)screenPrimary + 12.0f) / roughUnits);
             float baseTile = fmaxf(12.0f, estEffTileF - 2.0f * estInsets.tileInset);
-            estInsets = DKComputeInsetsAndTileSize(baseTile, true);
+            estInsets = DKComputeInsetsAndTileSize(baseTile, useNativeGlass);
         }
         CGFloat estEffTile = MAX(32.0, (CGFloat)estEffTileF);
         if (includeCalendarPill) {
@@ -504,11 +505,16 @@
     );
 
     BOOL dark = [self isDarkAppearance];
+    // Exact ModernFloorLayer (26.7.4 @ 0x1001aca74 & 27.2.1 @ 0x1000ea3b8):
+    // Dock floor forces dark Liquid Glass in ALL Clear & Tinted icon modes (even on Light Mode).
+    BOOL floorDark = useNativeGlass
+        ? [DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:iconMon.style darkDock:dark]
+        : dark;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
-    self.floorView.darkAppearance = dark;
+    self.floorView.darkAppearance = floorDark;
     self.floorView.cornerRadius = res.floorCornerRadius;
     self.floorView.frame = localFloor;
     self.widgetGlassHostView.frame = self.hostView.bounds;
@@ -519,7 +525,6 @@
     BOOL laidOutMessagesPill = NO;
     BOOL laidOutCalendarPill = NO;
     BOOL laidOutWeatherPill = NO;
-    BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
     BOOL useLiveGlassIcons = useNativeGlass && iconMon.requiresGlassBackground;
     NSMutableSet<NSString *> *activeGroupTileIDs = useNativeGlass ? [NSMutableSet set] : nil;
     NSMutableSet<NSString *> *activeIconGlassIDs = useLiveGlassIcons ? [NSMutableSet set] : nil;
@@ -595,11 +600,15 @@
         t.layer.opacity = (t == self.draggedTile) ? 0.18f : t.blendAnim.now;
 
         CGFloat tileInsetVal = outputs[outIdx].tileInset;
+        CGFloat floorCross = (prefs.orientation == DKOrientationBottom)
+            ? DKFloatRectHeight(res.floorFrame)
+            : DKFloatRectWidth(res.floorFrame);
+        t.layer.floorThickness = floorCross;
         [t.layer layoutForTileRect:localTileRect
                          tileInset:tileInsetVal
                       baseTileSize:res.tileSize
                        orientation:prefs.orientation
-                    darkAppearance:dark
+                    darkAppearance:floorDark
                              scale:scale];
 
         float ps = prefs.enablePressScale ? t.pressScaleAnim.now : 1.0f;
@@ -660,7 +669,7 @@
             CGRect iconRect = CGRectInset(localTileRect, iconInset, iconInset);
             CGFloat mergeMul = t.layer.mergeTargetHighlighted ? 1.12 : 1.0;
             CGFloat iconSide = MIN(iconRect.size.width, iconRect.size.height) * (CGFloat)ps * mergeMul;
-            CGFloat glassPad = MAX(0.0, round(iconSide * 0.09765625) - 0.5);
+            CGFloat glassPad = [DKIconAppearanceMonitor glassSquircleInsetForIconSide:iconSide backingScale:scale];
             CGFloat glassSide = MAX(4.0, iconSide - 2.0 * glassPad);
             CGFloat cx = CGRectGetMidX(iconRect);
             CGFloat cy = CGRectGetMidY(iconRect);
@@ -684,6 +693,7 @@
                        allowsColorMatching:iconMon.allowsColorMatchingForGlassIcon
                         prefersHighDynamic:iconMon.prefersHighDynamicRangeForGlassIcon
                                iconPadding:glassPad];
+            igv.appIconPressed = t.layer.pressed;
             t.layer.imageLayer.hidden = (fgCG != NULL);
         } else {
             t.layer.imageLayer.hidden = NO;

@@ -406,6 +406,7 @@
         [self.weatherPeekController dismissAnimated:NO];
     }
     [hit.layer setPressedDimmed:YES animated:YES];
+    if (hit.identifier) self.iconGlassViews[hit.identifier].appIconPressed = YES;
     if (self.model.preferences.enablePressScale) {
         [hit beginPressScaleAtMs:CACurrentMediaTime() * 1000.0];
         [self wakeupAnimationLoop];
@@ -1334,6 +1335,7 @@
 
     if (pressed) {
         [pressed.layer setPressedDimmed:NO animated:YES];
+        if (pressed.identifier) self.iconGlassViews[pressed.identifier].appIconPressed = NO;
         if (self.model.preferences.enablePressScale) {
             [pressed endPressScaleAtMs:CACurrentMediaTime() * 1000.0];
             [self wakeupAnimationLoop];
