@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-21
+
+### Features
+- add Weather settings tab with live city search and location access (497523e)
+- integrate Weather widget and drag-to-reorder pills in Dock (0eccc74)
+- add Weather monitor, Liquid Glass pill, and two-column popover (6ecd3b1)
+
+### Performance
+- reduce idle CPU across observers, timers, and background monitors (4cee648)
+
+### Bug Fixes
+- align inline pill heights, spacing, hover sheen, and dynamic width (8c009ce)
+
+### Other Changes
+- add Weather, pill spacing, height parity, and drag-reorder tests (bd1e00c)
+- redesign welcome onboarding in monochrome black and white (404c675)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.7] - 2026-12-20
 
 ### Features

@@ -6,6 +6,22 @@
     <description>Cove native macOS Liquid Glass Dock updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.8</title>
+      <sparkle:version>297</sparkle:version>
+      <sparkle:shortVersionString>1.0.8</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <pubDate>Mon, 21 Dec 2026 07:08:53 +0000</pubDate>
+      <description><![CDATA[
+        <style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h3 { font-size: 14px; margin: 12px 0 6px; } ul { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; }</style>
+        <h3>✨ Features</h3><ul><li>add Weather settings tab with live city search and location access (497523e)</li><li>integrate Weather widget and drag-to-reorder pills in Dock (0eccc74)</li><li>add Weather monitor, Liquid Glass pill, and two-column popover (6ecd3b1)</li></ul><h3>⚡ Performance</h3><ul><li>reduce idle CPU across observers, timers, and background monitors (4cee648)</li></ul><h3>🐛 Bug Fixes</h3><ul><li>align inline pill heights, spacing, hover sheen, and dynamic width (8c009ce)</li></ul><h3>🔧 Other Changes</h3><ul><li>add Weather, pill spacing, height parity, and drag-reorder tests (bd1e00c)</li><li>redesign welcome onboarding in monochrome black and white (404c675)</li></ul><h3>Contributors</h3><ul><li>@williamcachamwri</li></ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/williamcachamwri/Cove/releases/download/v1.0.8/Cove-v1.0.8-arm64.dmg"
+        sparkle:edSignature="jXplXgotSvSTOEPpQwmueCWppHPo8LOfLoL+LoPkl3pCao6sYBWS5YtKjyDsdYWUXra5dyWcnjLKC5oFMd3ZBA=="
+        length="4945734"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.0.7</title>
       <sparkle:version>287</sparkle:version>
       <sparkle:shortVersionString>1.0.7</sparkle:shortVersionString>
