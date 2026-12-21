@@ -339,7 +339,11 @@ static NSArray<NSDictionary *> *DKOpenWindowSummariesForPID(pid_t pid, NSUIntege
                             BOOL standard = YES;
                             if (CFGetTypeID(subroleVal) == CFStringGetTypeID()) {
                                 NSString *sr = (__bridge NSString *)subroleVal;
-                                if (![sr isEqualToString:@"AXStandardWindow"] && ![sr isEqualToString:@"AXDialog"]) {
+                                if (![sr isEqualToString:@"AXStandardWindow"] &&
+                                    ![sr isEqualToString:@"AXDialog"] &&
+                                    ![sr isEqualToString:@"AXFloatingWindow"] &&
+                                    ![sr isEqualToString:@"AXSystemFloatingWindow"] &&
+                                    ![sr isEqualToString:@"AXUtilityWindow"]) {
                                     standard = NO;
                                 }
                             }
@@ -394,7 +398,8 @@ static NSArray<NSDictionary *> *DKOpenWindowSummariesForPID(pid_t pid, NSUIntege
                 if (CFGetTypeID(info) != CFDictionaryGetTypeID()) continue;
                 NSDictionary *d = (__bridge NSDictionary *)info;
                 if ([d[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid) continue;
-                if ([d[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+                NSInteger wLayer = [d[(__bridge NSString *)kCGWindowLayer] intValue];
+                if (wLayer < 0 || wLayer > 10) continue;
                 NSString *name = d[(__bridge NSString *)kCGWindowName];
                 if (![name isKindOfClass:[NSString class]] || name.length == 0) continue;
                 CGWindowID wid = [d[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];

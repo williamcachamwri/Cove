@@ -43,6 +43,36 @@
     [self wakeupAnimationLoop];
 }
 
+- (void)dockModel:(DKDockModel *)model applicationDidBecomeBackgroundWithPID:(pid_t)pid {
+    (void)model;
+    if (pid <= 0) return;
+    // If a menu-bar app demoted Regular -> Accessory right after minimizing its Settings window
+    // while minimizeToApplication is ON, its Dock icon vanished: immediately materialize minimized
+    // window thumbnail tiles on Cove's Dock so the window is never stranded or lost!
+    NSArray<DKMinimizedWindowEntry *> *entries = [self.windowMinimizeManager entriesForPID:pid];
+    if (entries.count == 0) return;
+    NSString *bid = entries.firstObject.bundleIdentifier;
+    DKTile *appTile = [self activeDockAppTileForPID:pid bundleIdentifier:bid];
+    if (appTile != nil) return;
+    BOOL addedAny = NO;
+    for (DKMinimizedWindowEntry *entry in entries) {
+        if ([self.model minimizedWindowTileForWindowID:entry.windowID]) continue;
+        [self.model addOrUpdateMinimizedWindowTileWithWindowID:entry.windowID
+                                                      ownerPID:entry.ownerPID
+                                              bundleIdentifier:entry.bundleIdentifier
+                                                         title:entry.windowTitle
+                                                     thumbnail:entry.thumbnailImage
+                                                       appIcon:entry.appIcon
+                                          hiddenWhileAnimating:entry.animating
+                                                      animated:YES];
+        addedAny = YES;
+    }
+    if (addedAny) {
+        [self wakeupAnimationLoop];
+        [self relayoutImmediate];
+    }
+}
+
 - (void)actions:(DKActions *)actions didRequestBounceForTile:(DKTile *)tile {
     (void)actions;
     [tile startLaunchBounceAtMs:CACurrentMediaTime() * 1000.0];
@@ -485,11 +515,41 @@
     [self.model setPID:pid hiddenByMinimize:hiddenByMinimize];
 }
 
+- (nullable DKTile *)activeDockAppTileForPID:(pid_t)pid bundleIdentifier:(nullable NSString *)bundleID {
+    DKTile *byPID = (pid > 0) ? [self.model tileForPID:pid] : nil;
+    if (byPID && !byPID.exiting &&
+        (byPID.kind == DKTileKindApplication || byPID.kind == DKTileKindAppGroup)) {
+        return byPID;
+    }
+    if (bundleID.length > 0) {
+        DKTile *byBID = [self.model tileForBundleIdentifier:bundleID];
+        if (byBID && !byBID.exiting &&
+            (byBID.kind == DKTileKindApplication || byBID.kind == DKTileKindAppGroup)) {
+            return byBID;
+        }
+    }
+    return nil;
+}
+
+- (BOOL)shouldUseMinimizedWindowTileForEntry:(DKMinimizedWindowEntry *)entry {
+    if (!entry) return NO;
+    if (!self.model.preferences.minimizeToApplication) return YES;
+    // Even with minimizeToApplication ON, menu-bar (Accessory) apps have no icon on the Dock:
+    // always materialize a dedicated minimized window thumbnail tile (matching Dock.app!).
+    DKTile *appTile = [self activeDockAppTileForPID:entry.ownerPID bundleIdentifier:entry.bundleIdentifier];
+    return (appTile == nil);
+}
+
+- (BOOL)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+    minimizesIntoAppTileForEntry:(DKMinimizedWindowEntry *)entry {
+    (void)manager;
+    return ![self shouldUseMinimizedWindowTileForEntry:entry];
+}
+
 - (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
     didUpdateAnimationProgress:(float)progress
                    forWindowID:(CGWindowID)windowID {
     (void)manager;
-    if (self.model.preferences.minimizeToApplication) return;
     DKTile *tile = [self.model minimizedWindowTileForWindowID:windowID];
     if (!tile) return;
     float reveal = 0.0f;
@@ -504,7 +564,7 @@
                   didAddEntry:(DKMinimizedWindowEntry *)entry
                      animated:(BOOL)animated {
     (void)manager;
-    if (!self.model.preferences.minimizeToApplication) {
+    if ([self shouldUseMinimizedWindowTileForEntry:entry]) {
         [self.model addOrUpdateMinimizedWindowTileWithWindowID:entry.windowID
                                                       ownerPID:entry.ownerPID
                                               bundleIdentifier:entry.bundleIdentifier
@@ -538,12 +598,15 @@
 - (CGRect)windowMinimizeManager:(DKWindowMinimizeManager *)manager
        targetQuartzRectForEntry:(DKMinimizedWindowEntry *)entry {
     (void)manager;
-    BOOL minimizeToApp = self.model.preferences.minimizeToApplication;
+    BOOL useMinimizedTile = [self shouldUseMinimizedWindowTileForEntry:entry];
     DKTile *targetTile = nil;
-    if (minimizeToApp) {
-        targetTile = [self.model tileForPID:entry.ownerPID] ?: [self.model tileForBundleIdentifier:entry.bundleIdentifier];
-    } else {
+    if (useMinimizedTile) {
         targetTile = [self.model minimizedWindowTileForWindowID:entry.windowID];
+    } else {
+        targetTile = [self activeDockAppTileForPID:entry.ownerPID bundleIdentifier:entry.bundleIdentifier];
+        if (!targetTile) {
+            targetTile = [self.model minimizedWindowTileForWindowID:entry.windowID];
+        }
     }
     if (!targetTile) {
         targetTile = self.model.trashTile;
@@ -563,7 +626,7 @@
     CGSize srcSz = entry.originalQuartzRect.size;
     NSRect dstLocal = iconRect;
 
-    if (!minimizeToApp && targetTile.kind == DKTileKindMinimizedWindow) {
+    if (targetTile.kind == DKTileKindMinimizedWindow) {
         // Align pixel-for-pixel with DKTile.renderMinimizedWindowIconForDarkAppearance:
         CGRect norm = [DKTile minimizedThumbnailNormalizedRectForSourceSize:srcSz];
         dstLocal = NSMakeRect(iconRect.origin.x + norm.origin.x * iconRect.size.width,

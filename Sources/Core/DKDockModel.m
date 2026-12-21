@@ -1335,8 +1335,12 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
         [dying beginDeathCollapseAnimationAtMs:nowMs];
         [self.exitingMiddleTiles addObject:dying];
         [self scheduleExitPruneTimer];
-        [self removeMinimizedWindowTilesForPID:pid];
+        // Preserve any minimized window tiles for this PID: menu-bar apps often demote back to Accessory
+        // when their Settings window minimizes while the window itself remains alive and minimized!
         [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
+        if (pid > 0 && [self.delegate respondsToSelector:@selector(dockModel:applicationDidBecomeBackgroundWithPID:)]) {
+            [self.delegate dockModel:self applicationDidBecomeBackgroundWithPID:pid];
+        }
         return;
     }
 
@@ -1356,6 +1360,9 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
             if (matchesMember || (pid > 0 && t.processPID == pid)) {
                 if (self.observeSystem) {
                     [self syncRunningApplications];
+                    if (pid > 0 && [self.delegate respondsToSelector:@selector(dockModel:applicationDidBecomeBackgroundWithPID:)]) {
+                        [self.delegate dockModel:self applicationDidBecomeBackgroundWithPID:pid];
+                    }
                     return;
                 }
                 t.running = NO;
@@ -1370,6 +1377,9 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
             (pid <= 0 && bundleID.length > 0 && [t.bundleIdentifier isEqualToString:bundleID])) {
             if (self.observeSystem) {
                 [self syncRunningApplications];
+                if (pid > 0 && [self.delegate respondsToSelector:@selector(dockModel:applicationDidBecomeBackgroundWithPID:)]) {
+                    [self.delegate dockModel:self applicationDidBecomeBackgroundWithPID:pid];
+                }
                 return;
             }
             t.running = NO;
@@ -1383,9 +1393,12 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
             changed = YES;
         }
     }
-    [self removeMinimizedWindowTilesForPID:pid];
+    // Keep minimized window tiles intact when a menu-bar app returns to background/Accessory while windows are minimized.
     if (changed && [self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
         [self.delegate dockModelDidUpdateIcons:self];
+    }
+    if (pid > 0 && [self.delegate respondsToSelector:@selector(dockModel:applicationDidBecomeBackgroundWithPID:)]) {
+        [self.delegate dockModel:self applicationDidBecomeBackgroundWithPID:pid];
     }
 }
 

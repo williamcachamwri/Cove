@@ -2531,6 +2531,158 @@ int main(int argc, const char *argv[]) {
                     printf("  Sun ray elongation, system event helpers, 2-layer HUD scheduler & Drop Shelf handoff tests passed\n");
                 }
 
+                // 32. Menu-bar (LSUIElement / Accessory) Settings minimize interception & tile materialization
+                {
+                    // 32a. Floating/modal Settings window layers (0..10) & AX subroles are recognized
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:0] == YES);
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:3] == YES);  // NSFloatingWindowLevel
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:8] == YES);  // NSModalPanelWindowLevel
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:10] == YES);
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:-1] == NO);
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:11] == NO);
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:19] == NO);  // DKMinimizeStage level
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:20] == NO);  // kCGDockWindowLevel
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:25] == NO);  // NSStatusWindowLevel
+                    assert([DKWindowMinimizeManager isMinimizableWindowLayer:101] == NO); // NSPopUpMenuWindowLevel
+
+                    assert([DKWindowMinimizeManager isMinimizableAXSubrole:nil] == YES);
+                    assert([DKWindowMinimizeManager isMinimizableAXSubrole:@""] == YES);
+                    assert([DKWindowMinimizeManager isMinimizableAXSubrole:@"AXStandardWindow"] == YES);
+                    assert([DKWindowMinimizeManager isMinimizableAXSubrole:@"AXDialog"] == YES);
+                    assert([DKWindowMinimizeManager isMinimizableAXSubrole:@"AXFloatingWindow"] == YES);
+                    assert([DKWindowMinimizeManager isMinimizableAXSubrole:@"AXSystemFloatingWindow"] == YES);
+                    assert([DKWindowMinimizeManager isMinimizableAXSubrole:@"AXUtilityWindow"] == YES);
+                    assert([DKWindowMinimizeManager isMinimizableAXSubrole:@"AXUnknown"] == NO);
+                    assert([DKWindowMinimizeManager isMinimizableAXSubrole:@"AXSheet"] == NO);
+
+                    BOOL savedMinToApp = ctrl.model.preferences.minimizeToApplication;
+
+                    // 32b. Accessory menu-bar app (NO Dock icon) with minimizeToApplication=YES MUST
+                    //      still materialize dedicated minimized window thumbnail tiles (never vanish into Trash)
+                    ctrl.model.preferences.minimizeToApplication = YES;
+                    DKMinimizedWindowEntry *accEntry1 = [[DKMinimizedWindowEntry alloc] init];
+                    accEntry1.windowID = 98001;
+                    accEntry1.ownerPID = 49001;
+                    accEntry1.bundleIdentifier = @"com.example.menubar.accessory";
+                    accEntry1.appName = @"MenuBarApp";
+                    accEntry1.windowTitle = @"Settings";
+                    accEntry1.originalQuartzRect = CGRectMake(300, 200, 720, 540);
+                    assert([ctrl shouldUseMinimizedWindowTileForEntry:accEntry1] == YES);
+                    assert([ctrl windowMinimizeManager:ctrl.windowMinimizeManager minimizesIntoAppTileForEntry:accEntry1] == NO);
+                    [ctrl windowMinimizeManager:ctrl.windowMinimizeManager didAddEntry:accEntry1 animated:NO];
+                    assert([ctrl.model minimizedWindowTileForWindowID:98001] != nil);
+
+                    // Second Settings/secondary window for the same Accessory app MUST ALSO materialize
+                    // a minimized tile (the first DKTileKindMinimizedWindow must not fool tileForBundleIdentifier:)
+                    DKMinimizedWindowEntry *accEntry2 = [[DKMinimizedWindowEntry alloc] init];
+                    accEntry2.windowID = 98002;
+                    accEntry2.ownerPID = 49001;
+                    accEntry2.bundleIdentifier = @"com.example.menubar.accessory";
+                    accEntry2.appName = @"MenuBarApp";
+                    accEntry2.windowTitle = @"Shortcuts";
+                    accEntry2.originalQuartzRect = CGRectMake(340, 240, 640, 480);
+                    assert([ctrl shouldUseMinimizedWindowTileForEntry:accEntry2] == YES);
+                    assert([ctrl windowMinimizeManager:ctrl.windowMinimizeManager minimizesIntoAppTileForEntry:accEntry2] == NO);
+                    [ctrl windowMinimizeManager:ctrl.windowMinimizeManager didAddEntry:accEntry2 animated:NO];
+                    assert([ctrl.model minimizedWindowTileForWindowID:98002] != nil);
+                    [ctrl windowMinimizeManager:ctrl.windowMinimizeManager didRemoveEntryWithWindowID:98001 animated:NO];
+                    [ctrl windowMinimizeManager:ctrl.windowMinimizeManager didRemoveEntryWithWindowID:98002 animated:NO];
+
+                    // 32c. Menu-bar app promotes Regular -> Accessory AFTER minimizing its Settings window:
+                    //      with minimizeToApplication=NO the minimized tile is preserved;
+                    //      with minimizeToApplication=YES the minimized tile is immediately materialized even
+                    //      while the dying unpinned Dock icon is still in exitingMiddleTiles!
+                    const pid_t promoPID = 49002;
+                    NSString *promoBID = @"com.example.menubar.promoted";
+                    [ctrl.model handleApplicationBecameForegroundWithPID:promoPID
+                                                        bundleIdentifier:promoBID
+                                                                    path:@"/Applications/Safari.app"
+                                                                   label:@"PromoApp"
+                                                       doNotAddToRecents:YES
+                                                                    atMs:1000.0];
+                    assert([ctrl activeDockAppTileForPID:promoPID bundleIdentifier:promoBID] != nil);
+
+                    DKMinimizedWindowEntry *promoEntry = [[DKMinimizedWindowEntry alloc] init];
+                    promoEntry.windowID = 98003;
+                    promoEntry.ownerPID = promoPID;
+                    promoEntry.bundleIdentifier = promoBID;
+                    promoEntry.appName = @"PromoApp";
+                    promoEntry.windowTitle = @"Preferences";
+                    promoEntry.originalQuartzRect = CGRectMake(260, 180, 760, 560);
+                    promoEntry.minimizedByAX = YES;
+                    // Under minimizeToApplication=YES while Regular, it minimizes into the running app icon
+                    assert([ctrl shouldUseMinimizedWindowTileForEntry:promoEntry] == NO);
+                    NSMutableArray *mgrEntries = [ctrl.windowMinimizeManager valueForKey:@"entries"];
+                    [mgrEntries addObject:promoEntry];
+                    [ctrl windowMinimizeManager:ctrl.windowMinimizeManager didAddEntry:promoEntry animated:NO];
+                    assert([ctrl.model minimizedWindowTileForWindowID:98003] == nil);
+
+                    // App now demotes Regular -> Accessory: unpinned tile enters exitingMiddleTiles,
+                    // and Cove MUST immediately materialize the minimized thumbnail tile!
+                    [ctrl.model handleApplicationBecameBackgroundWithPID:promoPID
+                                                        bundleIdentifier:promoBID
+                                                                    atMs:1200.0];
+                    assert([ctrl activeDockAppTileForPID:promoPID bundleIdentifier:promoBID] == nil);
+                    assert([ctrl.model minimizedWindowTileForWindowID:98003] != nil);
+
+                    // Clean up promoted entry and verify minimizeToApplication=NO also preserves tile on demote
+                    [mgrEntries removeObject:promoEntry];
+                    [ctrl windowMinimizeManager:ctrl.windowMinimizeManager didRemoveEntryWithWindowID:98003 animated:NO];
+
+                    ctrl.model.preferences.minimizeToApplication = NO;
+                    [ctrl.model handleApplicationBecameForegroundWithPID:promoPID
+                                                        bundleIdentifier:promoBID
+                                                                    path:@"/Applications/Safari.app"
+                                                                   label:@"PromoApp"
+                                                       doNotAddToRecents:YES
+                                                                    atMs:2000.0];
+                    [ctrl windowMinimizeManager:ctrl.windowMinimizeManager didAddEntry:promoEntry animated:NO];
+                    assert([ctrl.model minimizedWindowTileForWindowID:98003] != nil);
+                    [ctrl.model handleApplicationBecameBackgroundWithPID:promoPID
+                                                        bundleIdentifier:promoBID
+                                                                    atMs:2200.0];
+                    assert([ctrl.model minimizedWindowTileForWindowID:98003] != nil);
+                    [ctrl windowMinimizeManager:ctrl.windowMinimizeManager didRemoveEntryWithWindowID:98003 animated:NO];
+
+                    // 32d. Cove's own CoveSettingsWindow intercepts miniaturize: in-process (never touches stock Dock.app!)
+                    NSWindow *coveSettingsWin = [[CoveSettingsBridge shared] createForTestingWithDockController:ctrl];
+                    [coveSettingsWin setFrame:NSMakeRect(220, 220, 800, 620) display:NO];
+                    [coveSettingsWin orderFront:nil];
+                    assert(coveSettingsWin.isVisible == YES);
+                    assert(coveSettingsWin.windowNumber > 0);
+                    CGWindowID settingsWID = (CGWindowID)coveSettingsWin.windowNumber;
+
+                    // Trigger native miniaturize: (same path as yellow button, Cmd+M, titlebar double-click, Window->Minimize)
+                    [coveSettingsWin miniaturize:nil];
+                    assert(coveSettingsWin.isMiniaturized == NO);
+                    assert(coveSettingsWin.isVisible == NO);
+                    DKMinimizedWindowEntry *selfEntry = [ctrl.windowMinimizeManager entryForWindowID:settingsWID];
+                    assert(selfEntry != nil);
+                    assert(selfEntry.hiddenBySelfWindow == YES);
+                    assert(selfEntry.selfWindow == coveSettingsWin);
+                    assert([ctrl.model minimizedWindowTileForWindowID:settingsWID] != nil);
+
+                    // Restore via DKWindowMinimizeManager -> entry & tile removed, CoveSettingsWindow visible again
+                    BOOL restoredSelf = [ctrl.windowMinimizeManager restoreMinimizedWindowWithID:settingsWID
+                                                                                       shiftHeld:NO
+                                                                                     controlHeld:NO];
+                    assert(restoredSelf == YES);
+                    assert([ctrl.windowMinimizeManager entryForWindowID:settingsWID] == nil);
+                    assert([ctrl.model minimizedWindowTileForWindowID:settingsWID] == nil);
+                    assert(coveSettingsWin.isVisible == YES);
+
+                    // Re-minimize and verify removeMinimizedEntryForInProcessWindow: cleans up cleanly
+                    [coveSettingsWin miniaturize:nil];
+                    assert([ctrl.windowMinimizeManager entryForWindowID:settingsWID] != nil);
+                    [ctrl.windowMinimizeManager removeMinimizedEntryForInProcessWindow:coveSettingsWin animated:NO];
+                    assert([ctrl.windowMinimizeManager entryForWindowID:settingsWID] == nil);
+                    assert([ctrl.model minimizedWindowTileForWindowID:settingsWID] == nil);
+                    [coveSettingsWin orderOut:nil];
+
+                    ctrl.model.preferences.minimizeToApplication = savedMinToApp;
+                    printf("  Menu-bar Settings minimize interception, Accessory tile materialization & CoveSettingsWindow in-process tests passed\n");
+                }
+
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");
             }
         }

@@ -520,6 +520,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (void)dockModel:(DKDockModel *)model tileDidFinishLaunching:(DKTile *)tile;
 - (void)dockModelDidUpdateIcons:(DKDockModel *)model;
 - (void)dockModel:(DKDockModel *)model folderTileDidReceiveNewFiles:(DKTile *)tile;
+- (void)dockModel:(DKDockModel *)model applicationDidBecomeBackgroundWithPID:(pid_t)pid;
 - (void)actions:(DKActions *)actions didRequestBounceForTile:(DKTile *)tile;
 - (void)actions:(DKActions *)actions didRequestStopBounceForTile:(DKTile *)tile;
 - (nullable NSString *)resolvedBadgeForBundleID:(nullable NSString *)bundleID
@@ -550,9 +551,13 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (NSArray<NSDictionary *> *)actions:(DKActions *)actions minimizedWindowSummariesForPID:(pid_t)pid;
 - (BOOL)actions:(DKActions *)actions didRequestRestoreMinimizedWindowForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
 - (BOOL)actions:(DKActions *)actions didRequestRestoreHiddenAppForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags;
+- (nullable DKTile *)activeDockAppTileForPID:(pid_t)pid bundleIdentifier:(nullable NSString *)bundleID;
+- (BOOL)shouldUseMinimizedWindowTileForEntry:(DKMinimizedWindowEntry *)entry;
+- (BOOL)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+    minimizesIntoAppTileForEntry:(DKMinimizedWindowEntry *)entry;
 - (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
-     didChangeHiddenByMinimize:(BOOL)hiddenByMinimize
-                        forPID:(pid_t)pid;
+      didChangeHiddenByMinimize:(BOOL)hiddenByMinimize
+                         forPID:(pid_t)pid;
 - (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
     didUpdateAnimationProgress:(float)progress
                    forWindowID:(CGWindowID)windowID;

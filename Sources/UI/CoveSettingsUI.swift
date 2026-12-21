@@ -4378,6 +4378,28 @@ private struct CoveNonCollapsibleSplitViewBridge: NSViewRepresentable {
 
 // MARK: - Objective-C Bridge (Snapzy PreferencesWindowController 1:1)
 
+/// Custom NSWindow for Cove Settings that routes all minimize triggers (yellow dot, Cmd+M,
+/// Window -> Minimize, titlebar double-click) directly into Cove's Metal Genie engine instead of stock Dock.app.
+private final class CoveSettingsWindow: NSWindow {
+    weak var dockController: DKDockBarController?
+
+    override func miniaturize(_ sender: Any?) {
+        if let ctrl = dockController {
+            let flags = NSApp.currentEvent?.modifierFlags ?? []
+            if ctrl.windowMinimizeManager.minimize(
+                inProcessWindow: self,
+                shiftHeld: flags.contains(.shift),
+                controlHeld: flags.contains(.control),
+                optionHeld: flags.contains(.option),
+                commandHeld: flags.contains(.command)
+            ) {
+                return
+            }
+        }
+        super.miniaturize(sender)
+    }
+}
+
 @MainActor
 @objc(CoveSettingsBridge)
 public final class CoveSettingsBridge: NSObject, NSWindowDelegate {
@@ -4406,7 +4428,17 @@ public final class CoveSettingsBridge: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         let win = self.window ?? makeWindow(store: s)
+        (win as? CoveSettingsWindow)?.dockController = controller
         self.window = win
+        if win.windowNumber > 0 {
+            let wid = CGWindowID(win.windowNumber)
+            if controller.windowMinimizeManager.entry(forWindowID: wid) != nil {
+                controller.windowMinimizeManager.restoreMinimizedWindow(withID: wid, shiftHeld: false, controlHeld: false)
+                Self.enforceNonCollapsibleSidebar(on: win)
+                return
+            }
+        }
+        controller.windowMinimizeManager.removeMinimizedEntry(forInProcessWindow: win, animated: true)
         if !win.isVisible {
             win.center()
         }
@@ -4429,12 +4461,13 @@ public final class CoveSettingsBridge: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow(store: CoveSettingsStore) -> NSWindow {
-        let win = NSWindow(
+        let win = CoveSettingsWindow(
             contentRect: NSRect(origin: .zero, size: Self.defaultContentSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        win.dockController = store.controller
         win.title = store.selectedTab.title
         win.delegate = self
         win.isReleasedWhenClosed = false
@@ -4488,6 +4521,9 @@ public final class CoveSettingsBridge: NSObject, NSWindowDelegate {
         }
         if let store, store.previewWeather {
             store.toggleWeatherPreview(false)
+        }
+        if let win = self.window {
+            store?.controller?.windowMinimizeManager.removeMinimizedEntry(forInProcessWindow: win, animated: false)
         }
         DispatchQueue.main.async { [weak self] in
             if !CoveOnboardingBridge.shared.isVisible {

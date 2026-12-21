@@ -64,6 +64,10 @@
     [appMenu addItem:autoHideItem];
 
     [appMenu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *minItem = [[NSMenuItem alloc] initWithTitle:@"Minimize"
+                                                     action:@selector(performMiniaturize:)
+                                              keyEquivalent:@"m"];
+    [appMenu addItem:minItem];
     NSMenuItem *closeItem = [[NSMenuItem alloc] initWithTitle:@"Close Window"
                                                        action:@selector(performClose:)
                                                 keyEquivalent:@"w"];

@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, nullable) NSImage *appIcon;
 @property (nonatomic, assign) BOOL hiddenByAppHide;       // YES when hidden via [app hide] (0 system Dock animation!)
 @property (nonatomic, assign) BOOL hiddenByOffscreenPark; // YES when single window of multi-window app is corner-parked (0 system Dock animation!)
+@property (nonatomic, assign) BOOL hiddenBySelfWindow;    // YES when hiding an in-process Cove NSWindow via orderOut: (0 system Dock animation!)
+@property (nonatomic, weak, nullable) NSWindow *selfWindow;
 @property (nonatomic, assign) BOOL minimizedByAX;          // YES when the window is genuinely AXMinimized; the stock Dock's own animation was hidden by DKMinimizeStage
 @property (nonatomic, assign) BOOL pendingAXMinimize;      // YES while Cove is still driving AXMinimized for this window (sync must not touch the entry)
 @property (nonatomic, assign) CGPoint parkedQuartzPoint;
@@ -49,6 +51,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)windowMinimizeManager:(DKWindowMinimizeManager *)manager
     didUpdateAnimationProgress:(float)progress
                    forWindowID:(CGWindowID)windowID;
+// Returns YES when `entry` minimizes into an existing app tile (fade out at end);
+// returns NO when a dedicated minimized window thumbnail tile is created (e.g. menu-bar Accessory apps without a Dock icon).
+- (BOOL)windowMinimizeManager:(DKWindowMinimizeManager *)manager
+    minimizesIntoAppTileForEntry:(DKMinimizedWindowEntry *)entry;
 @end
 
 // Manages macOS window minimization into DockClone with 1:1 reverse-engineered
@@ -74,6 +80,20 @@ NS_ASSUME_NONNULL_BEGIN
                       controlHeld:(BOOL)controlHeld
                        optionHeld:(BOOL)optionHeld
                       commandHeld:(BOOL)commandHeld;
+
+// In-process minimize for Cove's own NSWindow instances (e.g. Cove Settings) without touching stock Dock.app
+- (BOOL)minimizeInProcessWindow:(NSWindow *)window
+                      shiftHeld:(BOOL)shiftHeld
+                    controlHeld:(BOOL)controlHeld
+                     optionHeld:(BOOL)optionHeld
+                    commandHeld:(BOOL)commandHeld;
+- (void)removeMinimizedEntryForInProcessWindow:(NSWindow *)window
+                                      animated:(BOOL)animated
+    NS_SWIFT_NAME(removeMinimizedEntry(forInProcessWindow:animated:));
+
+// Pure layer/subrole classification helpers (includes floating/modal Settings windows of menu-bar apps)
++ (BOOL)isMinimizableWindowLayer:(NSInteger)layer;
++ (BOOL)isMinimizableAXSubrole:(nullable NSString *)subrole;
 
 - (BOOL)restoreMinimizedWindowWithID:(CGWindowID)windowID
                            shiftHeld:(BOOL)shiftHeld

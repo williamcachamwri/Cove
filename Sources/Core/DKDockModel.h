@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)dockModel:(DKDockModel *)model tileDidFinishLaunching:(DKTile *)tile;
 - (void)dockModelDidUpdateIcons:(DKDockModel *)model;
 - (void)dockModel:(DKDockModel *)model folderTileDidReceiveNewFiles:(DKTile *)tile;
+- (void)dockModel:(DKDockModel *)model applicationDidBecomeBackgroundWithPID:(pid_t)pid;
 @end
 
 // Mirrors DockBar's tile list management, ApplicationStateMonitor, DOCKRecentsController,
