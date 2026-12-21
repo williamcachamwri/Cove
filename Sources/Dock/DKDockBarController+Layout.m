@@ -509,9 +509,7 @@
     [CATransaction setDisableActions:YES];
 
     self.floorView.darkAppearance = dark;
-    self.floorView.cornerRadius = lp.modernGlass
-        ? res.floorCornerRadius
-        : fminf(18.0f, fmaxf(10.0f, roundf(lp.desiredTileSize * 0.28f)));
+    self.floorView.cornerRadius = res.floorCornerRadius;
     self.floorView.frame = localFloor;
     self.widgetGlassHostView.frame = self.hostView.bounds;
     self.hostView.tilesOverlayView.frame = self.hostView.bounds;

@@ -584,7 +584,19 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 - (void)updateRimColors {
     if (self.usesNativeGlassEffectView) {
         self.rimGradientLayer.hidden = YES;
+        self.layer.shadowOpacity = 0.0f;
+        self.layer.shadowPath = NULL;
         return;
+    }
+    if (self.glassStyle == DKGlassStyleDockFloor) {
+        // Classic macOS 14/15 FloorLayer soft elevation shadow (dock host NSWindow has hasShadow=NO).
+        self.layer.shadowColor = NSColor.blackColor.CGColor;
+        self.layer.shadowOpacity = self.darkAppearance ? 0.36f : 0.22f;
+        self.layer.shadowRadius = 12.0;
+        self.layer.shadowOffset = CGSizeMake(0.0, -4.0);
+    } else {
+        self.layer.shadowOpacity = 0.0f;
+        self.layer.shadowPath = NULL;
     }
     self.rimGradientLayer.hidden = NO;
     BOOL highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
@@ -623,6 +635,13 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     CGPathRef p = CGPathCreateWithRoundedRect(inset, clampedR, clampedR, NULL);
     self.rimMaskLayer.path = p;
     CGPathRelease(p);
+    if (!self.usesNativeGlassEffectView && self.glassStyle == DKGlassStyleDockFloor) {
+        CGPathRef sp = CGPathCreateWithRoundedRect(b, clampedR, clampedR, NULL);
+        self.layer.shadowPath = sp;
+        CGPathRelease(sp);
+    } else {
+        self.layer.shadowPath = NULL;
+    }
 }
 
 - (void)layout {
@@ -690,6 +709,8 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     if (_glassStyle == glassStyle) return;
     _glassStyle = glassStyle;
     [self syncAppIconGlassAppearance];
+    [self updateRimColors];
+    [self updateRimGeometry];
     [self scheduleOpticsRefresh];
 }
 
