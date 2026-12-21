@@ -51,6 +51,24 @@ NSString * const DKIconAppearanceFoldersOnlyKey = @"foldersOnly";
 - (nullable instancetype)initWithType:(NSString *)type;
 - (void)prepareImagesForImageDescriptors:(NSArray *)descriptors;
 - (nullable id<DKISImageSPI>)imageForImageDescriptor:(id)descriptor;
+@optional
+- (nullable instancetype)initWithDate:(NSDate *)date calendar:(NSCalendar *)calendar format:(NSInteger)format;
+- (nullable instancetype)initWithTypeIdentifier:(NSString *)typeIdentifier layerGroups:(NSArray *)layerGroups;
+@end
+
+@protocol DKIFImageSPI <NSObject>
+- (nullable instancetype)initWithCGImage:(CGImageRef)cgImage scale:(CGFloat)scale;
+@end
+
+@protocol DKISIconLayerElementSPI <NSObject>
+- (nullable instancetype)initWithImages:(NSArray *)images;
+@optional
+- (void)setFillColor:(nullable id)color forAppearance:(NSInteger)appearance;
+- (void)setOpacity:(CGFloat)opacity forAppearance:(NSInteger)appearance;
+@end
+
+@protocol DKISIconLayerGroupSPI <NSObject>
+- (nullable instancetype)initWithLayers:(NSArray *)layers;
 @end
 
 #pragma mark - Cached CGImage Wrapper
@@ -96,6 +114,7 @@ static void DKEnsureIconFrameworksLoaded(void) {
         (void)DKLoadSkyLightHandle();
         dlopen("/System/Library/PrivateFrameworks/IconServices.framework/IconServices", RTLD_LAZY);
         dlopen("/System/Library/PrivateFrameworks/IconFoundation.framework/IconFoundation", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/CalendarUIKit.framework/CalendarUIKit", RTLD_LAZY);
     });
 }
 
@@ -152,20 +171,23 @@ static NSString * _Nullable DKScreenBlendModeName(void) {
 static CGFloat DKReadLiveGlassTintAmount(void) {
     CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
     CFPropertyListRef val = CFPreferencesCopyAppValue(CFSTR("NSGlassTintAmount"), kCFPreferencesAnyApplication);
-    CGFloat amount = 0.0;
     if (val) {
+        double d = 0.0;
+        BOOL ok = NO;
         if (CFGetTypeID(val) == CFNumberGetTypeID()) {
-            double d = 0.0;
-            if (CFNumberGetValue((CFNumberRef)val, kCFNumberDoubleType, &d)) {
-                amount = (CGFloat)fmin(1.0, fmax(0.0, d));
-            }
+            ok = CFNumberGetValue((CFNumberRef)val, kCFNumberDoubleType, &d);
         } else if (CFGetTypeID(val) == CFStringGetTypeID()) {
-            double d = [(__bridge NSString *)val doubleValue];
-            amount = (CGFloat)fmin(1.0, fmax(0.0, d));
+            d = [(__bridge NSString *)val doubleValue];
+            ok = YES;
         }
         CFRelease(val);
+        if (ok) {
+            return (CGFloat)fmin(1.0, fmax(0.0, d));
+        }
     }
-    return amount;
+    // Exact macOS 27.2.1 Dock.app @ 0x1001e5600..0x1001e56dc: defaults to 0.5f when unset on macOS 27+,
+    // while macOS 26 Tahoe has no NSGlassTintAmount setting (0.0).
+    return [DKIconAppearanceMonitor defaultGlassTintAmountForEra:[DKIconAppearanceMonitor currentVisualEra]];
 }
 
 static BOOL DKColorsApproximatelyEqual(NSColor * _Nullable a, NSColor * _Nullable b) {
@@ -284,6 +306,82 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
 
 + (BOOL)supportsClearIconBlendMode {
     return DKClearIconBlendModeName() != nil;
+}
+
++ (BOOL)systemSupportsGlassTintAmount {
+    static BOOL supported = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        // Dock 26.7.4 imports neither kSLSCoordinatedGlassAppearanceSettingsChangeNotificationName
+        // nor kCAFilterClearIconBlendMode; both were introduced in macOS 27.
+        NSString *glassNotif = DKResolveSkyLightStringConstant("kSLSCoordinatedGlassAppearanceSettingsChangeNotificationName");
+        supported = (glassNotif.length > 0 || DKClearIconBlendModeName() != nil);
+    });
+    return supported;
+}
+
++ (DKDockVisualEra)eraForNativeGlass:(BOOL)nativeGlass
+                systemIconAppearance:(BOOL)iconAppearance
+                  clearIconBlendMode:(BOOL)clearBlend
+                    glassTintSetting:(BOOL)hasGlassTintSetting {
+    if (!nativeGlass && !iconAppearance) {
+        return DKDockVisualEraClassic;
+    }
+    if (clearBlend || hasGlassTintSetting) {
+        return DKDockVisualEraMacOS27;
+    }
+    return DKDockVisualEraTahoe26;
+}
+
++ (DKDockVisualEra)currentVisualEra {
+    return [self eraForNativeGlass:(NSClassFromString(@"NSGlassEffectView") != Nil)
+              systemIconAppearance:[self systemSupportsIconAppearance]
+                clearIconBlendMode:[self supportsClearIconBlendMode]
+                  glassTintSetting:[self systemSupportsGlassTintAmount]];
+}
+
++ (CGFloat)defaultGlassTintAmountForEra:(DKDockVisualEra)era {
+    // Exact disassembly of Dock 27.2.1 @ 0x1001e56d8 (fmov s8, 0.50000000).
+    return (era == DKDockVisualEraMacOS27) ? 0.5 : 0.0;
+}
+
++ (BOOL)requiresDarkGlassBackgroundForStyle:(DKIconAppearanceStyle)style {
+    // Exact disassembly of Dock 26.7.4 @ 0x100266324 & 27.2.1 @ 0x10016a7f8:
+    // unsigned(style - 2) < 4 -> TRUE for ClearLight, ClearDark, TintedLight, TintedDark.
+    return (style >= DKIconAppearanceStyleClearLight && style <= DKIconAppearanceStyleTintedDark);
+}
+
++ (BOOL)requiresDarkGlassFloorForStyle:(DKIconAppearanceStyle)style darkDock:(BOOL)darkDock {
+    // Exact disassembly of ModernFloorLayer (26.7.4 @ 0x1001aca74 & 27.2.1 @ 0x1000ea3b8):
+    // darkDock || iconAppearance.requiresDarkGlassBackground.
+    return darkDock || [self requiresDarkGlassBackgroundForStyle:style];
+}
+
++ (CGFloat)glassSquircleInsetForIconSide:(CGFloat)iconSide backingScale:(CGFloat)scale {
+    if (iconSide <= 0.0) return 0.0;
+    // Exact disassembly of DOCKTileLayer (26.7.4 @ 0x1000f5c48 & 27.2.1 @ 0x10007fdbc):
+    // 0.09375 (3/32) at 1x, 0.09765625 (25/256) on Retina (> 1x).
+    CGFloat s = (scale > 0.0) ? scale : 2.0;
+    CGFloat ratio = (s > 1.0) ? 0.09765625 : 0.09375;
+    return MAX(0.0, round(iconSide * ratio * s) / s);
+}
+
++ (BOOL)clockShowsSecondHand {
+    // Matches ClockDockTile.docktileplugin's com.apple.clock.docktile.showSecondHand preference:
+    // macOS 14/15 classic Clock shows a sweeping second hand; macOS 26/27 Solarium omits it unless opted in.
+    CFPropertyListRef val = CFPreferencesCopyAppValue(CFSTR("com.apple.clock.docktile.showSecondHand"), kCFPreferencesAnyApplication);
+    if (val) {
+        BOOL show = NO;
+        if (CFGetTypeID(val) == CFBooleanGetTypeID()) {
+            show = CFBooleanGetValue((CFBooleanRef)val);
+        } else if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+            int n = 0;
+            if (CFNumberGetValue((CFNumberRef)val, kCFNumberIntType, &n)) show = (n != 0);
+        }
+        CFRelease(val);
+        return show;
+    }
+    return ![self systemSupportsIconAppearance];
 }
 
 + (nullable NSString *)compositingFilterNameForStyle:(DKIconAppearanceStyle)style
@@ -465,6 +563,10 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
 
 - (BOOL)requiresGlassBackground {
     return self.style >= DKIconAppearanceStyleClearLight;
+}
+
+- (BOOL)requiresDarkGlassBackground {
+    return [DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:self.style];
 }
 
 - (BOOL)glassUsesDarkColorScheme {
@@ -765,10 +867,9 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     if (!self.requiresGlassBackground || isBroken) return NO;
     if (kind != DKTileKindApplication && kind != DKTileKindRecentApp) return NO;
     if (festiveFinder && [bundleID isEqualToString:@"com.apple.finder"]) return NO;
-    if ([bundleID isEqualToString:@"com.apple.iCal"] ||
-        [bundleID isEqualToString:@"com.apple.clock"]) {
-        return NO;
-    }
+    // Calendar.docktileplugin (CUIKSolariumIconEnabled -> setUsesIconServices:YES) and
+    // ClockDockTile.docktileplugin (ISLayeredIcon clock.base -> setUsesIconServices:YES)
+    // BOTH render on live Liquid Glass backdrops in Clear/Tinted modes, just like every other app.
     return YES;
 }
 
@@ -930,6 +1031,381 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     if (!cg) {
         return path.length > 0 ? [NSWorkspace.sharedWorkspace iconForFile:path] : nil;
     }
+    CGFloat logical = MAX(32.0, ptSize);
+    NSImage *img = [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(logical, logical)];
+    CGImageRelease(cg);
+    return img;
+}
+
+#pragma mark - Genuine Apple IconServices Calendar (CUIKIcon) & Clock (ISLayeredIcon)
+
+static CGImageRef _Nullable DKRenderISIconWithMonitorDescriptor(
+    id<DKISIconSPI> icon,
+    CGFloat side,
+    CGFloat scale,
+    DKIconAppearanceStyle style,
+    NSColor * _Nullable effectiveTint,
+    BOOL forGlassBackdrop,
+    BOOL useLegacyDescriptor,
+    NSInteger legacyBgStyle
+) CF_RETURNS_RETAINED {
+    if (!icon || ![icon respondsToSelector:@selector(imageForImageDescriptor:)]) return NULL;
+    Class descCls = NSClassFromString(@"ISImageDescriptor");
+    if (!descCls ||
+        ![descCls instancesRespondToSelector:@selector(setSize:)] ||
+        ![descCls instancesRespondToSelector:@selector(setScale:)]) {
+        return NULL;
+    }
+    id<DKISImageDescriptorSPI> desc = [[descCls alloc] init];
+    if (!desc) return NULL;
+    desc.size = CGSizeMake(side, side);
+    desc.scale = scale;
+    if (useLegacyDescriptor) {
+        SEL bgStyleSel = NSSelectorFromString(@"setBackgroundStyle:");
+        if ([desc respondsToSelector:bgStyleSel]) {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(desc, bgStyleSel, legacyBgStyle);
+        }
+    } else {
+        NSInteger appVal = [DKIconAppearanceMonitor descriptorAppearanceForStyle:style];
+        NSInteger varVal = [DKIconAppearanceMonitor descriptorAppearanceVariantForStyle:style
+                                                                       forGlassBackdrop:forGlassBackdrop];
+        NSInteger bgVal  = [DKIconAppearanceMonitor descriptorBackgroundForStyle:style
+                                                                forGlassBackdrop:forGlassBackdrop];
+        if ([desc respondsToSelector:@selector(setAppearance:)]) {
+            desc.appearance = appVal;
+        }
+        if ([desc respondsToSelector:@selector(setAppearanceVariant:)]) {
+            desc.appearanceVariant = varVal;
+        }
+        if (bgVal != 0 && [desc respondsToSelector:@selector(setBackground:)]) {
+            desc.background = bgVal;
+        }
+        if (effectiveTint && [desc respondsToSelector:@selector(setTintColor:)]) {
+            Class ifColorCls = NSClassFromString(@"IFColor");
+            if ([ifColorCls instancesRespondToSelector:@selector(initWithCGColor:)]) {
+                id<DKIFColorSPI> ifColor = [(id<DKIFColorSPI>)[ifColorCls alloc] initWithCGColor:effectiveTint.CGColor];
+                if (ifColor) desc.tintColor = ifColor;
+            }
+        }
+    }
+    @try {
+        if ([icon respondsToSelector:@selector(prepareImagesForImageDescriptors:)]) {
+            [icon prepareImagesForImageDescriptors:@[desc]];
+        }
+        id<DKISImageSPI> isImg = [icon imageForImageDescriptor:desc];
+        CGImageRef cg = (isImg && [isImg respondsToSelector:@selector(CGImage)]) ? isImg.CGImage : NULL;
+        if (cg && CGImageGetWidth(cg) > 0 && CGImageGetHeight(cg) > 0) {
+            return CGImageRetain(cg);
+        }
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+    return NULL;
+}
+
+static CGImageRef _Nullable DKCreateRotatedClockHandCGImage(NSImage *handImg, CGFloat clockwiseDeg) CF_RETURNS_RETAINED {
+    if (!handImg) return NULL;
+    const NSInteger dim = 256;
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                    pixelsWide:dim
+                                                                    pixelsHigh:dim
+                                                                 bitsPerSample:8
+                                                               samplesPerPixel:4
+                                                                      hasAlpha:YES
+                                                                      isPlanar:NO
+                                                                colorSpaceName:NSCalibratedRGBColorSpace
+                                                                   bytesPerRow:0
+                                                                  bitsPerPixel:0];
+    if (!rep) return NULL;
+    NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    if (!gc) return NULL;
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:gc];
+    gc.imageInterpolation = NSImageInterpolationHigh;
+    NSAffineTransform *xf = [NSAffineTransform transform];
+    [xf translateXBy:(CGFloat)dim * 0.5 yBy:(CGFloat)dim * 0.5];
+    [xf rotateByDegrees:-clockwiseDeg];
+    [xf translateXBy:-(CGFloat)dim * 0.5 yBy:-(CGFloat)dim * 0.5];
+    [xf concat];
+    [handImg drawInRect:NSMakeRect(0.0, 0.0, (CGFloat)dim, (CGFloat)dim)
+               fromRect:NSZeroRect
+              operation:NSCompositingOperationSourceOver
+               fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+    CGImageRef cg = rep.CGImage;
+    return cg ? CGImageRetain(cg) : NULL;
+}
+
+static CGImageRef _Nullable DKOverlayClockSecondHand(CGImageRef baseCG,
+                                                     double secondAngleRad,
+                                                     DKIconAppearanceStyle style,
+                                                     BOOL forGlassBackdrop,
+                                                     NSColor * _Nullable tintColor) CF_RETURNS_RETAINED {
+    if (!baseCG) return NULL;
+    size_t w = CGImageGetWidth(baseCG);
+    size_t h = CGImageGetHeight(baseCG);
+    if (w == 0 || h == 0) return CGImageRetain(baseCG);
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return CGImageRetain(baseCG);
+
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), baseCG);
+
+    CGFloat cx = (CGFloat)w * 0.5;
+    CGFloat cy = (CGFloat)h * 0.5;
+    CGFloat dialR = (CGFloat)w * 0.36;
+    double mathRad = M_PI_2 - secondAngleRad;
+    CGFloat dx = (CGFloat)cos(mathRad);
+    CGFloat dy = (CGFloat)sin(mathRad);
+
+    BOOL isClearMap = forGlassBackdrop && (style == DKIconAppearanceStyleClearLight ||
+                                           style == DKIconAppearanceStyleClearDark ||
+                                           style == DKIconAppearanceStyleTintedLight);
+    if (isClearMap && [DKIconAppearanceMonitor supportsClearIconBlendMode]) {
+        // kCAFilterClearIconBlendMode luminance channel is encoded in R (matching ISLayeredIcon clear map).
+        CGContextSetRGBStrokeColor(ctx, 0.85, 0.0, 0.0, 1.0);
+        CGContextSetRGBFillColor(ctx, 0.90, 0.0, 0.0, 1.0);
+    } else if (style == DKIconAppearanceStyleClearLight || style == DKIconAppearanceStyleClearDark) {
+        CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.86);
+        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.92);
+    } else if (style == DKIconAppearanceStyleTintedLight || style == DKIconAppearanceStyleTintedDark) {
+        NSColor *t = [tintColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace]
+            ?: [NSColor colorWithSRGBRed:1.0 green:0.58 blue:0.0 alpha:1.0];
+        CGContextSetRGBStrokeColor(ctx, t.redComponent, t.greenComponent, t.blueComponent, 0.95);
+        CGContextSetRGBFillColor(ctx, t.redComponent, t.greenComponent, t.blueComponent, 0.95);
+    } else {
+        CGContextSetRGBStrokeColor(ctx, 1.0, 0.58, 0.0, 1.0);
+        CGContextSetRGBFillColor(ctx, 1.0, 0.58, 0.0, 1.0);
+    }
+
+    CGFloat len = dialR * 0.90;
+    CGFloat tail = dialR * 0.22;
+    CGContextSetLineWidth(ctx, MAX(2.0, (CGFloat)w * 0.011));
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextMoveToPoint(ctx, cx - dx * tail, cy - dy * tail);
+    CGContextAddLineToPoint(ctx, cx + dx * len, cy + dy * len);
+    CGContextStrokePath(ctx);
+
+    CGFloat pinR = MAX(3.0, (CGFloat)w * 0.022);
+    CGContextFillEllipseInRect(ctx, CGRectMake(cx - pinR, cy - pinR, pinR * 2.0, pinR * 2.0));
+
+    CGImageRef out = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return out ?: CGImageRetain(baseCG);
+}
+
+- (nullable CGImageRef)copyCalendarCGImageForDate:(NSDate *)date
+                                             size:(CGFloat)ptSize
+                                 forGlassBackdrop:(BOOL)forGlassBackdrop CF_RETURNS_RETAINED {
+    DKEnsureIconFrameworksLoaded();
+    Class isIconCls = NSClassFromString(@"ISIcon");
+    if (!isIconCls) return NULL;
+    id allocIcon = [isIconCls alloc];
+    if (![allocIcon respondsToSelector:@selector(initWithDate:calendar:format:)]) {
+        return NULL;
+    }
+
+    NSDate *targetDate = date ?: NSDate.date;
+    NSCalendar *cal = NSCalendar.currentCalendar;
+    NSDateComponents *dc = [cal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:targetDate];
+    CGFloat side = MAX(32.0, round(ptSize));
+    CGFloat scale = self.backingScaleFactor;
+    if (scale <= 0.0) scale = 2.0;
+
+    DKIconAppearanceStyle style = self.style;
+    BOOL isTinted = (style == DKIconAppearanceStyleTintedLight || style == DKIconAppearanceStyleTintedDark);
+    NSColor *effectiveTint = forGlassBackdrop
+        ? ((style == DKIconAppearanceStyleTintedDark) ? self.tintColor : nil)
+        : (isTinted ? self.tintColor : nil);
+    BOOL useLegacyDescriptor = (!self.supportsSystemIconAppearance && style == DKIconAppearanceStyleDefaultLight);
+    NSInteger legacyBgStyle = (useLegacyDescriptor && self.rawAppearanceTheme != 0) ? 1 : 0;
+    NSInteger appVal = [DKIconAppearanceMonitor descriptorAppearanceForStyle:style];
+    NSInteger varVal = [DKIconAppearanceMonitor descriptorAppearanceVariantForStyle:style forGlassBackdrop:forGlassBackdrop];
+    NSInteger bgVal  = [DKIconAppearanceMonitor descriptorBackgroundForStyle:style forGlassBackdrop:forGlassBackdrop];
+    NSInteger cacheAppVal = useLegacyDescriptor ? legacyBgStyle : ((bgVal == 1 && varVal == 3) ? 0 : appVal);
+    NSString *tintKey = useLegacyDescriptor ? @"legacy" : DKColorHexKey(effectiveTint);
+    NSString *cacheKey = [NSString stringWithFormat:@"__calendar__|%ld-%02ld-%02ld|%@|%ld|%g|%ld|%ld|%ld|%@",
+                          (long)dc.year, (long)dc.month, (long)dc.day,
+                          NSLocale.currentLocale.localeIdentifier ?: @"",
+                          (long)side, (double)scale, (long)cacheAppVal, (long)varVal, (long)bgVal, tintKey];
+
+    DKCachedCGImage *cached = [self.imageCache objectForKey:cacheKey];
+    if (cached && cached.cgImage) {
+        return CGImageRetain(cached.cgImage);
+    }
+
+    id<DKISIconSPI> calIcon = nil;
+    @try {
+        calIcon = [(id<DKISIconSPI>)allocIcon initWithDate:targetDate calendar:cal format:0];
+    } @catch (NSException *ex) {
+        (void)ex;
+        calIcon = nil;
+    }
+    if (!calIcon) return NULL;
+
+    CGImageRef cg = DKRenderISIconWithMonitorDescriptor(calIcon, side, scale, style, effectiveTint,
+                                                        forGlassBackdrop, useLegacyDescriptor, legacyBgStyle);
+    if (cg) {
+        [self.imageCache setObject:[[DKCachedCGImage alloc] initWithCGImage:cg] forKey:cacheKey];
+    }
+    return cg;
+}
+
+- (nullable NSImage *)calendarIconForDate:(NSDate *)date
+                                     size:(CGFloat)ptSize
+                         forGlassBackdrop:(BOOL)forGlassBackdrop {
+    CGImageRef cg = [self copyCalendarCGImageForDate:date size:ptSize forGlassBackdrop:forGlassBackdrop];
+    if (!cg) return nil;
+    CGFloat logical = MAX(32.0, ptSize);
+    NSImage *img = [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(logical, logical)];
+    CGImageRelease(cg);
+    return img;
+}
+
+- (nullable CGImageRef)copyClockCGImageForDate:(NSDate *)date
+                                          size:(CGFloat)ptSize
+                                showSecondHand:(BOOL)showSecondHand
+                              forGlassBackdrop:(BOOL)forGlassBackdrop CF_RETURNS_RETAINED {
+    DKEnsureIconFrameworksLoaded();
+    if (!self.supportsSystemIconAppearance) {
+        return NULL;
+    }
+
+    Class isIconCls = NSClassFromString(@"ISIcon");
+    Class ifImageCls = NSClassFromString(@"IFImage");
+    Class ifColorCls = NSClassFromString(@"IFColor");
+    Class layerElCls = NSClassFromString(@"ISIconLayerElement");
+    Class layerGrpCls = NSClassFromString(@"ISIconLayerGroup");
+    if (!isIconCls || !ifImageCls || !ifColorCls || !layerElCls || !layerGrpCls) {
+        return NULL;
+    }
+    id allocIcon = [isIconCls alloc];
+    if (![allocIcon respondsToSelector:@selector(initWithTypeIdentifier:layerGroups:)]) {
+        return NULL;
+    }
+
+    static NSImage *hourHandImg = nil;
+    static NSImage *minuteHandImg = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSBundle *clkBundle = [NSBundle bundleWithPath:@"/System/Applications/Clock.app/Contents/PlugIns/ClockDockTile.docktileplugin"];
+        hourHandImg = [clkBundle imageForResource:@"HourHand"];
+        minuteHandImg = [clkBundle imageForResource:@"MinuteHand"];
+    });
+    if (!hourHandImg || !minuteHandImg) {
+        return NULL;
+    }
+
+    NSDate *targetDate = date ?: NSDate.date;
+    NSCalendar *cal = NSCalendar.currentCalendar;
+    NSDateComponents *comps = [cal components:(NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond)
+                                     fromDate:targetDate];
+    NSInteger hr12 = comps.hour % 12;
+    NSInteger minVal = comps.minute;
+    NSInteger secVal = showSecondHand ? comps.second : -1;
+
+    CGFloat side = MAX(32.0, round(ptSize));
+    CGFloat scale = self.backingScaleFactor;
+    if (scale <= 0.0) scale = 2.0;
+
+    DKIconAppearanceStyle style = self.style;
+    BOOL isTinted = (style == DKIconAppearanceStyleTintedLight || style == DKIconAppearanceStyleTintedDark);
+    NSColor *effectiveTint = forGlassBackdrop
+        ? ((style == DKIconAppearanceStyleTintedDark) ? self.tintColor : nil)
+        : (isTinted ? self.tintColor : nil);
+    NSInteger appVal = [DKIconAppearanceMonitor descriptorAppearanceForStyle:style];
+    NSInteger varVal = [DKIconAppearanceMonitor descriptorAppearanceVariantForStyle:style forGlassBackdrop:forGlassBackdrop];
+    NSInteger bgVal  = [DKIconAppearanceMonitor descriptorBackgroundForStyle:style forGlassBackdrop:forGlassBackdrop];
+    NSInteger cacheAppVal = (bgVal == 1 && varVal == 3) ? 0 : appVal;
+    NSString *tintKey = DKColorHexKey(effectiveTint);
+    NSString *cacheKey = [NSString stringWithFormat:@"__clock__|%02ld:%02ld:%02ld|%ld|%g|%ld|%ld|%ld|%@",
+                          (long)hr12, (long)minVal, (long)secVal,
+                          (long)side, (double)scale, (long)cacheAppVal, (long)varVal, (long)bgVal, tintKey];
+
+    DKCachedCGImage *cached = [self.imageCache objectForKey:cacheKey];
+    if (cached && cached.cgImage) {
+        return CGImageRetain(cached.cgImage);
+    }
+
+    // Minute-level base key (hour + minute hands rendered by Apple's IconServices compositor)
+    NSString *minuteKey = [NSString stringWithFormat:@"__clock__|%02ld:%02ld:-1|%ld|%g|%ld|%ld|%ld|%@",
+                           (long)hr12, (long)minVal,
+                           (long)side, (double)scale, (long)cacheAppVal, (long)varVal, (long)bgVal, tintKey];
+    CGImageRef minuteCG = NULL;
+    DKCachedCGImage *cachedMinute = [self.imageCache objectForKey:minuteKey];
+    if (cachedMinute && cachedMinute.cgImage) {
+        minuteCG = CGImageRetain(cachedMinute.cgImage);
+    } else {
+        double hourDeg = ((double)hr12 + (double)minVal / 60.0) * 30.0;
+        double minDeg = (double)minVal * 6.0;
+        CGImageRef hrCG = DKCreateRotatedClockHandCGImage(hourHandImg, (CGFloat)hourDeg);
+        CGImageRef mnCG = DKCreateRotatedClockHandCGImage(minuteHandImg, (CGFloat)minDeg);
+        if (hrCG && mnCG) {
+            @try {
+                id ifHr = [(id<DKIFImageSPI>)[ifImageCls alloc] initWithCGImage:hrCG scale:2.0];
+                id ifMn = [(id<DKIFImageSPI>)[ifImageCls alloc] initWithCGImage:mnCG scale:2.0];
+                id blackIF = [(id<DKIFColorSPI>)[ifColorCls alloc] initWithCGColor:NSColor.blackColor.CGColor];
+                id whiteIF = [(id<DKIFColorSPI>)[ifColorCls alloc] initWithCGColor:NSColor.whiteColor.CGColor];
+                if (ifHr && ifMn) {
+                    id<DKISIconLayerElementSPI> elHr = [(id<DKISIconLayerElementSPI>)[layerElCls alloc] initWithImages:@[ifHr]];
+                    id<DKISIconLayerElementSPI> elMn = [(id<DKISIconLayerElementSPI>)[layerElCls alloc] initWithImages:@[ifMn]];
+                    if ([elHr respondsToSelector:@selector(setFillColor:forAppearance:)]) {
+                        [elHr setFillColor:blackIF forAppearance:0];
+                        [elHr setFillColor:whiteIF forAppearance:1];
+                        [elHr setFillColor:whiteIF forAppearance:2];
+                    }
+                    if ([elMn respondsToSelector:@selector(setFillColor:forAppearance:)]) {
+                        [elMn setFillColor:blackIF forAppearance:0];
+                        [elMn setFillColor:whiteIF forAppearance:1];
+                        [elMn setFillColor:whiteIF forAppearance:2];
+                    }
+                    id gHr = elHr ? [(id<DKISIconLayerGroupSPI>)[layerGrpCls alloc] initWithLayers:@[elHr]] : nil;
+                    id gMn = elMn ? [(id<DKISIconLayerGroupSPI>)[layerGrpCls alloc] initWithLayers:@[elMn]] : nil;
+                    if (gHr && gMn) {
+                        id<DKISIconSPI> clkIcon = [(id<DKISIconSPI>)allocIcon initWithTypeIdentifier:@"com.apple.application-icon.clock.base"
+                                                                                          layerGroups:@[gHr, gMn]];
+                        minuteCG = DKRenderISIconWithMonitorDescriptor(clkIcon, side, scale, style, effectiveTint,
+                                                                       forGlassBackdrop, NO, 0);
+                    }
+                }
+            } @catch (NSException *ex) {
+                (void)ex;
+                minuteCG = NULL;
+            }
+        }
+        if (hrCG) CGImageRelease(hrCG);
+        if (mnCG) CGImageRelease(mnCG);
+        if (minuteCG) {
+            [self.imageCache setObject:[[DKCachedCGImage alloc] initWithCGImage:minuteCG] forKey:minuteKey];
+        }
+    }
+
+    if (!minuteCG) return NULL;
+    if (!showSecondHand) {
+        return minuteCG;
+    }
+
+    double secAngle = ((double)comps.second / 60.0) * 2.0 * M_PI;
+    CGImageRef withSec = DKOverlayClockSecondHand(minuteCG, secAngle, style, forGlassBackdrop, self.tintColor);
+    CGImageRelease(minuteCG);
+    if (withSec) {
+        [self.imageCache setObject:[[DKCachedCGImage alloc] initWithCGImage:withSec] forKey:cacheKey];
+    }
+    return withSec;
+}
+
+- (nullable NSImage *)clockIconForDate:(NSDate *)date
+                                  size:(CGFloat)ptSize
+                        showSecondHand:(BOOL)showSecondHand
+                      forGlassBackdrop:(BOOL)forGlassBackdrop {
+    CGImageRef cg = [self copyClockCGImageForDate:date
+                                             size:ptSize
+                                   showSecondHand:showSecondHand
+                                 forGlassBackdrop:forGlassBackdrop];
+    if (!cg) return nil;
     CGFloat logical = MAX(32.0, ptSize);
     NSImage *img = [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(logical, logical)];
     CGImageRelease(cg);

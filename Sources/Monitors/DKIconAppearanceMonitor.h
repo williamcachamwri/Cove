@@ -21,6 +21,13 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
     DKIconAppearanceStyleTintedDark   = 5,
 };
 
+// Capability-driven macOS Dock visual era resolved from runtime symbols instead of fragile OS version checks.
+typedef NS_ENUM(uint8_t, DKDockVisualEra) {
+    DKDockVisualEraClassic = 0, // macOS 14 Sonoma / 15 Sequoia (6-layer FloorLayer, classic cartouche, legacy ISImageDescriptor)
+    DKDockVisualEraTahoe26 = 1, // macOS 26 Tahoe (ModernFloorLayer, ScreenBlendMode, 10-asset Trash, no NSGlassTintAmount)
+    DKDockVisualEraMacOS27 = 2, // macOS 27+ (ClearIconBlendMode, NSGlassTintAmount default 0.5, HDR headroom, press scale)
+};
+
 // Mirrors DockCore.SystemIconAppearanceMonitor + DockCore.IconAppearance 1:1.
 // Reads SLSIconAppearanceConfiguration from SkyLight, observes live changes via
 // SLSCoordinatedLocalNotificationCenter (both IconAppearance AND GlassAppearance Clear/Tinted)
@@ -44,6 +51,7 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
 @property (nonatomic, assign, readonly) BOOL supportsSystemIconAppearance;
 @property (nonatomic, assign, readonly) BOOL isDarkIconAppearance;
 @property (nonatomic, assign, readonly) BOOL requiresGlassBackground;
+@property (nonatomic, assign, readonly) BOOL requiresDarkGlassBackground;
 @property (nonatomic, assign, readonly) BOOL glassUsesDarkColorScheme;
 @property (nonatomic, assign, readonly) BOOL isTintColorMulticolor;
 
@@ -64,6 +72,17 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
 // Pure mapping helpers mirroring Dock.app disassembly (exposed for deterministic regression testing).
 + (BOOL)systemSupportsIconAppearance;
 + (BOOL)supportsClearIconBlendMode;
++ (BOOL)systemSupportsGlassTintAmount;
++ (DKDockVisualEra)eraForNativeGlass:(BOOL)nativeGlass
+                systemIconAppearance:(BOOL)iconAppearance
+                  clearIconBlendMode:(BOOL)clearBlend
+                    glassTintSetting:(BOOL)hasGlassTintSetting;
++ (DKDockVisualEra)currentVisualEra;
++ (CGFloat)defaultGlassTintAmountForEra:(DKDockVisualEra)era;
++ (BOOL)requiresDarkGlassBackgroundForStyle:(DKIconAppearanceStyle)style;
++ (BOOL)requiresDarkGlassFloorForStyle:(DKIconAppearanceStyle)style darkDock:(BOOL)darkDock;
++ (CGFloat)glassSquircleInsetForIconSide:(CGFloat)iconSide backingScale:(CGFloat)scale;
++ (BOOL)clockShowsSecondHand;
 + (nullable NSString *)compositingFilterNameForStyle:(DKIconAppearanceStyle)style
                           supportsClearIconBlendMode:(BOOL)supportsClear;
 + (uint32_t)fallbackIconAppearanceThemeForDarkAppearance:(BOOL)dark
@@ -109,6 +128,24 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
 - (nullable CGImageRef)copyCGImageForFilePath:(NSString *)path
                                          size:(CGFloat)ptSize
                              forGlassBackdrop:(BOOL)forGlassBackdrop CF_RETURNS_RETAINED;
+
+// Genuine Apple IconServices live Calendar (CUIKIcon) & Clock (ISLayeredIcon clock.base) renderers.
+// Returns NULL if the private framework/asset is unavailable so callers can fall back cleanly.
+- (nullable CGImageRef)copyCalendarCGImageForDate:(NSDate *)date
+                                             size:(CGFloat)ptSize
+                                 forGlassBackdrop:(BOOL)forGlassBackdrop CF_RETURNS_RETAINED;
+- (nullable NSImage *)calendarIconForDate:(NSDate *)date
+                                     size:(CGFloat)ptSize
+                         forGlassBackdrop:(BOOL)forGlassBackdrop;
+
+- (nullable CGImageRef)copyClockCGImageForDate:(NSDate *)date
+                                          size:(CGFloat)ptSize
+                                showSecondHand:(BOOL)showSecondHand
+                              forGlassBackdrop:(BOOL)forGlassBackdrop CF_RETURNS_RETAINED;
+- (nullable NSImage *)clockIconForDate:(NSDate *)date
+                                  size:(CGFloat)ptSize
+                        showSecondHand:(BOOL)showSecondHand
+                      forGlassBackdrop:(BOOL)forGlassBackdrop;
 
 // Parallel generation-stamped multi-core pre-render into cache; calls completion on main queue
 // only if no newer appearance change superseded this generation.

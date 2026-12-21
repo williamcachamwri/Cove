@@ -467,10 +467,19 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
     }
     if (self.clockTimer && self.clockTimer.isValid) return;
     __weak typeof(self) weakSelf = self;
+    __block NSInteger lastClockMinuteKey = -1;
     self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
         (void)timer;
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || s.liveClockPaused) return;
+        // On macOS 26/27 Solarium without second hand enabled, only re-render Clock when the minute rolls over!
+        BOOL showSec = [DKIconAppearanceMonitor clockShowsSecondHand];
+        if (!showSec && DKIconAppearanceMonitor.sharedMonitor.supportsSystemIconAppearance) {
+            NSDateComponents *c = [NSCalendar.currentCalendar components:(NSCalendarUnitHour | NSCalendarUnitMinute) fromDate:NSDate.date];
+            NSInteger minuteKey = c.hour * 60 + c.minute;
+            if (minuteKey == lastClockMinuteKey) return;
+            lastClockMinuteKey = minuteKey;
+        }
         BOOL updated = NO;
         for (DKTile *t in s.composedTiles) {
             if ([t.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
