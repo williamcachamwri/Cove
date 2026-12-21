@@ -453,7 +453,7 @@ final class CoveSettingsStore: ObservableObject {
     @Published var calendarShowLunarDate: Bool = false
     @Published var previewCalendarEvents: Bool = false
 
-    @Published var showWeatherWidget: Bool = true
+    @Published var showWeatherWidget: Bool = false
     @Published var weatherDisplayStyle: Int = Int(DKWeatherDisplayStyleInlineDock.rawValue)
     @Published var weatherTempUnit: Int = Int(DKWeatherTempUnitAuto.rawValue)
     @Published var weatherUseCustomCity: Bool = false
@@ -875,9 +875,9 @@ final class CoveSettingsStore: ObservableObject {
         previewWeather = enabled
         guard let ctrl = controller else { return }
         if enabled {
-            if !showWeatherWidget {
-                showWeatherWidget = true
-                applyAndSave()
+            guard showWeatherWidget else {
+                previewWeather = false
+                return
             }
             ctrl.weatherMonitor.injectTest(DKWeatherMonitor.samplePreviewSnapshot())
             ctrl.actionsDidChangeDockPreferences(ctrl.actions)
@@ -905,9 +905,10 @@ final class CoveSettingsStore: ObservableObject {
         weatherIsSearchingCity = true
         weatherCityDidSearchEmpty = false
         let work = DispatchWorkItem { [weak self] in
+            guard self?.showWeatherWidget == true else { return }
             DKWeatherMonitor.searchCities(matchingQuery: trimmed) { [weak self] results in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.showWeatherWidget else { return }
                     if self.weatherCityQuery.trimmingCharacters(in: .whitespacesAndNewlines) != trimmed {
                         return
                     }

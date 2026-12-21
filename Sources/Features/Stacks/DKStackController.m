@@ -6,6 +6,16 @@
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
+static NSString *DKStackLabelForURL(NSURL *url) {
+    if (!url.isFileURL && url.host.length > 0) return url.host;
+    return url.lastPathComponent ?: url.absoluteString ?: @"";
+}
+
+static NSImage *DKStackIconForURL(NSURL *url) {
+    return url.isFileURL && url.path.length > 0
+        ? [NSWorkspace.sharedWorkspace iconForFile:url.path] : [NSImage imageNamed:NSImageNameNetwork];
+}
+
 #pragma mark - Shared Async QuickLook Thumbnail Cache
 
 static NSCache<NSString *, NSImage *> *DKStackThumbCache(void) {
@@ -500,7 +510,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
         _fileURL = url;
         _dark = dark;
         NSNumber *isDirNum = nil;
-        [url getResourceValue:&isDirNum forKey:NSURLIsDirectoryKey error:nil];
+        if (url.isFileURL) [url getResourceValue:&isDirNum forKey:NSURLIsDirectoryKey error:NULL];
         _isDirectory = isDirNum.boolValue && ![url.pathExtension.lowercaseString isEqualToString:@"app"];
 
         self.wantsLayer = YES;
@@ -516,7 +526,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
 
         CGFloat icSz = MIN(iconSize, MIN(frame.size.width - 18.0, frame.size.height - 34.0));
         _iconView = [[NSImageView alloc] initWithFrame:NSMakeRect((frame.size.width - icSz) * 0.5, frame.size.height - icSz - 8.0, icSz, icSz)];
-        _iconView.image = [NSWorkspace.sharedWorkspace iconForFile:url.path];
+        _iconView.image = DKStackIconForURL(url);
         _iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
         _iconView.imageAlignment = NSImageAlignCenter;
         _iconView.wantsLayer = YES;
@@ -526,7 +536,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
         _iconView.layer.shadowOffset = CGSizeMake(0.0, -2.5);
         [self addSubview:_iconView];
 
-        _nameField = [NSTextField labelWithString:url.lastPathComponent ?: @""];
+        _nameField = [NSTextField labelWithString:DKStackLabelForURL(url)];
         _nameField.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
         _nameField.textColor = dark ? [NSColor colorWithWhite:0.96 alpha:0.94] : [NSColor colorWithWhite:0.08 alpha:0.92];
         _nameField.alignment = NSTextAlignmentCenter;
@@ -991,7 +1001,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
         return;
     }
     [self dismissAnimated:NO];
-    if (!tile || tile.path.length == 0 || !screen) return;
+    if (!tile || (tile.recentsListType == 0 && tile.path.length == 0) || !screen) return;
 
     self.activeTile = tile;
     self.openedByHover = !pinnedByClick;
@@ -999,9 +1009,10 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     self.orientation = orientation;
     self.screen = screen;
     [self.drillStack removeAllObjects];
-    [self.drillStack addObject:tile.path];
+    NSString *path = tile.path ?: @"";
+    [self.drillStack addObject:path];
 
-    NSArray<NSURL *> *contents = [DKActions sortedContentsOfFolderAtPath:tile.path sortBy:tile.sortBy];
+    NSArray<NSURL *> *contents = [DKActions resolvedItemsForStackTile:tile];
     DKStackShowAs effectiveMode = tile.showAs;
     if (effectiveMode == DKStackShowAsAutomatic) {
         if (orientation == DKOrientationBottom && contents.count > 0 && contents.count <= 9) {
@@ -1013,39 +1024,43 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
 
     if (effectiveMode == DKStackShowAsList) {
         if (pinnedByClick) {
-            [self showListMenuForPath:tile.path sortBy:tile.sortBy anchorRect:tileScreenRect];
+            [self showListMenuForPath:path contents:contents sortBy:tile.sortBy anchorRect:tileScreenRect];
         } else {
-            [self showGridPanelForPath:tile.path contents:contents anchorRect:tileScreenRect orientation:orientation screen:screen];
+            [self showGridPanelForPath:path contents:contents anchorRect:tileScreenRect orientation:orientation screen:screen];
         }
-    } else if (effectiveMode == DKStackShowAsFan && orientation == DKOrientationBottom) {
-        [self showFanPanelForPath:tile.path contents:contents anchorRect:tileScreenRect screen:screen];
+    } else if (effectiveMode == DKStackShowAsFan && orientation == DKOrientationBottom &&
+               (path.length > 0 || contents.count > 0)) {
+        [self showFanPanelForPath:path contents:contents anchorRect:tileScreenRect screen:screen];
     } else {
-        [self showGridPanelForPath:tile.path contents:contents anchorRect:tileScreenRect orientation:orientation screen:screen];
+        [self showGridPanelForPath:path contents:contents anchorRect:tileScreenRect orientation:orientation screen:screen];
     }
 }
 
 #pragma mark - List Mode (Cascading NSMenu)
 
-- (NSMenu *)buildMenuForFolder:(NSString *)path sortBy:(DKStackSortBy)sortBy depth:(NSInteger)depth {
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:path.lastPathComponent];
-    NSArray<NSURL *> *items = [DKActions sortedContentsOfFolderAtPath:path sortBy:sortBy];
+- (NSMenu *)buildMenuForFolder:(NSString *)path
+                        items:(NSArray<NSURL *> *)items
+                       sortBy:(DKStackSortBy)sortBy
+                        depth:(NSInteger)depth {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:path.length > 0 ? path.lastPathComponent : self.activeTile.label];
 
     NSUInteger limit = MIN((NSUInteger)60, items.count);
     for (NSUInteger i = 0; i < limit; ++i) {
         NSURL *url = items[i];
-        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:url.lastPathComponent
+        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:DKStackLabelForURL(url)
                                                     action:@selector(openMenuItemURL:)
                                              keyEquivalent:@""];
         it.target = self;
         it.representedObject = url;
-        NSImage *ic = [NSWorkspace.sharedWorkspace iconForFile:url.path];
+        NSImage *ic = [DKStackIconForURL(url) copy];
         ic.size = NSMakeSize(16, 16);
         it.image = ic;
 
         NSNumber *isDir = nil;
-        [url getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
+        if (url.isFileURL) [url getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:NULL];
         if (isDir.boolValue && ![url.pathExtension.lowercaseString isEqualToString:@"app"] && depth < 3) {
-            it.submenu = [self buildMenuForFolder:url.path sortBy:sortBy depth:depth + 1];
+            it.submenu = [self buildMenuForFolder:url.path items:[DKActions sortedContentsOfFolderAtPath:url.path sortBy:sortBy]
+                                           sortBy:sortBy depth:depth + 1];
         }
         [menu addItem:it];
     }
@@ -1054,13 +1069,15 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
         empty.enabled = NO;
         [menu addItem:empty];
     }
-    [menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem *openFinder = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Open in Finder", nil)
-                                                        action:@selector(openMenuItemURL:)
-                                                 keyEquivalent:@""];
-    openFinder.target = self;
-    openFinder.representedObject = [NSURL fileURLWithPath:path];
-    [menu addItem:openFinder];
+    if (path.length > 0) {
+        [menu addItem:NSMenuItem.separatorItem];
+        NSMenuItem *openFinder = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Open in Finder", nil)
+                                                            action:@selector(openMenuItemURL:)
+                                                     keyEquivalent:@""];
+        openFinder.target = self;
+        openFinder.representedObject = [NSURL fileURLWithPath:path];
+        [menu addItem:openFinder];
+    }
     return menu;
 }
 
@@ -1071,8 +1088,8 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     }
 }
 
-- (void)showListMenuForPath:(NSString *)path sortBy:(DKStackSortBy)sortBy anchorRect:(NSRect)anchorRect {
-    NSMenu *menu = [self buildMenuForFolder:path sortBy:sortBy depth:0];
+- (void)showListMenuForPath:(NSString *)path contents:(NSArray<NSURL *> *)contents sortBy:(DKStackSortBy)sortBy anchorRect:(NSRect)anchorRect {
+    NSMenu *menu = [self buildMenuForFolder:path items:contents sortBy:sortBy depth:0];
     NSPoint pt = NSMakePoint(NSMinX(anchorRect), NSMaxY(anchorRect) + 8.0);
     [menu popUpMenuPositioningItem:nil atLocation:pt inView:nil];
 }
@@ -1102,8 +1119,9 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
 
     double availAboveAnchor = MAX(180.0, NSMaxY(vf) - anchorCenterY - 44.0);
     size_t maxViewable = (size_t)MAX(1.0, MIN(10.0, floor((availAboveAnchor - slotSize * 0.5) / slotSize)));
-    size_t fileSlots = MIN(contents.count, (maxViewable > 1) ? (maxViewable - 1) : 0);
-    size_t totalRows = fileSlots + 1; // + top "Open in Finder" / "N more in Finder…" circle node
+    size_t finderRows = path.length > 0 ? 1 : 0;
+    size_t fileSlots = MIN(contents.count, maxViewable - finderRows);
+    size_t totalRows = fileSlots + finderRows; // + top "Open in Finder" / "N more in Finder…" circle node
 
     // Exact Apple Dock.app arc coordinates measured directly from anchorCenterY so EVERY item lies
     // strictly on the SAME R=3000 circle passing through (anchorCenterX, anchorCenterY)!
@@ -1241,16 +1259,16 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     [CATransaction setDisableActions:YES];
 
     for (size_t i = 0; i < totalRows; ++i) {
-        BOOL isFinderRow = (i == totalRows - 1);
+        BOOL isFinderRow = finderRows > 0 && i == totalRows - 1;
         NSURL *u = isFinderRow ? [NSURL fileURLWithPath:path] : contents[i];
         NSString *title = isFinderRow
             ? (contents.count > fileSlots
                ? [NSString stringWithFormat:NSLocalizedString(@"%lu more in Finder…", nil), (unsigned long)(contents.count - fileSlots)]
                : NSLocalizedString(@"Open in Finder", nil))
-            : u.lastPathComponent;
+            : DKStackLabelForURL(u);
         NSImage *placeholder = isFinderRow
             ? DKRenderOpenInFinderCircleIcon(dark)
-            : [NSWorkspace.sharedWorkspace iconForFile:u.path];
+            : DKStackIconForURL(u);
 
         // Exact DOCKStackFanLayer::layout + DOCKStackFanAnimator::expand: arc math (0x100064868..0x100064930)
         double y = y0 + (double)i * slotSize;
@@ -1475,7 +1493,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
         [root addSubview:backBtn];
     }
 
-    NSTextField *titleFld = [NSTextField labelWithString:path.lastPathComponent ?: @""];
+    NSTextField *titleFld = [NSTextField labelWithString:(path.length > 0 ? path.lastPathComponent : self.activeTile.label) ?: @""];
     titleFld.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightSemibold];
     titleFld.textColor = dark ? [NSColor colorWithWhite:0.98 alpha:0.94] : [NSColor colorWithWhite:0.08 alpha:0.94];
     titleFld.alignment = NSTextAlignmentCenter;
@@ -1553,7 +1571,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
         ? [NSColor colorWithWhite:1.0 alpha:0.10].CGColor
         : [NSColor colorWithWhite:0.0 alpha:0.06].CGColor;
     openBtn.frame = NSMakeRect((panelW - 136.0) * 0.5, 9.0, 136.0, 23.0);
-    [root addSubview:openBtn];
+    if (path.length > 0) [root addSubview:openBtn];
 
     self.activeModeIsFan = NO;
     self.panel = p;
@@ -1598,7 +1616,9 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     NSString *prev = self.drillStack.lastObject;
     [self.panel orderOut:nil];
     self.panel = nil;
-    NSArray<NSURL *> *contents = [DKActions sortedContentsOfFolderAtPath:prev sortBy:self.activeTile.sortBy];
+    NSArray<NSURL *> *contents = prev.length > 0
+        ? [DKActions sortedContentsOfFolderAtPath:prev sortBy:self.activeTile.sortBy]
+        : [DKActions resolvedItemsForStackTile:self.activeTile];
     [self showGridPanelForPath:prev contents:contents anchorRect:self.anchorRect orientation:self.orientation screen:self.screen];
 }
 

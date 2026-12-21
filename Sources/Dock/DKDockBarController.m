@@ -1139,6 +1139,77 @@
     return p.autohide || (p.hideInFullscreen && self.fullscreenActive);
 }
 
+static BOOL DKWindowCoversFullscreenStage(CGRect window, CGRect screen, CGFloat topInset, CGFloat menuBarHeight) {
+    if (CGRectIsEmpty(window) || CGRectIsEmpty(screen)) return NO;
+    const CGFloat edgeTolerance = 2.0;
+    const CGFloat topOffset = CGRectGetMinY(window) - CGRectGetMinY(screen);
+    return fabs(CGRectGetMinX(window) - CGRectGetMinX(screen)) <= edgeTolerance &&
+           fabs(CGRectGetMaxX(window) - CGRectGetMaxX(screen)) <= edgeTolerance &&
+           fabs(CGRectGetMaxY(window) - CGRectGetMaxY(screen)) <= edgeTolerance &&
+           topOffset >= -edgeTolerance && topOffset <= MAX(topInset, menuBarHeight) + 4.0;
+}
+
++ (BOOL)windowBounds:(CGRect)window
+coversFullscreenStageOnScreenQuartz:(CGRect)screen
+       topSafeInset:(CGFloat)topSafeInset
+      menuBarHeight:(CGFloat)menuBarHeight
+     isAXFullScreen:(NSInteger)axState
+hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop {
+    if (axState == 0 || !DKWindowCoversFullscreenStage(window, screen, topSafeInset, menuBarHeight)) return NO;
+    if (axState == 1 || !hasVisibleDesktop) return YES;
+    return menuBarHeight <= 2.0 && fabs(CGRectGetMinY(window) - CGRectGetMinY(screen)) <= 2.0;
+}
+
+- (NSInteger)fullscreenAXStateForWindowID:(CGWindowID)windowID pid:(pid_t)pid bounds:(CGRect)bounds {
+    typedef AXError (*DKFullscreenAXGetWindowFn)(AXUIElementRef, CGWindowID *);
+    static DKFullscreenAXGetWindowFn getWindowID;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        getWindowID = (DKFullscreenAXGetWindowFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+    });
+    if (!getWindowID || windowID == kCGNullWindowID) return -1;
+
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *key = @(windowID);
+    NSDictionary *cached = self.fullscreenAXCache[key];
+    if ([cached[@"pid"] intValue] == pid && now - [cached[@"time"] doubleValue] < 0.25 &&
+        CGRectEqualToRect([cached[@"bounds"] rectValue], bounds)) {
+        return [cached[@"state"] integerValue];
+    }
+
+    NSInteger state = -1;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (app) {
+        AXUIElementSetMessagingTimeout(app, 0.08f);
+        CFTypeRef value = NULL;
+        if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &value) == kAXErrorSuccess &&
+            value && CFGetTypeID(value) == CFArrayGetTypeID()) {
+            CFArrayRef windows = (CFArrayRef)value;
+            for (CFIndex i = 0, count = MIN(CFArrayGetCount(windows), (CFIndex)24); i < count; ++i) {
+                AXUIElementRef window = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
+                CGWindowID candidateID = kCGNullWindowID;
+                if (getWindowID(window, &candidateID) != kAXErrorSuccess || candidateID != windowID) continue;
+                CFTypeRef fullscreen = NULL;
+                AXUIElementSetMessagingTimeout(window, 0.08f);
+                if (AXUIElementCopyAttributeValue(window, CFSTR("AXFullScreen"), &fullscreen) == kAXErrorSuccess &&
+                    fullscreen && CFGetTypeID(fullscreen) == CFBooleanGetTypeID()) {
+                    state = CFBooleanGetValue((CFBooleanRef)fullscreen) ? 1 : 0;
+                }
+                if (fullscreen) CFRelease(fullscreen);
+                break;
+            }
+        }
+        if (value) CFRelease(value);
+        CFRelease(app);
+    }
+
+    if (!self.fullscreenAXCache) self.fullscreenAXCache = [NSMutableDictionary dictionary];
+    if (self.fullscreenAXCache.count >= 32) [self.fullscreenAXCache removeAllObjects];
+    self.fullscreenAXCache[key] = @{ @"pid": @(pid), @"time": @(now),
+                                      @"bounds": [NSValue valueWithRect:bounds], @"state": @(state) };
+    return state;
+}
+
 - (BOOL)detectFullscreenWindowOnScreen:(NSScreen *)screen {
     if (!screen) return NO;
     NSScreen *primary = NSScreen.screens.firstObject ?: screen;
@@ -1146,16 +1217,33 @@
     NSRect sf = screen.frame;
     CGRect screenQ = CGRectMake(sf.origin.x, primaryH - (sf.origin.y + sf.size.height), sf.size.width, sf.size.height);
     pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
+    CGFloat topInset = screen.safeAreaInsets.top;
+    CGFloat menuBarHeight = MAX(0.0, NSMaxY(sf) - NSMaxY(screen.visibleFrame));
+    BOOL axTrusted = AXIsProcessTrusted();
 
-    CFArrayRef list = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-        kCGNullWindowID
-    );
+    // The desktop layer is needed as a conservative signal when AX cannot classify a window.
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
     if (!list) return NO;
 
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     BOOL found = NO;
     NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)list;
+    BOOL hasVisibleDesktop = NO;
+    const NSInteger desktopLevel = CGWindowLevelForKey(kCGDesktopWindowLevelKey);
+    const NSInteger desktopIconLevel = CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
+    for (NSDictionary *w in wins) {
+        NSInteger level = [w[(id)kCGWindowLayer] integerValue];
+        if ((level != desktopLevel && level != desktopIconLevel) ||
+            ![w[(id)kCGWindowOwnerName] isEqual:@"Finder"] ||
+            [w[(id)kCGWindowAlpha] doubleValue] <= 0.1) continue;
+        NSDictionary *bounds = w[(id)kCGWindowBounds];
+        CGRect desktopBounds;
+        if (bounds && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &desktopBounds) &&
+            CGRectIntersectsRect(desktopBounds, screenQ)) {
+            hasVisibleDesktop = YES;
+            break;
+        }
+    }
     for (NSDictionary *w in wins) {
         pid_t ownerPID = (pid_t)[w[(id)kCGWindowOwnerPID] intValue];
         if (ownerPID <= 0 || ownerPID == selfPID) continue;
@@ -1167,11 +1255,7 @@
             !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b)) {
             continue;
         }
-        BOOL coversScreen = (fabs(b.origin.x - screenQ.origin.x) <= 2.0 &&
-                             fabs(b.origin.y - screenQ.origin.y) <= 2.0 &&
-                             fabs(b.size.width - screenQ.size.width) <= 2.0 &&
-                             fabs(b.size.height - screenQ.size.height) <= 2.0);
-        if (!coversScreen) continue;
+        if (!DKWindowCoversFullscreenStage(b, screenQ, topInset, menuBarHeight)) continue;
 
         // Filter stock WindowServer/system shells by kCGWindowOwnerName first (zero LaunchServices IPC!)
         NSString *ownerName = [w[(id)kCGWindowOwnerName] isKindOfClass:[NSString class]] ? w[(id)kCGWindowOwnerName] : @"";
@@ -1208,8 +1292,14 @@
                 continue;
             }
         }
-        found = YES;
-        break;
+        CGWindowID windowID = [w[(id)kCGWindowNumber] unsignedIntValue];
+        NSInteger axState = axTrusted ? [self fullscreenAXStateForWindowID:windowID pid:ownerPID bounds:b] : -1;
+        if ([DKDockBarController windowBounds:b coversFullscreenStageOnScreenQuartz:screenQ topSafeInset:topInset
+                              menuBarHeight:menuBarHeight isAXFullScreen:axState
+              hasVisibleDesktopLayerOnScreen:hasVisibleDesktop]) {
+            found = YES;
+            break;
+        }
     }
     CFRelease(list);
     return found;
@@ -1239,15 +1329,13 @@
         [self.autoShowDelayTimer invalidate];
         self.autoShowDelayTimer = nil;
         [self.labelWindow hideTooltip];
-        if (self.windowPreviewController.isVisible) {
-            [self.windowPreviewController dismissAnimated:NO];
-        }
-        if (self.calendarPeekController.isVisible) {
-            [self.calendarPeekController dismissAnimated:NO];
-        }
-        if (self.stackController.isExpanded && self.stackController.openedByHover) {
-            [self.stackController dismissAnimated:NO];
-        }
+        [self cancelHoverOverlayTimers];
+        [self.windowPreviewController dismissAnimated:NO];
+        [self.calendarPeekController dismissAnimated:NO];
+        [self.weatherPeekController dismissAnimated:NO];
+        [self.appGroupController dismissAnimated:NO];
+        [self.dropShelfController dismissAnimated:NO];
+        [self.stackController dismissAnimated:NO];
         if (!self.pointerInsideDock) {
             [self startAutoHide];
         } else {

@@ -6,7 +6,7 @@
 
 **A native macOS Liquid Glass Dock built in pure C11, Objective-C, and Metal.**
 
-![macOS 26+](https://img.shields.io/badge/macOS-26.0%2B-111111?style=flat-square&logo=apple&logoColor=white)
+![macOS 14+ target](https://img.shields.io/badge/macOS-14.0%2B%20target-111111?style=flat-square&logo=apple&logoColor=white)
 ![Apple Silicon](https://img.shields.io/badge/Arch-arm64-111111?style=flat-square)
 ![Core Engine](https://img.shields.io/badge/Engine-C11%20%C2%B7%20ObjC%20%C2%B7%20Metal-111111?style=flat-square)
 ![Sparkle 2](https://img.shields.io/badge/Updates-Sparkle%202%20EdDSA-111111?style=flat-square)
@@ -32,7 +32,7 @@
 
 ---
 
-Cove is a user-space replacement Dock for macOS 26+ (`arm64`) that reproduces stock `Dock.app` layout geometry, sine-integrated fisheye magnification, curved folder fan stacks, live macOS 26/27 icon appearance compositing, press-and-hold menus, and 2-pass Metal Genie/Scale/Suck minimization. It runs with System Integrity Protection (SIP) enabled, injects nothing into Apple processes, and never mutates `com.apple.dock`. Preferences and guided first-launch onboarding are written in SwiftUI and bridged into the C11/Objective-C core through `CoveSwiftBridge.h`.
+Cove is a user-space replacement Dock for Apple Silicon targeting macOS 14 and newer. Where AppKit provides Liquid Glass it uses native glass; older systems use `NSVisualEffectView`. It implements stock `Dock.app` layout geometry, sine-integrated fisheye magnification, curved folder fan stacks, live macOS 26/27 icon appearance compositing, press-and-hold menus, and 2-pass Metal Genie/Scale/Suck minimization. It runs with System Integrity Protection (SIP) enabled, injects nothing into Apple processes, and never mutates `com.apple.dock`. Preferences and guided first-launch onboarding are written in SwiftUI and bridged into the C11/Objective-C core through `CoveSwiftBridge.h`.
 
 ## Preview
 
@@ -62,7 +62,7 @@ Downloads and pinned folders watch their directories live via `kqueue` vnode sou
 
 ### Native SwiftUI Preferences
 
-Searchable native macOS Settings across 8 tabs: General, Appearance, Behavior, App Groups, Mini Player, Messages, Calendar, and Permissions/About (live TCC status probes and Sparkle 2 updates).
+Searchable native macOS Settings across nine tabs: Appearance, Behavior, App Groups, Mini Player, Messages, Calendar, Weather, Permissions, and About (live permission status and Sparkle updates). Weather is off by default; see [Security & Privacy](SECURITY.md).
 
 <p align="center">
   <img src="assets/concept-settings.jpg" width="100%" alt="Cove Native SwiftUI Preferences Window" />
@@ -151,7 +151,7 @@ Primary Dock Window (kCGDockWindowLevel, dynamic interactiveHitRect click-throug
 | App Groups, Smart Stacks, Window Preview & Drop Shelf | Objective-C | `DKAppGroupController.{h,m}`, `DKStackController.{h,m}`, `DKWindowPreviewController.{h,m}`, `DKDropShelfController.{h,m}` |
 | Inline Widgets - Now Playing, Messages, Calendar & Trash | Objective-C + SQLite3 | `DKNowPlayingMonitor.{h,m}`, `DKMiniPlayerLayer.{h,m}`, `DKMessagesMonitor.{h,m}`, `DKMessagesPillLayer.{h,m}`, `DKCalendarPeekController.{h,m}`, `DKCalendarPillLayer.{h,m}`, `DKTrashMonitor.{h,m}` |
 | System observer, dynamic app menus, actions & Sparkle 2 updater | Objective-C | `DKSystemObserver.{h,m}`, `DKAppMenuProvider.{h,m}`, `DKActions.{h,m}`, `DKSparkleUpdater.{h,m}`, `main.m` |
-| Native Settings (8 tabs) & Guided Onboarding | SwiftUI | `CoveSettingsUI.swift`, `CoveOnboardingUI.swift`, `CoveSwiftBridge.h` |
+| Native Settings (9 tabs) & Guided Onboarding | SwiftUI | `CoveSettingsUI.swift`, `CoveOnboardingUI.swift`, `CoveSwiftBridge.h` |
 
 ---
 
@@ -172,7 +172,7 @@ open ~/Downloads/Cove-vX.Y.Z-arm64.dmg
 
 ### Build from Source
 
-Requires **macOS 26.0+** (`arm64`) and Xcode Command Line Tools (`clang`, `swiftc`, `actool`, `hdiutil`, `sqlite3`, `python3`).
+Requires Apple Silicon and Xcode. The default deployment target is macOS 14.0; the source workflow builds on macOS 15 with Xcode 16.4 and macOS 26 with the runner’s Xcode. Xcode 15 and macOS 14 require separate host validation; a source deployment setting is not a compatibility claim for existing DMGs.
 
 ```bash
 git clone https://github.com/williamcachamwri/Cove.git
@@ -191,27 +191,14 @@ open -a /Applications/Cove.app
 ## Build, Test & Release
 
 ```bash
-# Release build + GeometryTests, ModelAndActionsTests, GlassAndTileTests
+# Release build + GeometryTests, ModelAndActionsTests, GlassAndTileTests, HardeningRegressionTests
 ./Scripts/build.sh Release test
 
 # Release workflow shell-injection & SemVer security regression tests
 python3 -m unittest Tests/test_release_security.py
 
-# C11 & Objective-C AddressSanitizer checks (mirrors .github/workflows/ci.yml)
-mkdir -p build/asan_ci
-xcrun clang -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror \
-  -ISources/Core -ISources/WindowManagement \
-  Tests/GeometryTests.c Sources/Core/DKAnimatedProperty.c Sources/Core/DKGeometry.c Sources/WindowManagement/DKGenieEffect.c \
-  -framework CoreGraphics -lm -o build/asan_ci/GeometryTests && ./build/asan_ci/GeometryTests
-
-xcrun clang -fobjc-arc -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror \
-  -ISources/Core -ISources/Monitors \
-  Tests/ModelAndActionsTests.m Sources/Core/DKAnimatedProperty.c Sources/Core/DKGeometry.c \
-  Sources/Core/DKPreferences.m Sources/Monitors/DKIconAppearanceMonitor.m Sources/Monitors/DKTrashMonitor.m Sources/Core/DKTile.m \
-  Sources/Core/DKDockModel.m Sources/Monitors/DKSystemObserver.m Sources/Core/DKAppMenuProvider.m Sources/Core/DKActions.m \
-  -framework Cocoa -framework CoreImage -framework QuartzCore -framework ApplicationServices \
-  -framework Carbon -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -lm \
-  -o build/asan_ci/ModelAndActionsTests && ./build/asan_ci/ModelAndActionsTests "$(mktemp -d)"
+# Build once with AddressSanitizer and run the same four test suites
+./Scripts/build.sh ASan test
 
 # Package compressed arm64 DMG + SHA-256 checksum
 ./Scripts/create_dmg.sh build/Release/Cove.app

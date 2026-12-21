@@ -17,6 +17,15 @@
     NSScreen *screen = [self targetScreen];
     if (!screen) return;
 
+    CGFloat scale = screen.backingScaleFactor;
+    if (scale <= 0.0) scale = NSScreen.mainScreen.backingScaleFactor;
+    if (scale <= 0.0) scale = 2.0;
+    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
+    if (iconMon.backingScaleFactor != scale) {
+        iconMon.backingScaleFactor = scale;
+        [self.model refreshAllIcons];
+    }
+
     double nowSec = nowMs / 1000.0;
     double dt = (self.lastFrameTimeSec > 0.0) ? (nowSec - self.lastFrameTimeSec) : (1.0 / 60.0);
     if (dt < 0.001 || dt > 0.05) dt = 1.0 / 60.0;
@@ -269,7 +278,7 @@
     // Resolve user-draggable Dock insertion indices for standalone widget pills (Calendar, Weather, Mini Player)
     NSUInteger sepIdx = [tiles indexOfObject:self.model.mainSeparatorTile];
     size_t defaultPreSepIdx = (sepIdx != NSNotFound) ? (size_t)sepIdx : (count > 1 ? count - 1 : count);
-    size_t maxInsertIdx = (count > 1) ? (count - 1) : count;
+    size_t maxInsertIdx = count;
 
     size_t (^resolveStandaloneIdx)(NSInteger) = ^size_t(NSInteger prefIdx) {
         if (prefIdx < 0) return defaultPreSepIdx;
@@ -350,7 +359,7 @@
 
     size_t slot = 0;
     float extraUnitsSoFar = 0.0f;
-    float insertUnitPos = 0.0f;
+    float trailingUnitPos = 0.0f;
     for (size_t i = 0; i < count; ++i) {
         if (includeDragGap && i == dragGapIdx) {
             DKTile *refTile = tiles[i];
@@ -366,7 +375,7 @@
         for (size_t sp = 0; sp < standaloneCount; ++sp) {
             if (standaloneSlots[sp].insertIdx != i) continue;
             DKTile *refTile = tiles[i];
-            insertUnitPos = refTile.positionUnitAnim.now + extraUnitsSoFar;
+            float insertUnitPos = refTile.positionUnitAnim.now + extraUnitsSoFar;
             inputs[slot].scale = standaloneSlots[sp].scale;
             inputs[slot].squeeze = standaloneSlots[sp].squeeze;
             inputs[slot].positionUnit = insertUnitPos;
@@ -383,6 +392,7 @@
         float tilePosUnit = t.positionUnitAnim.now + extraUnitsSoFar;
         float liveW = t.scaleAnim.now * t.squeezeAnim.now;
         float steadyW = t.scaleAnim.to * t.squeezeAnim.to;
+        trailingUnitPos = tilePosUnit + liveW;
         inputs[slot].scale = t.scaleAnim.now;
         inputs[slot].squeeze = t.squeezeAnim.now;
         inputs[slot].positionUnit = tilePosUnit;
@@ -394,7 +404,7 @@
         extraUnitsSoFar += (liveW - steadyW);
 
         if (includeMessagesPill && i == (size_t)msgTileIdx) {
-            float msgAvPos = tilePosUnit + liveW;
+            float msgAvPos = trailingUnitPos;
             inputs[slot].scale = msgScale;
             inputs[slot].squeeze = msgSqueeze;
             inputs[slot].positionUnit = msgAvPos;
@@ -403,9 +413,10 @@
             inputs[slot].fixedCrossSize = true;
             slot++;
             extraUnitsSoFar += msgLiveUnits;
+            trailingUnitPos += msgLiveUnits;
         }
         if (includeCalendarPill && !calendarPillStandalone && i == (size_t)calTileIdx) {
-            float calPos = tilePosUnit + liveW;
+            float calPos = trailingUnitPos;
             inputs[slot].scale = calBaseScale;
             inputs[slot].squeeze = calSqueeze;
             inputs[slot].positionUnit = calPos;
@@ -414,9 +425,10 @@
             inputs[slot].fixedCrossSize = true;
             slot++;
             extraUnitsSoFar += calLiveUnits;
+            trailingUnitPos += calLiveUnits;
         }
         if (includeWeatherPill && !weatherPillStandalone && i == (size_t)weatherTileIdx) {
-            float wPos = tilePosUnit + liveW;
+            float wPos = trailingUnitPos;
             inputs[slot].scale = weatherBaseScale;
             inputs[slot].squeeze = weatherSqueeze;
             inputs[slot].positionUnit = wPos;
@@ -425,23 +437,28 @@
             inputs[slot].fixedCrossSize = true;
             slot++;
             extraUnitsSoFar += weatherLiveUnits;
+            trailingUnitPos += weatherLiveUnits;
         }
     }
+    if (count == 0) trailingUnitPos = extraUnitsSoFar;
     if (includeDragGap && dragGapIdx == count) {
         inputs[slot].scale = 1.0f;
         inputs[slot].squeeze = dragGapSqueeze;
-        inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
+        inputs[slot].positionUnit = trailingUnitPos;
         inputs[slot].fixedCrossSize = false;
         slot++;
+        trailingUnitPos += dragGapUnits;
+        extraUnitsSoFar += dragGapUnits;
     }
     for (size_t sp = 0; sp < standaloneCount; ++sp) {
         if (standaloneSlots[sp].insertIdx != count) continue;
         inputs[slot].scale = standaloneSlots[sp].scale;
         inputs[slot].squeeze = standaloneSlots[sp].squeeze;
-        inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
+        inputs[slot].positionUnit = trailingUnitPos;
         inputs[slot].fixedCrossSize = true;
         slot++;
         extraUnitsSoFar += standaloneSlots[sp].liveUnits;
+        trailingUnitPos += standaloneSlots[sp].liveUnits;
     }
 
     NSRect sf = screen.frame;
@@ -460,7 +477,7 @@
     lp.cursorPrimary = (prefs.orientation == DKOrientationBottom) ? (float)effectiveMouse.x : (float)effectiveMouse.y;
     lp.cursorValid = frozen ? (self.fishAnim.now > 0.001f) : (self.pointerInsideDock || (self.fishAnim.now > 0.001f));
     lp.autoHideNow = self.autoHideAnim.now;
-    lp.modernGlass = YES;
+    lp.modernGlass = self.floorView.usesNativeGlassEffectView;
     lp.isRTL = (NSApp.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft);
 
     DKLayoutResult res;
@@ -487,13 +504,14 @@
     );
 
     BOOL dark = [self isDarkAppearance];
-    CGFloat scale = screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 2.0;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
     self.floorView.darkAppearance = dark;
-    self.floorView.cornerRadius = res.floorCornerRadius;
+    self.floorView.cornerRadius = lp.modernGlass
+        ? res.floorCornerRadius
+        : fminf(18.0f, fmaxf(10.0f, roundf(lp.desiredTileSize * 0.28f)));
     self.floorView.frame = localFloor;
     self.widgetGlassHostView.frame = self.hostView.bounds;
     self.hostView.tilesOverlayView.frame = self.hostView.bounds;
@@ -504,7 +522,6 @@
     BOOL laidOutCalendarPill = NO;
     BOOL laidOutWeatherPill = NO;
     BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
-    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     BOOL useLiveGlassIcons = useNativeGlass && iconMon.requiresGlassBackground;
     NSMutableSet<NSString *> *activeGroupTileIDs = useNativeGlass ? [NSMutableSet set] : nil;
     NSMutableSet<NSString *> *activeIconGlassIDs = useLiveGlassIcons ? [NSMutableSet set] : nil;
@@ -663,15 +680,7 @@
             igv.alphaValue = combinedAlpha;
             igv.hidden = (glassSide < 6.0 || combinedAlpha <= 0.01);
 
-            NSRect proposed = NSMakeRect(0.0, 0.0, 256.0, 256.0);
-            NSAffineTransform *scale2x = [NSAffineTransform transform];
-            [scale2x scaleBy:2.0];
-            CGImageRef fgCG = [t.glassForegroundIcon CGImageForProposedRect:&proposed
-                                                                    context:nil
-                                                                      hints:@{ NSImageHintCTM: scale2x }];
-            if (!fgCG) {
-                fgCG = [t.glassForegroundIcon CGImageForProposedRect:&proposed context:nil hints:nil];
-            }
+            CGImageRef fgCG = t.glassForegroundCGImage;
             [igv setAppIconForegroundImage:fgCG
                          compositingFilter:iconMon.iconCompositingFilterName
                        allowsColorMatching:iconMon.allowsColorMatchingForGlassIcon

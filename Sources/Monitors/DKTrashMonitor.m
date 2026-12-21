@@ -6,6 +6,7 @@
 @interface DKTrashMonitor ()
 @property (nonatomic, copy) NSString *trashPath;
 @property (nonatomic, assign) BOOL readSystemDockFlag;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, dispatch_source_t> *volumeSources;
 @property (nonatomic, assign, readwrite) BOOL trashFull;
 @property (nonatomic, assign) int trashFD;
 @property (nonatomic, strong, nullable) dispatch_source_t vnodeSource;
@@ -26,6 +27,7 @@
             ? [trashPath copy]
             : [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
         _readSystemDockFlag = readDockFlag;
+        _volumeSources = [NSMutableDictionary dictionary];
         _trashFD = -1;
         _trashFull = NO;
         _hasObservedState = NO;
@@ -37,8 +39,76 @@
     [self stop];
 }
 
+- (NSArray<NSString *> *)mountedVolumeTrashPaths {
+    if (!self.readSystemDockFlag || ![self.trashPath isEqualToString:[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]) return @[];
+    NSArray<NSURL *> *volumes = [NSFileManager.defaultManager
+        mountedVolumeURLsIncludingResourceValuesForKeys:@[NSURLVolumeIsLocalKey]
+                                               options:NSVolumeEnumerationSkipHiddenVolumes];
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSString *uid = [NSString stringWithFormat:@"%u", (unsigned)getuid()];
+    for (NSURL *volume in volumes) {
+        NSNumber *local = nil;
+        if (![volume getResourceValue:&local forKey:NSURLVolumeIsLocalKey error:NULL] ||
+            !local.boolValue || ![volume.path hasPrefix:@"/Volumes/"]) continue;
+        [paths addObject:[[volume.path stringByAppendingPathComponent:@".Trashes"] stringByAppendingPathComponent:uid]];
+    }
+    return paths;
+}
+
+- (void)syncMountedVolumeSources {
+    NSArray<NSString *> *paths = [self mountedVolumeTrashPaths];
+    for (NSString *path in self.volumeSources.allKeys) {
+        if (![paths containsObject:path]) {
+            dispatch_source_cancel(self.volumeSources[path]);
+            [self.volumeSources removeObjectForKey:path];
+        }
+    }
+    for (NSString *path in paths) {
+        if (self.volumeSources[path]) continue;
+        int fd = open(path.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)fd,
+            DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB |
+            DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE, dispatch_get_main_queue());
+        if (!source) {
+            close(fd);
+            continue;
+        }
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(source, ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            dispatch_source_t current = strongSelf.volumeSources[path];
+            if (!current) return;
+            unsigned long flags = dispatch_source_get_data(current);
+            if (flags & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE)) {
+                dispatch_source_cancel(current);
+                [strongSelf.volumeSources removeObjectForKey:path];
+            }
+            [strongSelf refreshNow];
+        });
+        dispatch_source_set_cancel_handler(source, ^{ close(fd); });
+        self.volumeSources[path] = source;
+        dispatch_resume(source);
+    }
+}
+
+- (void)mountedVolumesDidChange:(NSNotification *)notification {
+    (void)notification;
+    [self syncMountedVolumeSources];
+    [self refreshNow];
+}
+
 - (BOOL)probeTrashFullWithValidFlag:(BOOL *)outValid {
     if (outValid) *outValid = NO;
+
+    for (NSString *path in [self mountedVolumeTrashPaths]) {
+        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:NULL]) {
+            if (![name isEqualToString:@".DS_Store"] && ![name isEqualToString:@".localized"]) {
+                if (outValid) *outValid = YES;
+                return YES;
+            }
+        }
+    }
 
     // 1. Try direct directory emptiness check if path is readable (works for test dirs & permitted ~/.Trash)
     if (!self.readSystemDockFlag || ![self.trashPath isEqualToString:[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]) {
@@ -104,6 +174,12 @@
 
 - (void)start {
     [self stop];
+    if (self.readSystemDockFlag) {
+        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+        [center addObserver:self selector:@selector(mountedVolumesDidChange:) name:NSWorkspaceDidMountNotification object:nil];
+        [center addObserver:self selector:@selector(mountedVolumesDidChange:) name:NSWorkspaceDidUnmountNotification object:nil];
+        [self syncMountedVolumeSources];
+    }
     [self refreshNow];
 
     // Watch directory via O_EVTONLY vnode source (no directory listing needed to watch)
@@ -141,6 +217,7 @@
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)intervalNs), intervalNs, leewayNs);
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(timer, ^{
+        [weakSelf syncMountedVolumeSources];
         [weakSelf refreshNow];
     });
     self.pollTimer = timer;
@@ -148,6 +225,13 @@
 }
 
 - (void)stop {
+    if (self.readSystemDockFlag) {
+        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+        [center removeObserver:self name:NSWorkspaceDidMountNotification object:nil];
+        [center removeObserver:self name:NSWorkspaceDidUnmountNotification object:nil];
+    }
+    for (dispatch_source_t source in self.volumeSources.allValues) dispatch_source_cancel(source);
+    [self.volumeSources removeAllObjects];
     if (self.vnodeSource) {
         dispatch_source_cancel(self.vnodeSource);
         self.vnodeSource = nil;
@@ -174,24 +258,20 @@
 + (NSImage *)trashIconForFull:(BOOL)full darkAppearance:(BOOL)dark {
     // Load system Dock.app runtime assets (never bundled inside DockClone)
     NSString *resDir = @"/System/Library/CoreServices/Dock.app/Contents/Resources";
-    NSString *base = full ? @"s-trashfull" : @"s-trashempty";
-    NSArray<NSString *> *candidates = dark
-        ? @[ [NSString stringWithFormat:@"%@-dark@2x.png", base],
-             [NSString stringWithFormat:@"%@-dark.png", base],
-             [NSString stringWithFormat:@"%@@2x.png", base],
-             [NSString stringWithFormat:@"%@.png", base] ]
-        : @[ [NSString stringWithFormat:@"%@@2x.png", base],
-             [NSString stringWithFormat:@"%@.png", base] ];
-
-    for (NSString *file in candidates) {
-        NSString *fullPath = [resDir stringByAppendingPathComponent:file];
-        if ([NSFileManager.defaultManager fileExistsAtPath:fullPath]) {
-            NSImage *img = [[NSImage alloc] initWithContentsOfFile:fullPath];
-            if (img && img.size.width > 0) {
-                return img;
-            }
+    NSArray<NSString *> *bases = full ? @[@"s-trashfull", @"trashfull"] : @[@"s-trashempty", @"trashempty"];
+    NSArray<NSString *> *suffixes = dark ? @[@"-dark@2x.png", @"-dark.png", @"@2x.png", @".png"] : @[@"@2x.png", @".png"];
+    for (NSString *suffix in suffixes) {
+        for (NSString *base in bases) {
+            NSString *path = [resDir stringByAppendingPathComponent:[base stringByAppendingString:suffix]];
+            NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
+            if (img.size.width > 0) return img;
         }
     }
+
+    NSString *coreTypes = @"/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources";
+    NSString *coreIcon = full ? @"FullTrashIcon.icns" : @"TrashIcon.icns";
+    NSImage *systemImage = [[NSImage alloc] initWithContentsOfFile:[coreTypes stringByAppendingPathComponent:coreIcon]];
+    if (systemImage.size.width > 0) return systemImage;
 
     NSImageName fallbackName = full ? NSImageNameTrashFull : NSImageNameTrashEmpty;
     NSImage *fallback = [NSImage imageNamed:fallbackName];

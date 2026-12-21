@@ -19,6 +19,21 @@ int main(int argc, const char *argv[]) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
 
+        const CGRect notchedScreen = CGRectMake(0, 0, 1512, 982);
+        const CGRect externalScreen = CGRectMake(1512, -98, 1920, 1080);
+        assert([DKDockBarController windowBounds:CGRectMake(0, 37, 1512, 945)
+                          coversFullscreenStageOnScreenQuartz:notchedScreen topSafeInset:37 menuBarHeight:24
+                              isAXFullScreen:1 hasVisibleDesktopLayerOnScreen:NO]);
+        assert([DKDockBarController windowBounds:externalScreen
+                          coversFullscreenStageOnScreenQuartz:externalScreen topSafeInset:0 menuBarHeight:0
+                              isAXFullScreen:1 hasVisibleDesktopLayerOnScreen:NO]);
+        assert(![DKDockBarController windowBounds:externalScreen
+                           coversFullscreenStageOnScreenQuartz:externalScreen topSafeInset:0 menuBarHeight:0
+                               isAXFullScreen:0 hasVisibleDesktopLayerOnScreen:NO]);
+        assert(![DKDockBarController windowBounds:CGRectMake(0, 37, 1512, 945)
+                           coversFullscreenStageOnScreenQuartz:notchedScreen topSafeInset:37 menuBarHeight:24
+                               isAXFullScreen:-1 hasVisibleDesktopLayerOnScreen:YES]);
+
         // 1. Verify native NSGlassEffectView in pure Objective-C DKGlassFloorView
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         NSPanel *win = [[NSPanel alloc] initWithContentRect:NSMakeRect(-2000, -2000, 420, 74)
@@ -33,13 +48,37 @@ int main(int argc, const char *argv[]) {
         [win orderFrontRegardless];
         [win displayIfNeeded];
         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
-        assert(glass.usesNativeGlassEffectView);
+        BOOL expectedNativeGlass = NSClassFromString(@"NSGlassEffectView") != Nil;
+        assert(glass.usesNativeGlassEffectView == expectedNativeGlass);
         assert(fabs(glass.cornerRadius - 22.0) < 0.01);
         [glass refreshOptics];
-        if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27 &&
+        if (expectedNativeGlass &&
             !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency &&
             !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
             assert(glass.opticsTuned);
+        }
+        if (expectedNativeGlass) {
+            NSView *nativeGlass = glass.subviews.firstObject;
+            assert([nativeGlass respondsToSelector:NSSelectorFromString(@"style")]);
+            assert([[nativeGlass valueForKey:@"style"] integerValue] == 1);
+        }
+        DKLabelWindow *tooltip = [[DKLabelWindow alloc] init];
+        assert(tooltip.hasShadow == (!expectedNativeGlass ||
+            NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency));
+        if (!expectedNativeGlass) {
+            NSUInteger materialIndex = NSNotFound;
+            NSUInteger rimIndex = NSNotFound;
+            for (NSUInteger i = 0; i < glass.subviews.count; ++i) {
+                NSView *subview = glass.subviews[i];
+                if ([subview isKindOfClass:NSVisualEffectView.class]) materialIndex = i;
+                for (CALayer *layer in subview.layer.sublayers) {
+                    if ([layer isKindOfClass:CAGradientLayer.class] && !layer.hidden) {
+                        assert([subview hitTest:NSMakePoint(12.0, 12.0)] == nil);
+                        rimIndex = i;
+                    }
+                }
+            }
+            assert(materialIndex != NSNotFound && rimIndex != NSNotFound && rimIndex > materialIndex);
         }
         printf("  DKGlassFloorView nativeGlass=%d opticsTuned=%d\n", glass.usesNativeGlassEffectView, glass.opticsTuned);
 
@@ -426,7 +465,7 @@ int main(int argc, const char *argv[]) {
             [ctrl.messagesMonitor injectTestThreads:@[]];
             printf("  Multi-rigid hover lock test passed: MP unmag=%.1fpt vs mag=%.1fpt\n", mpWidthUnmag, mpWidthMag);
 
-            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 8 tabs & steps
+            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 9 tabs & steps
             NSWindow *sWin = [CoveSettingsBridge.shared createForTestingWithDockController:ctrl];
             assert(sWin != nil);
             for (NSInteger tab = 0; tab < 9; ++tab) {
@@ -1134,7 +1173,7 @@ int main(int argc, const char *argv[]) {
                         break;
                     }
                 }
-                assert(sawGlassForeground == YES);
+                if (ctrl.floorView.usesNativeGlassEffectView) assert(sawGlassForeground == YES);
 
                 // Switch back to Default Light -> glass views pruned & normal imageLayer restored
                 [iconMon applyIconAppearanceTheme:1 tintColorName:9 otherTintColor:NULL appearanceTheme:1];
@@ -1257,7 +1296,7 @@ int main(int argc, const char *argv[]) {
                     NSColor *blueTint = [NSColor colorWithSRGBRed:0.0 green:0.533 blue:1.0 alpha:1.0];
                     igv.glassTintColor = blueTint;
                     [igv setAppIconForegroundImage:sampleIconCG
-                                 compositingFilter:@"clearIconBlendMode"
+                                 compositingFilter:(expectedNativeGlass ? @"clearIconBlendMode" : nil)
                                allowsColorMatching:NO
                                 prefersHighDynamic:NO
                                        iconPadding:5.0];
@@ -1284,7 +1323,7 @@ int main(int argc, const char *argv[]) {
                     assert(NSEqualRects(fgSub.frame, NSMakeRect(-5.0, -5.0, 58.0, 58.0)));
                     assert([fgSub hitTest:NSMakePoint(12.0, 12.0)] == nil);
 
-                    if (igv.usesNativeGlassEffectView && [glassSub respondsToSelector:@selector(tintColor)]) {
+                    if (igv.usesNativeGlassEffectView && [glassSub respondsToSelector:NSSelectorFromString(@"tintColor")]) {
                         NSColor *tLit = [glassSub valueForKey:@"tintColor"];
                         assert(tLit != nil);
                         // ClearDark -> automatic obsidian tint when glassTintColor is nil
@@ -1511,6 +1550,20 @@ int main(int argc, const char *argv[]) {
                     assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:1] == YES);
                     assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:3] == YES);
                     assert(CGRectGetMinX(ctrl.weatherPillCurrentFrame) < CGRectGetMinX(ctrl.miniPlayerCurrentFrame));
+                    // A solitary trailing slot, then two contiguous trailing standalone slots.
+                    NSInteger trailingIndex = (NSInteger)model.allTiles.count;
+                    assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:trailingIndex] == YES);
+                    assert(!CGRectIsEmpty(ctrl.miniPlayerCurrentFrame));
+                    assert(CGRectGetMinX(ctrl.miniPlayerCurrentFrame) > CGRectGetMaxX(model.allTiles.lastObject.currentFrame) - 1.0);
+                    assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:trailingIndex] == YES);
+                    CGRect trailingMP = ctrl.miniPlayerCurrentFrame;
+                    CGRect trailingWeather = ctrl.weatherPillCurrentFrame;
+                    assert(!CGRectIsEmpty(trailingMP) && !CGRectIsEmpty(trailingWeather));
+                    CGFloat lastTileRight = CGRectGetMaxX(model.allTiles.lastObject.currentFrame);
+                    assert(CGRectGetMinX(trailingMP) > lastTileRight - 1.0);
+                    assert(CGRectGetMinX(trailingWeather) > lastTileRight - 1.0);
+                    assert(!CGRectIntersectsRect(trailingMP, trailingWeather));
+
                     // Reset pill indices and clear test Now Playing snapshot
                     assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:-1] == YES);
                     assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:-1] == YES);

@@ -24,6 +24,14 @@ NS_ASSUME_NONNULL_BEGIN
 // Mirrors DockBar + DockAnimationThread + DockVisibility + DragController + TileDragWindow.
 @interface DKDockBarController : NSObject <NSMenuDelegate>
 
+// AX state: -1 unknown, 0 confirmed desktop window, 1 confirmed fullscreen.
++ (BOOL)windowBounds:(CGRect)window
+coversFullscreenStageOnScreenQuartz:(CGRect)screen
+       topSafeInset:(CGFloat)topSafeInset
+      menuBarHeight:(CGFloat)menuBarHeight
+     isAXFullScreen:(NSInteger)axState
+hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
+
 @property (nonatomic, strong, readonly) DKDockModel *model;
 @property (nonatomic, strong, readonly) DKActions *actions;
 @property (nonatomic, strong, readonly) DKStackController *stackController;

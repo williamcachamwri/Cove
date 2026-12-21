@@ -125,7 +125,7 @@ def main():
     p.add_argument("--dmg", required=False, default="")
     p.add_argument("--signature", required=False, default="")
     p.add_argument("--notes-html-file", default="")
-    p.add_argument("--min-os", default="26.0")
+    p.add_argument("--min-os", default="14.0")
     p.add_argument("--channel", default="")
     p.add_argument("--appcast", default="appcast.xml")
     p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "williamcachamwri/Cove"))

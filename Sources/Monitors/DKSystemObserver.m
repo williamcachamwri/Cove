@@ -129,6 +129,7 @@ static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
 @property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *lastProgressByTitle;
 @property (nonatomic, copy) NSSet<NSString *> *lastAttentionBundleIDs;
 @property (nonatomic, copy) NSSet<NSNumber *> *lastAttentionPIDs;
+@property (nonatomic, copy) NSDictionary<NSNumber *, NSNumber *> *lastVerifiedModalCountByPID;
 @property (nonatomic, copy) NSSet<NSNumber *> *lastUnresponsivePIDs;
 @property (nonatomic, copy) NSSet<NSString *> *lastUnresponsiveBundleIDs;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *acknowledgedModalCountByPID;
@@ -153,6 +154,7 @@ static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
         _lastProgressByTitle = @{};
         _lastAttentionBundleIDs = [NSSet set];
         _lastAttentionPIDs = [NSSet set];
+        _lastVerifiedModalCountByPID = @{};
         _lastUnresponsivePIDs = [NSSet set];
         _lastUnresponsiveBundleIDs = [NSSet set];
         _acknowledgedModalCountByPID = [NSMutableDictionary dictionary];
@@ -270,6 +272,9 @@ static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
     NSNumber *pidNum = @(app.processIdentifier);
     dispatch_async(self.pollQueue, ^{
         [self.acknowledgedModalCountByPID removeObjectForKey:pidNum];
+        NSMutableDictionary *verified = [self.lastVerifiedModalCountByPID mutableCopy];
+        [verified removeObjectForKey:pidNum];
+        self.lastVerifiedModalCountByPID = verified;
     });
     [self scheduleCoalescedQuickPoll];
 }
@@ -317,16 +322,10 @@ static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
     static CFArrayRef sWinAttrs = NULL;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        const void *keys[4] = {
-            CFSTR("AXModal"),
-            kAXSubroleAttribute,
-            kAXSizeAttribute,
-            kAXDefaultButtonAttribute,
-        };
-        sWinAttrs = CFArrayCreate(kCFAllocatorDefault, keys, 4, &kCFTypeArrayCallBacks);
+        const void *keys[] = { CFSTR("AXModal"), kAXRoleAttribute };
+        sWinAttrs = CFArrayCreate(kCFAllocatorDefault, keys, 2, &kCFTypeArrayCallBacks);
     });
 
-    NSString *subrole = nil;
     CFArrayRef vals = NULL;
     if (AXUIElementCopyMultipleAttributeValues(winEl, sWinAttrs, 0, &vals) == kAXErrorSuccess && vals) {
         CFIndex nVals = CFArrayGetCount(vals);
@@ -334,31 +333,13 @@ static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
             CFRelease(vals);
             return YES;
         }
-        if (nVals >= 2) {
-            subrole = DKExtractAXString(CFArrayGetValueAtIndex(vals, 1));
-        }
-        if ([subrole isEqualToString:(__bridge NSString *)kAXSystemDialogSubrole] ||
-            [subrole isEqualToString:@"AXSheet"]) {
-            CFRelease(vals);
-            return YES;
-        }
-        if ([subrole isEqualToString:(__bridge NSString *)kAXDialogSubrole] && nVals >= 4) {
-            CGSize sz = CGSizeZero;
-            CFTypeRef defBtn = CFArrayGetValueAtIndex(vals, 3);
-            if (DKExtractAXSize(CFArrayGetValueAtIndex(vals, 2), &sz) &&
-                sz.width >= 180.0 && sz.height >= 90.0 &&
-                defBtn != NULL && !DKIsAXErrorValue(defBtn)) {
-                CFRelease(vals);
-                return YES;
-            }
-        }
+        NSString *role = nVals >= 2 ? DKExtractAXString(CFArrayGetValueAtIndex(vals, 1)) : nil;
         CFRelease(vals);
+        if ([role isEqualToString:(__bridge NSString *)kAXSheetRole]) return YES;
     }
 
-    // Only inspect immediate children for an attached AXSheet on standard document windows
-    if (![subrole isEqualToString:(__bridge NSString *)kAXStandardWindowSubrole]) {
-        return NO;
-    }
+    // A document can have a modal sheet without reporting AXModal itself.
+    // Inspect only the immediate children, and require an explicit AXSheet role.
     CFTypeRef kidsVal = NULL;
     if (AXUIElementCopyAttributeValue(winEl, kAXChildrenAttribute, &kidsVal) == kAXErrorSuccess && kidsVal) {
         if (CFGetTypeID(kidsVal) == CFArrayGetTypeID()) {
@@ -588,8 +569,8 @@ static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
         }
     }
 
-    // 2. CGWindowList modal alert detector (catches NSModalPanelWindowLevel 8..20 alerts on background apps)
-    //    and collects on-screen layer-0 PIDs so AX modal scans skip windowless/hidden/off-space apps.
+    // 2. Limit AX scans to apps with on-screen layer-0 windows. Floating
+    //    utility panels and PiP are not evidence of a modal alert.
     NSMutableSet<NSNumber *> *onScreenLayer0PIDs = [NSMutableSet set];
     CFArrayRef winInfoList = CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
@@ -615,10 +596,6 @@ static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
             if (layer == 0 && alpha > 0.1 && bounds.size.width >= 100.0 && bounds.size.height >= 60.0) {
                 [onScreenLayer0PIDs addObject:pidNum];
             }
-            if (layer >= 8 && layer <= 20 && alpha > 0.5 && bounds.size.width >= 140.0 && bounds.size.height >= 80.0) {
-                NSInteger prev = [modalCountByPID[pidNum] integerValue];
-                modalCountByPID[pidNum] = @(prev + 1);
-            }
         }
         CFRelease(winInfoList);
     }
@@ -631,7 +608,6 @@ static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
             pid_t pid = (pid_t)pidNum.intValue;
             if (pid == frontPID) continue;
             if ([unrespPIDs containsObject:pidNum]) continue; // never block AX on an unresponsive app
-            if ([modalCountByPID[pidNum] integerValue] > 0) continue; // already detected by CGWindowList
 
             AXUIElementRef appEl = AXUIElementCreateApplication(pid);
             AXUIElementSetMessagingTimeout(appEl, 0.12f);
@@ -655,14 +631,16 @@ static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
             }
             CFRelease(appEl);
         }
-    } else {
-        // Carry over active non-frontmost attention PIDs between AX ticks so bounce doesn't flicker off
-        for (NSNumber *pidNum in self.lastAttentionPIDs) {
-            pid_t pid = (pid_t)pidNum.intValue;
-            if (pid != frontPID && regularByPID[pidNum] != nil && modalCountByPID[pidNum] == nil) {
-                modalCountByPID[pidNum] = @1;
+        self.lastVerifiedModalCountByPID = modalCountByPID;
+    } else if (axTrusted) {
+        // Carry only verified AX modals between AX polls, not the union with Dock bounce.
+        for (NSNumber *pidNum in self.lastVerifiedModalCountByPID) {
+            if ([onScreenLayer0PIDs containsObject:pidNum]) {
+                modalCountByPID[pidNum] = self.lastVerifiedModalCountByPID[pidNum];
             }
         }
+    } else {
+        self.lastVerifiedModalCountByPID = @{};
     }
 
     // Reconcile attention set with acknowledgment state

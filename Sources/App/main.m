@@ -104,6 +104,7 @@
     BOOL allowSecondary = [args containsObject:@"--open-settings"] ||
                           [args containsObject:@"--open-onboarding"] ||
                           [args containsObject:@"--preview-messages"] ||
+                          [args containsObject:@"--preview-miniplayer"] ||
                           [args containsObject:@"--preview-window-strip"] ||
                           [args containsObject:@"--preview-drop-shelf"] ||
                           [args containsObject:@"--preview-downloads-fan"] ||

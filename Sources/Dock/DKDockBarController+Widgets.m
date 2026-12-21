@@ -558,7 +558,7 @@
     [self.stackHoverDwellTimer invalidate];
     self.stackHoverDwellTimer = nil;
     if (!self.model.preferences.stackHoverToOpen) return;
-    if (!tile || tile.kind != DKTileKindFolder || tile.path.length == 0) return;
+    if (!tile || tile.kind != DKTileKindFolder || (tile.recentsListType == 0 && tile.path.length == 0)) return;
     if (self.stackController.isExpanded && self.stackController.activeTile == tile) {
         [self.stackHoverDismissTimer invalidate];
         self.stackHoverDismissTimer = nil;

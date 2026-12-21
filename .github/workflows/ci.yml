@@ -19,21 +19,42 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Validate shell scripts
-        run: bash -n Scripts/*.sh
+        run: for script in Scripts/*.sh; do bash -n "$script" || exit; done
 
       - name: Validate Python scripts
         run: python3 -m py_compile Scripts/*.py
+
+      - name: Test release scripts
+        run: python3 -m unittest Tests/test_release_security.py
 
       - name: Validate appcast.xml & Info.plist XML
         run: |
           python3 -c 'import xml.etree.ElementTree as ET; ET.parse("appcast.xml"); ET.parse("Info.plist")'
 
   build-and-test:
-    name: Build, Test & ASan (macOS arm64)
-    runs-on: macos-26
-    timeout-minutes: 25
+    name: macOS ${{ matrix.os }} / ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            label: Xcode 16.4
+            developer_dir: /Applications/Xcode_16.4.app/Contents/Developer
+          - os: macos-26
+            label: default Xcode + ASan
+            developer_dir: ""
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        if: matrix.developer_dir != ''
+        env:
+          XCODE_DEVELOPER_DIR: ${{ matrix.developer_dir }}
+        run: |
+          test -d "$XCODE_DEVELOPER_DIR"
+          printf 'DEVELOPER_DIR=%s\n' "$XCODE_DEVELOPER_DIR" >> "$GITHUB_ENV"
 
       - name: Cache Sparkle 2.11.0
         uses: actions/cache@v4
@@ -52,27 +73,24 @@ jobs:
           test -d build/Release/Cove.app/Contents/Frameworks/Sparkle.framework
           codesign --verify --deep --strict build/Release/Cove.app
 
-      - name: Run C & Objective-C AddressSanitizer checks
+      - name: Verify macOS deployment metadata and runtime-only glass linkage
         run: |
-          mkdir -p build/asan_ci
-          xcrun clang -std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror \
-            -ISources/Core -ISources/WindowManagement \
-            Tests/GeometryTests.c Sources/Core/DKAnimatedProperty.c Sources/Core/DKGeometry.c Sources/WindowManagement/DKGenieEffect.c \
-            -framework CoreGraphics -lm -o build/asan_ci/GeometryTests
-          ./build/asan_ci/GeometryTests
+          app=build/Release/Cove.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = 14.0
+          build_metadata="$(xcrun vtool -show-build "$app/Contents/MacOS/Cove")"
+          grep -Eq 'minos[[:space:]]+14\.0([[:space:]]|$)' <<< "$build_metadata"
+          imports="$(xcrun nm -u "$app/Contents/MacOS/Cove")"
+          if grep -Fq '_OBJC_CLASS_$_NSGlassEffectView' <<< "$imports"; then
+            echo "Unexpected direct linkage to a macOS 26-only class" >&2
+            exit 1
+          fi
 
-          xcrun clang -fobjc-arc -O1 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror \
-            -ISources/Core -ISources/Monitors \
-            Tests/ModelAndActionsTests.m Sources/Core/DKAnimatedProperty.c Sources/Core/DKGeometry.c \
-            Sources/Core/DKPreferences.m Sources/Monitors/DKIconAppearanceMonitor.m Sources/Monitors/DKTrashMonitor.m Sources/Core/DKTile.m Sources/Core/DKDockModel.m \
-            Sources/Monitors/DKSystemObserver.m Sources/Core/DKAppMenuProvider.m Sources/Core/DKActions.m \
-            -framework Cocoa -framework CoreImage -framework QuartzCore -framework ApplicationServices -framework Carbon \
-            -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -lm -o build/asan_ci/ModelAndActionsTests
-          tmpdir=$(mktemp -d)
-          ./build/asan_ci/ModelAndActionsTests "$tmpdir"
-          rm -rf "$tmpdir" build/asan_ci
+      - name: Run full AddressSanitizer test suite
+        if: matrix.os == 'macos-26'
+        run: ./Scripts/build.sh ASan test
 
       - name: Smoke-test DMG packaging
+        if: matrix.os == 'macos-26'
         run: |
           ./Scripts/create_dmg.sh build/Release/Cove.app build/Cove-ci-arm64.dmg
           test -f build/Cove-ci-arm64.dmg

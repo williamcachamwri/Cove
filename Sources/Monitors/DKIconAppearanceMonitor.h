@@ -31,6 +31,9 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
 
 @property (class, nonatomic, readonly) DKIconAppearanceMonitor *sharedMonitor;
 
+// Set from the active Dock display on the main thread; icon prewarming reads it concurrently.
+@property (atomic, assign) CGFloat backingScaleFactor;
+
 @property (nonatomic, assign, readonly) DKIconAppearanceStyle style;
 @property (nonatomic, assign, readonly) uint32_t rawIconAppearanceTheme;
 @property (nonatomic, assign, readonly) uint32_t rawIconTintColorName;

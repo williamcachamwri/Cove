@@ -1,4 +1,5 @@
 #import "DKDockBarController+Private.h"
+#import <string.h>
 
 @implementation DKDockBarController (Interaction)
 
@@ -803,7 +804,7 @@
     NSUInteger count = self.model.allTiles.count;
     NSInteger clamped = dockIndex;
     if (clamped >= 0) {
-        NSInteger maxIdx = (count > 1) ? (NSInteger)(count - 1) : (NSInteger)count;
+        NSInteger maxIdx = (NSInteger)count;
         if (clamped < 1 && count > 1) clamped = 1;
         if (clamped > maxIdx) clamped = maxIdx;
     }
@@ -838,7 +839,9 @@
     if (!srcLayer || srcLayer.bounds.size.width < 12.0 || srcLayer.bounds.size.height < 12.0) return;
 
     CGSize sz = srcLayer.bounds.size;
-    CGFloat scale = 2.0;
+    CGFloat scale = self.dockWindow.backingScaleFactor;
+    if (scale <= 0.0) scale = NSScreen.mainScreen.backingScaleFactor;
+    if (scale <= 0.0) scale = 2.0;
     size_t pw = (size_t)ceil(sz.width * scale);
     size_t ph = (size_t)ceil(sz.height * scale);
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -929,8 +932,8 @@
     BOOL isHoriz = (prefs.orientation == DKOrientationBottom);
     CGFloat pointerPrimary = isHoriz ? localPt.x : localPt.y;
 
-    // Pick insertion index in [1 .. count - 1] (Finder locked at 0, Trash locked at last)
-    NSUInteger maxIdx = count - 1;
+    // Widgets may follow the final tile; Finder still occupies the first slot.
+    NSUInteger maxIdx = count;
     NSUInteger targetIdx = maxIdx;
     for (NSUInteger i = 1; i < count; ++i) {
         DKTile *t = tiles[i];
@@ -1386,7 +1389,13 @@
 - (void)presentMenu:(NSMenu *)menu relativeToAnchorRect:(NSRect)anchorRect fallbackEvent:(NSEvent *)event {
     DKOrientation o = self.model.preferences.orientation;
     SEL beakSel = NSSelectorFromString(@"_popUpMenuRelativeToRect:inView:preferredEdge:");
-    if (!NSIsEmptyRect(anchorRect) && [menu respondsToSelector:beakSel]) {
+    NSMethodSignature *signature = [menu respondsToSelector:beakSel]
+        ? [menu methodSignatureForSelector:beakSel] : nil;
+    if (!NSIsEmptyRect(anchorRect) && signature.numberOfArguments == 5 &&
+        strcmp([signature getArgumentTypeAtIndex:2], @encode(NSRect)) == 0 &&
+        strcmp([signature getArgumentTypeAtIndex:3], @encode(id)) == 0 &&
+        strcmp([signature getArgumentTypeAtIndex:4], @encode(NSRectEdge)) == 0 &&
+        strcmp(signature.methodReturnType, @encode(BOOL)) == 0) {
         // Exact macOS 27 native _NSPopupMenuWindowPopoverFrame speech-bubble menu with rounded pointer beak!
         NSRectEdge edge = NSRectEdgeMaxY;
         NSRect padded = anchorRect;
@@ -1400,7 +1409,13 @@
             edge = NSRectEdgeMinX;
             padded = NSInsetRect(anchorRect, -4.0, 0.0);
         }
-        ((BOOL (*)(id, SEL, NSRect, NSView *, NSRectEdge))objc_msgSend)(menu, beakSel, padded, self.hostView, edge);
+        NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+        invocation.selector = beakSel;
+        NSView * __unsafe_unretained hostView = self.hostView;
+        [invocation setArgument:&padded atIndex:2];
+        [invocation setArgument:&hostView atIndex:3];
+        [invocation setArgument:&edge atIndex:4];
+        [invocation invokeWithTarget:menu];
         return;
     }
 

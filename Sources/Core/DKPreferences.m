@@ -19,6 +19,33 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     return raw;
 }
 
+static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) {
+    if (record.kind == DKTileKindAppGroup) {
+        for (DKTileRecord *member in record.groupItems) DKNormalizeSystemAppRecord(member, fm);
+        return;
+    }
+    if (record.kind != DKTileKindApplication || record.path.length == 0 || [fm fileExistsAtPath:record.path]) return;
+    NSString *path = nil;
+    NSString *identifier = nil;
+    if ([record.path isEqualToString:@"/System/Applications/Launchpad.app"]) {
+        path = @"/System/Applications/Apps.app";
+        identifier = @"com.apple.apps.launcher";
+    } else if ([record.path isEqualToString:@"/System/Applications/Apps.app"]) {
+        path = @"/System/Applications/Launchpad.app";
+        identifier = @"com.apple.launchpad.launcher";
+    } else if ([record.path isEqualToString:@"/Applications/Safari.app"]) {
+        path = @"/System/Cryptexes/App/System/Applications/Safari.app";
+        identifier = @"com.apple.Safari";
+    } else if ([record.path isEqualToString:@"/System/Cryptexes/App/System/Applications/Safari.app"]) {
+        path = @"/Applications/Safari.app";
+        identifier = @"com.apple.Safari";
+    }
+    if (!path || ![fm fileExistsAtPath:path]) return;
+    record.path = path;
+    record.bundleIdentifier = [NSBundle bundleWithPath:path].bundleIdentifier ?: identifier;
+    record.label = [fm displayNameAtPath:path];
+}
+
 @implementation DKTileRecord
 
 - (instancetype)init {
@@ -46,6 +73,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     c.showAs = self.showAs;
     c.displayAs = self.displayAs;
     c.sortBy = self.sortBy;
+    c.recentsListType = self.recentsListType;
     c.smallSpacer = self.smallSpacer;
     c.pinned = self.pinned;
     if (self.groupItems.count > 0) {
@@ -72,6 +100,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     d[@"showAs"] = @(self.showAs);
     d[@"displayAs"] = @(self.displayAs);
     d[@"sortBy"] = @(self.sortBy);
+    if (self.recentsListType > 0) d[@"recentsListType"] = @(self.recentsListType);
     if (self.smallSpacer) d[@"smallSpacer"] = @YES;
     d[@"pinned"] = @(self.pinned);
     if (self.kind == DKTileKindAppGroup || self.groupItems.count > 0) {
@@ -99,6 +128,14 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     if ([dict[@"showAs"] isKindOfClass:[NSNumber class]]) r.showAs = (DKStackShowAs)[dict[@"showAs"] integerValue];
     if ([dict[@"displayAs"] isKindOfClass:[NSNumber class]]) r.displayAs = (DKStackDisplayAs)[dict[@"displayAs"] integerValue];
     if ([dict[@"sortBy"] isKindOfClass:[NSNumber class]]) r.sortBy = (DKStackSortBy)[dict[@"sortBy"] integerValue];
+    id listType = dict[@"recentsListType"];
+    if (r.kind == DKTileKindFolder && [listType isKindOfClass:[NSNumber class]]) {
+        NSInteger value = [listType integerValue];
+        if (value >= 1 && value <= 5) {
+            r.recentsListType = value;
+            r.path = @"";
+        }
+    }
     if ([dict[@"smallSpacer"] isKindOfClass:[NSNumber class]]) r.smallSpacer = [dict[@"smallSpacer"] boolValue];
     if ([dict[@"pinned"] isKindOfClass:[NSNumber class]]) r.pinned = [dict[@"pinned"] boolValue];
     if ([dict[@"groupStyle"] isKindOfClass:[NSNumber class]]) {
@@ -162,7 +199,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _calendarShowCountdown = YES;
         NSString *langCode = [NSLocale.currentLocale objectForKey:NSLocaleLanguageCode];
         _calendarShowLunarDate = [langCode.lowercaseString isEqualToString:@"vi"];
-        _showWeatherWidget = YES;
+        _showWeatherWidget = NO;
         _weatherDisplayStyle = DKWeatherDisplayStyleInlineDock;
         _weatherTempUnit = DKWeatherTempUnitAuto;
         _weatherCustomCity = @"";
@@ -261,7 +298,8 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     }
     if ([d objectForKey:@"calendar-show-countdown"]) self.calendarShowCountdown = [d boolForKey:@"calendar-show-countdown"];
     if ([d objectForKey:@"calendar-show-lunar-date"]) self.calendarShowLunarDate = [d boolForKey:@"calendar-show-lunar-date"];
-    if ([d objectForKey:@"show-weather-widget"]) self.showWeatherWidget = [d boolForKey:@"show-weather-widget"];
+    // Older releases persisted YES by default; that is not an opt-in.
+    self.showWeatherWidget = [d boolForKey:@"show-weather-widget"] && [d boolForKey:@"weather-network-opt-in"];
     if ([d objectForKey:@"weather-display-style"]) {
         NSInteger ws = [d integerForKey:@"weather-display-style"];
         self.weatherDisplayStyle = (ws == DKWeatherDisplayStylePopover)
@@ -313,7 +351,10 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     NSMutableArray<DKTileRecord *> *apps = [NSMutableArray array];
     for (id item in rawApps) {
         DKTileRecord *r = [DKTileRecord fromDictionary:item];
-        if (r) [apps addObject:r];
+        if (r) {
+            DKNormalizeSystemAppRecord(r, NSFileManager.defaultManager);
+            [apps addObject:r];
+        }
     }
     self.persistentApps = apps;
 
@@ -370,6 +411,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     [d setBool:self.calendarShowCountdown forKey:@"calendar-show-countdown"];
     [d setBool:self.calendarShowLunarDate forKey:@"calendar-show-lunar-date"];
     [d setBool:self.showWeatherWidget forKey:@"show-weather-widget"];
+    [d setBool:self.showWeatherWidget forKey:@"weather-network-opt-in"];
     [d setInteger:self.weatherDisplayStyle forKey:@"weather-display-style"];
     [d setInteger:self.weatherTempUnit forKey:@"weather-temp-unit"];
     [d setObject:(self.weatherCustomCity ?: @"") forKey:@"weather-custom-city"];
@@ -406,10 +448,14 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
 }
 
 - (void)populateFallbackDefaults {
-    // Matches default.plist from Dock.app (ev_ddfd55386d56856c...)
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *launcher = [fm fileExistsAtPath:@"/System/Applications/Apps.app"]
+        ? @"/System/Applications/Apps.app" : @"/System/Applications/Launchpad.app";
+    NSString *safari = [fm fileExistsAtPath:@"/Applications/Safari.app"]
+        ? @"/Applications/Safari.app" : @"/System/Cryptexes/App/System/Applications/Safari.app";
     NSArray<NSString *> *paths = @[
-        @"/System/Applications/Apps.app",
-        @"/System/Cryptexes/App/System/Applications/Safari.app",
+        launcher,
+        safari,
         @"/System/Applications/Messages.app",
         @"/System/Applications/Mail.app",
         @"/System/Applications/Maps.app",
@@ -420,7 +466,6 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         @"/System/Applications/App Store.app",
         @"/System/Applications/System Settings.app",
     ];
-    NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<DKTileRecord *> *apps = [NSMutableArray array];
     for (NSString *p in paths) {
         if (![fm fileExistsAtPath:p]) continue;
@@ -453,6 +498,21 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
 
 - (BOOL)importFromSystemDockReplacingLayout:(BOOL)replaceLayout {
     NSDictionary<NSString *, id> *sys = [NSUserDefaults.standardUserDefaults persistentDomainForName:@"com.apple.dock"];
+    return sys ? [self importDockDictionary:sys replacingLayout:replaceLayout] : NO;
+}
+
++ (NSString *)labelForRecentsListType:(NSInteger)type {
+    switch (type) {
+        case 1: return NSLocalizedString(@"Recent Applications", nil);
+        case 2: return NSLocalizedString(@"Recent Documents", nil);
+        case 3: return NSLocalizedString(@"Recent Servers", nil);
+        case 4: return NSLocalizedString(@"Favorite Volumes", nil);
+        case 5: return NSLocalizedString(@"Favorite Items", nil);
+        default: return @"";
+    }
+}
+
+- (BOOL)importDockDictionary:(NSDictionary<NSString *, id> *)sys replacingLayout:(BOOL)replaceLayout {
     if (![sys isKindOfClass:[NSDictionary class]] || sys.count == 0) {
         return NO;
     }
@@ -555,6 +615,7 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
                 ? td[@"file-label"]
                 : [fm displayNameAtPath:path];
             r.pinned = YES;
+            DKNormalizeSystemAppRecord(r, fm);
             [apps addObject:r];
         }
     }
@@ -575,6 +636,22 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
             }
             NSDictionary *td = entry[@"tile-data"];
             if (![td isKindOfClass:[NSDictionary class]]) continue;
+            if ([tileType isEqualToString:@"recents-tile"]) {
+                id rawType = td[@"list-type"];
+                NSInteger type = [rawType respondsToSelector:@selector(integerValue)] ? [rawType integerValue] : 1;
+                DKTileRecord *r = [[DKTileRecord alloc] init];
+                r.kind = DKTileKindFolder;
+                r.recentsListType = MAX(1, MIN(5, type));
+                r.path = @"";
+                r.label = [DKPreferences labelForRecentsListType:r.recentsListType];
+                id rawMode = td[@"showas"];
+                NSInteger mode = [rawMode respondsToSelector:@selector(integerValue)] ? [rawMode integerValue] : 0;
+                if (mode == 1) r.showAs = DKStackShowAsFan;
+                if (mode == 2) r.showAs = DKStackShowAsGrid;
+                if (mode == 3) r.showAs = DKStackShowAsList;
+                [others addObject:r];
+                continue;
+            }
             if ([tileType isEqualToString:@"url-tile"]) {
                 NSString *urlStr = DKPathFromDockFileData(td[@"url"]);
                 if (urlStr.length == 0) continue;

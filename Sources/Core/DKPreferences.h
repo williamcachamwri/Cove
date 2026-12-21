@@ -16,6 +16,7 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) DKStackShowAs showAs;
 @property (nonatomic, assign) DKStackDisplayAs displayAs;
 @property (nonatomic, assign) DKStackSortBy sortBy;
+@property (nonatomic, assign) NSInteger recentsListType; // 0 for a folder; imported list types 1–5.
 @property (nonatomic, assign) BOOL smallSpacer;
 @property (nonatomic, assign) BOOL pinned;
 @property (nonatomic, copy) NSArray<DKTileRecord *> *groupItems;
@@ -76,6 +77,8 @@ extern NSString * const DKPreferencesDidChangeNotification;
 
 // Imports current pinned layout & settings from com.apple.dock (read-only; never writes com.apple.dock)
 - (BOOL)importFromSystemDockReplacingLayout:(BOOL)replaceLayout;
+- (BOOL)importDockDictionary:(NSDictionary<NSString *, id> *)sys replacingLayout:(BOOL)replaceLayout;
++ (NSString *)labelForRecentsListType:(NSInteger)type;
 
 // Helper to compute effective autoHideSpeed in ms from autohideTimeModifier
 - (float)effectiveAutoHideSpeedMs;

@@ -4,8 +4,8 @@ Thanks for your interest in contributing to **Cove**. Every pull request, bug re
 
 ## Prerequisites
 
-- **macOS 26.0+** on **Apple Silicon (`arm64`)**
-- Xcode Command Line Tools (`clang`, `swiftc`, `actool`, `hdiutil`, `codesign`, `sqlite3`)
+- **Apple Silicon (`arm64`)**; deployment target is **macOS 14.0**. The CI workflow targets macOS 15 and 26 hosts.
+- Xcode with command-line tools (`clang`, `swiftc`, `actool`, `hdiutil`, `codesign`, `sqlite3`)
 - Python 3 (for release changelog and appcast scripts)
 
 ## Getting Started

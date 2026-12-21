@@ -1,4 +1,5 @@
 #import "DKTile.h"
+#import "DKActions.h"
 #import "DKGeometry.h"
 #import "DKTrashMonitor.h"
 #import "DKIconAppearanceMonitor.h"
@@ -446,6 +447,22 @@
 
 @implementation DKTile
 
+@synthesize glassForegroundIcon = _glassForegroundIcon;
+
+- (void)setGlassForegroundIcon:(NSImage *)image {
+    if (_glassForegroundIcon == image) return;
+    NSRect proposed = NSMakeRect(0.0, 0.0, 256.0, 256.0);
+    CGImageRef cgImage = [image CGImageForProposedRect:&proposed context:nil hints:nil];
+    if (cgImage) CGImageRetain(cgImage);
+    if (_glassForegroundCGImage) CGImageRelease(_glassForegroundCGImage);
+    _glassForegroundCGImage = cgImage;
+    _glassForegroundIcon = image;
+}
+
+- (void)dealloc {
+    if (_glassForegroundCGImage) CGImageRelease(_glassForegroundCGImage);
+}
+
 - (instancetype)initWithKind:(DKTileKind)kind {
     self = [super init];
     if (self) {
@@ -490,6 +507,7 @@
     t.showAs = record.showAs;
     t.displayAs = record.displayAs;
     t.sortBy = record.sortBy;
+    t.recentsListType = record.recentsListType;
     t.smallSpacer = record.smallSpacer;
     t.pinned = record.pinned;
     t.groupItems = record.groupItems ?: @[];
@@ -511,6 +529,7 @@
     r.showAs = self.showAs;
     r.displayAs = self.displayAs;
     r.sortBy = self.sortBy;
+    r.recentsListType = self.recentsListType;
     r.smallSpacer = self.smallSpacer;
     r.pinned = self.pinned;
     r.groupItems = self.groupItems ?: @[];
@@ -769,19 +788,21 @@
 #pragma mark - Icon Loading (Calendar, Trash, Stack Fan Thumbnail, App/File)
 
 - (nullable NSImage *)renderStackPreviewForFolder:(NSString *)folderPath {
+    NSInteger listType = self.recentsListType;
     NSError *err = nil;
-    NSArray<NSURL *> *urls = [NSFileManager.defaultManager
+    NSArray<NSURL *> *urls = listType > 0 ? [DKActions resolvedItemsForStackTile:self] : [NSFileManager.defaultManager
         contentsOfDirectoryAtURL:[NSURL fileURLWithPath:folderPath]
       includingPropertiesForKeys:@[NSURLCreationDateKey, NSURLContentModificationDateKey, NSURLAddedToDirectoryDateKey, NSURLIsHiddenKey]
                          options:NSDirectoryEnumerationSkipsHiddenFiles
                            error:&err];
     if (err || urls.count == 0) {
+        if (listType > 0) return [NSImage imageNamed:NSImageNameFolder];
         return [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:folderPath size:256.0 forGlassBackdrop:NO]
             ?: [NSWorkspace.sharedWorkspace iconForFile:folderPath];
     }
 
     // Sort matching tile.sortBy
-    NSArray<NSURL *> *sorted = [urls sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+    NSArray<NSURL *> *sorted = listType > 0 ? urls : [urls sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
         switch (self.sortBy) {
             case DKStackSortByName:
                 return [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
@@ -813,12 +834,16 @@
     NSMutableArray<NSURL *> *topURLs = [NSMutableArray arrayWithCapacity:count];
     NSMutableArray<NSImage *> *icons = [NSMutableArray arrayWithCapacity:count];
     for (NSUInteger i = 0; i < count; ++i) {
-        [topURLs addObject:sorted[i]];
-        NSImage *ic = [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:sorted[i].path size:256.0 forGlassBackdrop:NO]
-            ?: [NSWorkspace.sharedWorkspace iconForFile:sorted[i].path];
+        NSURL *url = sorted[i];
+        NSImage *ic = url.isFileURL
+            ? ([DKIconAppearanceMonitor.sharedMonitor iconForFilePath:url.path size:256.0 forGlassBackdrop:NO]
+                ?: [NSWorkspace.sharedWorkspace iconForFile:url.path])
+            : [NSImage imageNamed:NSImageNameNetwork];
+        if (ic) [topURLs addObject:url];
         if (ic) [icons addObject:ic];
     }
     if (icons.count == 0) {
+        if (listType > 0) return [NSImage imageNamed:NSImageNameFolder];
         return [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:folderPath size:256.0 forGlassBackdrop:NO]
             ?: [NSWorkspace.sharedWorkspace iconForFile:folderPath];
     }
@@ -853,6 +878,7 @@
     };
 
     // Upgrade the 3 stacked preview cards asynchronously with real QuickLook thumbnails
+    if (listType > 0) return composeFan(icons);
     NSMutableArray<NSImage *> *liveCards = [icons mutableCopy];
     __weak typeof(self) weakSelf = self;
     NSString *expectedPath = [folderPath copy];
@@ -1621,6 +1647,9 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
             img = [iconMon styledCustomIconFromImage:img size:256.0];
             self.glassForegroundIcon = nil;
         }
+    } else if (self.kind == DKTileKindFolder && self.recentsListType > 0) {
+        self.broken = NO;
+        img = [self renderStackPreviewForFolder:@""];
     } else if (self.kind == DKTileKindFolder) {
         BOOL exists = (self.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:self.path]);
         self.broken = (self.pinned && self.path.length > 0 && !exists);

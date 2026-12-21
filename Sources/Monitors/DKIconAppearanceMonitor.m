@@ -123,7 +123,20 @@ static NSString * _Nullable DKClearIconBlendModeName(void) {
             }
         }
         if (!name) {
-            name = @"clearIconBlendMode";
+            Class filterClass = NSClassFromString(@"CAFilter");
+            SEL factory = NSSelectorFromString(@"filterWithName:");
+            if ([filterClass respondsToSelector:factory]) {
+                @try {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                    if ([filterClass performSelector:factory withObject:@"clearIconBlendMode"]) {
+                        name = @"clearIconBlendMode";
+                    }
+#pragma clang diagnostic pop
+                } @catch (__unused NSException *exception) {
+                    // Unknown filter names are not accepted on every QuartzCore release.
+                }
+            }
         }
     });
     return name;
@@ -248,6 +261,8 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     self = [super init];
     if (self) {
         DKEnsureIconFrameworksLoaded();
+        _backingScaleFactor = NSThread.isMainThread ? NSScreen.mainScreen.backingScaleFactor : 2.0;
+        if (_backingScaleFactor <= 0.0) _backingScaleFactor = 2.0;
         _style = DKIconAppearanceStyleDefaultLight;
         _rawIconAppearanceTheme = 1;
         _rawIconTintColorName = 0;
@@ -342,7 +357,7 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     }
 
     Class ifColorCls = NSClassFromString(@"IFColor");
-    if (ifColorCls) {
+    if ([ifColorCls instancesRespondToSelector:@selector(initWithSystemColor:appearance:contrast:vibrancy:)]) {
         id<DKIFColorSPI> ifc = [(id<DKIFColorSPI>)[ifColorCls alloc]
             initWithSystemColor:ifSystemColor
                      appearance:(darkAppearance ? 1 : 0)
@@ -630,10 +645,12 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     Class slsCls = NSClassFromString(@"SLSIconAppearanceConfiguration");
     if (slsCls && [slsCls respondsToSelector:@selector(fetchCurrentIconAppearanceConfiguration)]) {
         id<DKSLSIconAppearanceConfigurationSPI> cfg = [(Class<DKSLSIconAppearanceConfigurationSPI>)slsCls fetchCurrentIconAppearanceConfiguration];
-        if (cfg) {
+        if ([cfg respondsToSelector:@selector(iconAppearanceTheme)] &&
+            [cfg respondsToSelector:@selector(iconTintColorName)] &&
+            [cfg respondsToSelector:@selector(appearanceTheme)]) {
             uint32_t iTheme = cfg.iconAppearanceTheme;
             uint32_t tName = cfg.iconTintColorName;
-            CGColorRef other = cfg.otherIconTintColor;
+            CGColorRef other = [cfg respondsToSelector:@selector(otherIconTintColor)] ? cfg.otherIconTintColor : NULL;
             uint32_t aTheme = cfg.appearanceTheme;
             CGColorRef resolved = NULL;
             if ([cfg respondsToSelector:@selector(resolvedIconTintColor)]) {
@@ -747,6 +764,8 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     DKEnsureIconFrameworksLoaded();
 
     CGFloat side = MAX(32.0, round(ptSize));
+    CGFloat scale = self.backingScaleFactor;
+    if (scale <= 0.0) scale = 2.0;
     NSInteger appVal = [DKIconAppearanceMonitor descriptorAppearanceForStyle:style];
     NSInteger varVal = [DKIconAppearanceMonitor descriptorAppearanceVariantForStyle:style
                                                                    forGlassBackdrop:forGlassBackdrop];
@@ -770,8 +789,8 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     // maps, so ClearLight, ClearDark, and TintedLight share ONE single cached CGImage per app!
     NSInteger cacheAppVal = (bgVal == 1 && varVal == 3) ? 0 : appVal;
     NSString *tintKey = DKColorHexKey(effectiveTint);
-    NSString *cacheKey = [NSString stringWithFormat:@"%@|%ld|%ld|%ld|%ld|%@",
-                          path, (long)side, (long)cacheAppVal, (long)varVal, (long)bgVal, tintKey];
+    NSString *cacheKey = [NSString stringWithFormat:@"%@|%ld|%g|%ld|%ld|%ld|%@",
+                          path, (long)side, (double)scale, (long)cacheAppVal, (long)varVal, (long)bgVal, tintKey];
 
     DKCachedCGImage *cached = [self.imageCache objectForKey:cacheKey];
     if (cached && cached.cgImage) {
@@ -782,7 +801,10 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     CGImageRef resultCG = NULL;
     Class isIconCls = NSClassFromString(@"ISIcon");
     Class descCls = NSClassFromString(@"ISImageDescriptor");
-    if (isIconCls && descCls) {
+    if ([isIconCls instancesRespondToSelector:@selector(initWithURL:)] &&
+        [isIconCls instancesRespondToSelector:@selector(imageForImageDescriptor:)] &&
+        [descCls instancesRespondToSelector:@selector(setSize:)] &&
+        [descCls instancesRespondToSelector:@selector(setScale:)]) {
         NSURL *url = [NSURL fileURLWithPath:path];
         // Resolve .app firmlinks/symlinks (e.g. /Applications/Safari.app -> Preboot Cryptex)
         // so IconServices never stamps a symlink alias arrow onto system app icons.
@@ -794,7 +816,7 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
         id<DKISImageDescriptorSPI> desc = [[descCls alloc] init];
         if (icon && desc) {
             desc.size = CGSizeMake(side, side);
-            desc.scale = 2.0;
+            desc.scale = scale;
             if ([desc respondsToSelector:@selector(setAppearance:)]) {
                 desc.appearance = appVal;
             }
@@ -806,7 +828,7 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
             }
             if (effectiveTint && [desc respondsToSelector:@selector(setTintColor:)]) {
                 Class ifColorCls = NSClassFromString(@"IFColor");
-                if (ifColorCls) {
+                if ([ifColorCls instancesRespondToSelector:@selector(initWithCGColor:)]) {
                     id<DKIFColorSPI> ifColor = [(id<DKIFColorSPI>)[ifColorCls alloc] initWithCGColor:effectiveTint.CGColor];
                     if (ifColor) desc.tintColor = ifColor;
                 }
@@ -826,11 +848,11 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
         NSImage *wsImg = [NSWorkspace.sharedWorkspace iconForFile:path];
         if (wsImg) {
             NSRect proposed = NSMakeRect(0.0, 0.0, side, side);
-            NSAffineTransform *scale2x = [NSAffineTransform transform];
-            [scale2x scaleBy:2.0];
+            NSAffineTransform *transform = [NSAffineTransform transform];
+            [transform scaleBy:scale];
             CGImageRef cg = [wsImg CGImageForProposedRect:&proposed
                                                   context:nil
-                                                    hints:@{ NSImageHintCTM: scale2x }];
+                                                    hints:@{ NSImageHintCTM: transform }];
             if (!cg) {
                 cg = [wsImg CGImageForProposedRect:&proposed context:nil hints:nil];
             }

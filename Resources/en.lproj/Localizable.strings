@@ -88,3 +88,10 @@
 "App Group" = "App Group";
 "Festive Finder Icon" = "Festive Finder Icon";
 "Application Not Responding" = "Application Not Responding";
+
+/* Imported Dock recent-item stacks */
+"Recent Applications" = "Recent Applications";
+"Recent Documents" = "Recent Documents";
+"Recent Servers" = "Recent Servers";
+"Favorite Volumes" = "Favorite Volumes";
+"Favorite Items" = "Favorite Items";

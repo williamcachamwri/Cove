@@ -78,6 +78,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) DKStackShowAs showAs;
 @property (nonatomic, assign) DKStackDisplayAs displayAs;
 @property (nonatomic, assign) DKStackSortBy sortBy;
+@property (nonatomic, assign) NSInteger recentsListType;
+@property (nonatomic, copy, nullable) NSArray<NSURL *> * (^recentApplicationURLsProvider)(void);
 @property (nonatomic, assign) BOOL smallSpacer;
 
 // App Group metadata (for DKTileKindAppGroup)
@@ -120,6 +122,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Foreground glass-blended glyph image (IconServices iconDescription bg=1) used when
 // macOS 26 Clear / Tinted icon appearance renders on top of a live NSGlassEffectView.
 @property (nonatomic, strong, nullable) NSImage *glassForegroundIcon;
+// Borrowed; stays valid until the foreground image changes or the tile is deallocated.
+@property (nonatomic, assign, readonly, nullable) CGImageRef glassForegroundCGImage;
 @property (nonatomic, strong, readonly) DKTileLayer *layer;
 @property (nonatomic, assign) BOOL usesExternalLiquidGlass;
 

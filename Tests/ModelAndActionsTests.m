@@ -133,8 +133,34 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert([fMenu itemWithTag:DKMenuCommandSortName] != nil);
     assert([fMenu itemWithTag:DKMenuCommandDisplayAsFolder] != nil);
     assert([fMenu itemWithTag:DKMenuCommandShowAsGrid] != nil);
+    assert([actions executeCommand:DKMenuCommandSortDateModified forTile:folderTile]);
+    assert([actions executeCommand:DKMenuCommandDisplayAsFolder forTile:folderTile]);
     assert([actions executeCommand:DKMenuCommandShowAsGrid forTile:folderTile]);
-    assert(folderTile.showAs == DKStackShowAsGrid);
+
+    void (^assertFolderPreferencesAndIcons)(DKDockModel *) = ^(DKDockModel *checked) {
+        DKTile *folder = nil;
+        for (DKTile *t in checked.allTiles) {
+            if (t.kind == DKTileKindApplication || t.kind == DKTileKindFolder) {
+                assert(t.layer.imageLayer.contents != nil);
+            }
+            if (t.kind == DKTileKindFolder && [t.path isEqualToString:tempDir]) folder = t;
+        }
+        assert(folder != nil);
+        assert(folder.sortBy == DKStackSortByDateModified);
+        assert(folder.displayAs == DKStackDisplayAsFolder);
+        assert(folder.showAs == DKStackShowAsGrid);
+    };
+    assertFolderPreferencesAndIcons(model);
+    [model rebuildFromPreferences];
+    assertFolderPreferencesAndIcons(model);
+    cal = model.allTiles[1];
+    assert([cal.bundleIdentifier isEqualToString:@"com.apple.iCal"]);
+
+    DKPreferences *restoredFolderPrefs = [[DKPreferences alloc] initWithDomain:suite];
+    [restoredFolderPrefs load];
+    DKDockModel *restoredFolderModel = [[DKDockModel alloc] initWithPreferences:restoredFolderPrefs
+                                                                 trashMonitor:tm observeSystem:NO];
+    assertFolderPreferencesAndIcons(restoredFolderModel);
 
     // Running app context menu has Quit (1003) + Option-alternate Force Quit (1024)
     cal.running = YES;
@@ -611,6 +637,16 @@ static void testPreferencesAndModel(NSString *tempDir) {
     [model stop];
     [sharedMon refreshNow];
 
+    NSString *weatherSuite = [@"com.william.cove.tests.weather." stringByAppendingString:NSUUID.UUID.UUIDString];
+    DKPreferences *freshWeather = [[DKPreferences alloc] initWithDomain:weatherSuite];
+    [freshWeather load];
+    assert(!freshWeather.showWeatherWidget);
+    NSUserDefaults *legacyWeather = [[NSUserDefaults alloc] initWithSuiteName:weatherSuite];
+    [legacyWeather setBool:YES forKey:@"show-weather-widget"];
+    [freshWeather load];
+    assert(!freshWeather.showWeatherWidget);
+    [legacyWeather removePersistentDomainForName:weatherSuite];
+
     // Weather preferences persistence round-trip
     prefs.showWeatherWidget = YES;
     prefs.weatherDisplayStyle = DKWeatherDisplayStylePopover;
@@ -641,6 +677,31 @@ static void testPreferencesAndModel(NSString *tempDir) {
     printf("ModelAndActionsTests: ALL PASSED\n");
 }
 
+static void testImportedRecentsAndLauncher(void) {
+    DKPreferences *prefs = [[DKPreferences alloc] initWithDomain:@"com.william.cove.tests.recents"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *apps = @"/System/Applications/Apps.app";
+    NSString *launchpad = @"/System/Applications/Launchpad.app";
+    NSString *source = [fm fileExistsAtPath:apps] ? launchpad : apps;
+    NSString *alternate = [source isEqualToString:apps] ? launchpad : apps;
+    NSString *expected = (![fm fileExistsAtPath:source] && [fm fileExistsAtPath:alternate]) ? alternate : source;
+    assert([prefs importDockDictionary:@{
+        @"persistent-apps": @[@{@"tile-type": @"file-tile", @"tile-data": @{
+            @"file-data": @{@"_CFURLString": source}
+        }}],
+        @"persistent-others": @[@{@"tile-type": @"recents-tile", @"tile-data": @{
+            @"list-type": @2, @"showas": @2
+        }}]
+    } replacingLayout:YES]);
+    assert([prefs.persistentApps.firstObject.path isEqualToString:expected]);
+    DKTileRecord *record = prefs.persistentOthers.firstObject;
+    assert(record.recentsListType == 2);
+    assert(record.showAs == DKStackShowAsGrid);
+    DKTileRecord *roundTrip = [DKTileRecord fromDictionary:[[DKTile tileFromRecord:record] toRecord].toDictionary];
+    assert(roundTrip.recentsListType == 2 && roundTrip.showAs == DKStackShowAsGrid);
+    assert([DKActions resolvedItemsForStackTile:[DKTile tileFromRecord:roundTrip]] != nil);
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSString *dir = (argc > 1)
@@ -648,6 +709,7 @@ int main(int argc, const char *argv[]) {
             : [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
         testPreferencesAndModel(dir);
+        testImportedRecentsAndLauncher();
     }
     return 0;
 }

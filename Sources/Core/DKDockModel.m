@@ -594,6 +594,16 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
     for (DKTileRecord *rec in self.preferences.persistentOthers) {
         DKTile *t = [DKTile tileFromRecord:rec];
         t.pinned = YES;
+        if (t.recentsListType > 0) {
+            __weak typeof(self) weakSelf = self;
+            t.recentApplicationURLsProvider = ^NSArray<NSURL *> *{
+                NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+                for (DKTile *recent in weakSelf.recentAppTiles) {
+                    if (recent.path.length > 0) [urls addObject:[NSURL fileURLWithPath:recent.path]];
+                }
+                return urls;
+            };
+        }
         [self.otherTiles addObject:t];
     }
 
@@ -601,6 +611,11 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
         [self syncRunningApplications];
     } else {
         [self recomposeTilesAndNotifyAnimate:NO];
+    }
+    [self refreshAllIcons];
+    // Recomposition already synchronizes folder watchers and guards on self.started.
+    if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
     }
 }
 

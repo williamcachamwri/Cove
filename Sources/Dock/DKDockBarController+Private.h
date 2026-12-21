@@ -214,6 +214,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, strong, nullable) id localMouseMonitor;
 @property (nonatomic, assign) BOOL autoHideRevealed;
 @property (nonatomic, assign) BOOL fullscreenActive;
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSNumber *, NSDictionary *> *fullscreenAXCache;
 @property (nonatomic, strong, nullable) NSTimer *fullscreenPollTimer;
 @property (nonatomic, assign) BOOL previewOpenFreeze;
 @property (nonatomic, assign) BOOL calendarPeekOpenFreeze;
