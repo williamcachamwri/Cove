@@ -713,6 +713,199 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleDefaultLight toStyle:DKIconAppearanceStyleClearLight] == NO);
     assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleTintedLight toStyle:DKIconAppearanceStyleTintedDark] == NO);
 
+    // macOS 14-27 capability-driven Era Profile, forced Dark Glass Floor, 1x/2x squircle insets,
+    // real Apple ISIcon Calendar & ISLayeredIcon Clock, 10-asset Trash pipeline, & adaptive badges
+    {
+        // 1. Era profile & default NSGlassTintAmount (0.0 on Classic/Tahoe 26, 0.5 on macOS 27)
+        assert([DKIconAppearanceMonitor eraForNativeGlass:NO systemIconAppearance:NO clearIconBlendMode:NO glassTintSetting:NO] == DKDockVisualEraClassic);
+        assert([DKIconAppearanceMonitor eraForNativeGlass:YES systemIconAppearance:YES clearIconBlendMode:NO glassTintSetting:NO] == DKDockVisualEraTahoe26);
+        assert([DKIconAppearanceMonitor eraForNativeGlass:YES systemIconAppearance:YES clearIconBlendMode:YES glassTintSetting:YES] == DKDockVisualEraMacOS27);
+        assert([DKIconAppearanceMonitor eraForNativeGlass:YES systemIconAppearance:YES clearIconBlendMode:YES glassTintSetting:NO] == DKDockVisualEraMacOS27);
+        assert(fabs([DKIconAppearanceMonitor defaultGlassTintAmountForEra:DKDockVisualEraClassic] - 0.0) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor defaultGlassTintAmountForEra:DKDockVisualEraTahoe26] - 0.0) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor defaultGlassTintAmountForEra:DKDockVisualEraMacOS27] - 0.5) < 1e-4);
+
+        // 2. Forced Dark Glass Floor for all 4 Clear/Tinted styles (Dock.app @ 0x10016a7f8: unsigned(style - 2) < 4)
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleClearLight] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleClearDark] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleTintedLight] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleTintedDark] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleDefaultLight] == NO);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleDefaultDark] == NO);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleClearLight darkDock:NO] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleTintedLight darkDock:NO] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleClearDark darkDock:NO] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleTintedDark darkDock:NO] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleDefaultLight darkDock:NO] == NO);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleDefaultLight darkDock:YES] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleDefaultDark darkDock:NO] == NO);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleDefaultDark darkDock:YES] == YES);
+
+        [testIconMon applyIconAppearanceTheme:4 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // ClearLight
+        assert(testIconMon.requiresDarkGlassBackground == YES);
+        [testIconMon applyIconAppearanceTheme:7 tintColorName:6 otherTintColor:NULL appearanceTheme:0]; // TintedLight
+        assert(testIconMon.requiresDarkGlassBackground == YES);
+        [testIconMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // DefaultLight
+        assert(testIconMon.requiresDarkGlassBackground == NO);
+
+        // 3. Exact 1x (0.09375) vs Retina 2x (0.09765625) live glass squircle inset (snapped to device pixels)
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:128.0 backingScale:1.0] - 12.0) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:128.0 backingScale:2.0] - 12.5) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:64.0 backingScale:1.0] - 6.0) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:64.0 backingScale:2.0] - 6.5) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:128.0 backingScale:0.0] - 12.5) < 1e-4);
+
+        // 4. Calendar & Clock live glass backdrop eligibility + native ISIcon/ISLayeredIcon rendering
+        [testIconMon applyIconAppearanceTheme:4 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // ClearLight
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindApplication bundleIdentifier:@"com.apple.iCal" isBroken:NO festiveFinder:NO] == YES);
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindApplication bundleIdentifier:@"com.apple.clock" isBroken:NO festiveFinder:NO] == YES);
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindTrash bundleIdentifier:nil isBroken:NO festiveFinder:NO] == NO);
+        [testIconMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // DefaultLight
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindApplication bundleIdentifier:@"com.apple.iCal" isBroken:NO festiveFinder:NO] == NO);
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindApplication bundleIdentifier:@"com.apple.clock" isBroken:NO festiveFinder:NO] == NO);
+
+        if (testIconMon.supportsSystemIconAppearance) {
+            [testIconMon applyIconAppearanceTheme:4 tintColorName:0 otherTintColor:NULL appearanceTheme:0];
+            NSImage *calGlassImg = [testIconMon calendarIconForDate:fixedDate size:128.0 forGlassBackdrop:YES];
+            NSImage *calMitImg = [testIconMon calendarIconForDate:fixedDate size:128.0 forGlassBackdrop:NO];
+            assert(calGlassImg != nil && calGlassImg.size.width >= 120.0);
+            assert(calMitImg != nil && calMitImg.size.width >= 120.0);
+
+            [testIconMon applyIconAppearanceTheme:2 tintColorName:0 otherTintColor:NULL appearanceTheme:1];
+            NSImage *clkNoSec = [testIconMon clockIconForDate:fixedDate size:128.0 showSecondHand:NO forGlassBackdrop:NO];
+            NSImage *clkWithSec = [testIconMon clockIconForDate:fixedDate size:128.0 showSecondHand:YES forGlassBackdrop:NO];
+            NSImage *clkGlass = [testIconMon clockIconForDate:fixedDate size:128.0 showSecondHand:NO forGlassBackdrop:YES];
+            assert(clkNoSec != nil && clkWithSec != nil && clkGlass != nil);
+            assert(clkGlass.size.width >= 120.0);
+        }
+
+        // 5. Full 10-asset Trash pipeline (s-trashfull-clear* + Rec.709 tinted paper inside untinted foreground basket)
+        NSString *modernTrashDir = [tempDir stringByAppendingPathComponent:@"dock-trash-modern"];
+        NSString *classicTrashDir = [tempDir stringByAppendingPathComponent:@"dock-trash-classic"];
+        [NSFileManager.defaultManager createDirectoryAtPath:modernTrashDir withIntermediateDirectories:YES attributes:nil error:nil];
+        [NSFileManager.defaultManager createDirectoryAtPath:classicTrashDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+        NSArray<NSString *> *modernAssets = @[
+            @"s-trashempty@2x.png", @"s-trashempty2@2x.png",
+            @"s-trashfull@2x.png", @"s-trashfull2@2x.png",
+            @"s-trashfull-clear@2x.png", @"s-trashfull-clear2@2x.png",
+            @"s-trashfull-background@2x.png",
+            @"s-trashfull-foreground@2x.png", @"s-trashfull-foreground2@2x.png"
+        ];
+        NSArray<NSString *> *classicAssets = @[
+            @"trashempty@2x.png", @"trashempty2@2x.png",
+            @"trashfull@2x.png", @"trashfull2@2x.png"
+        ];
+        NSData *tinyPNG = [[NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [NSColor.grayColor setFill];
+            NSRectFill(r);
+            return YES;
+        }] TIFFRepresentation];
+        NSBitmapImageRep *tinyRep = [NSBitmapImageRep imageRepWithData:tinyPNG];
+        NSData *pngBytes = [tinyRep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        assert(pngBytes.length > 0);
+        for (NSString *fn in modernAssets) {
+            [pngBytes writeToFile:[modernTrashDir stringByAppendingPathComponent:fn] atomically:YES];
+        }
+        for (NSString *fn in classicAssets) {
+            [pngBytes writeToFile:[classicTrashDir stringByAppendingPathComponent:fn] atomically:YES];
+        }
+
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:NO style:DKIconAppearanceStyleTintedLight darkAppearance:NO] lastPathComponent] isEqualToString:@"s-trashempty@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:NO style:DKIconAppearanceStyleTintedDark darkAppearance:YES] lastPathComponent] isEqualToString:@"s-trashempty2@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:YES style:DKIconAppearanceStyleClearLight darkAppearance:NO] lastPathComponent] isEqualToString:@"s-trashfull-clear@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:YES style:DKIconAppearanceStyleClearDark darkAppearance:YES] lastPathComponent] isEqualToString:@"s-trashfull-clear2@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:YES style:DKIconAppearanceStyleDefaultLight darkAppearance:NO] lastPathComponent] isEqualToString:@"s-trashfull@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:YES style:DKIconAppearanceStyleDefaultDark darkAppearance:YES] lastPathComponent] isEqualToString:@"s-trashfull2@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:classicTrashDir full:NO style:DKIconAppearanceStyleDefaultLight darkAppearance:NO] lastPathComponent] isEqualToString:@"trashempty@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:classicTrashDir full:YES style:DKIconAppearanceStyleDefaultDark darkAppearance:YES] lastPathComponent] isEqualToString:@"trashfull2@2x.png"]);
+
+        // Synthetic Rec.709 tinted paper + untinted white foreground basket verification
+        NSImage *paperBg = [NSImage imageWithSize:NSMakeSize(128, 128) flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [[NSColor colorWithSRGBRed:0.65 green:0.65 blue:0.65 alpha:1.0] setFill];
+            NSRectFill(NSInsetRect(r, 24, 24));
+            return YES;
+        }];
+        NSImage *basketFg = [NSImage imageWithSize:NSMakeSize(128, 128) flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [[NSColor colorWithSRGBRed:0.95 green:0.95 blue:0.95 alpha:1.0] setFill];
+            NSRectFill(NSMakeRect(0, 0, r.size.width, 20)); // untinted bottom basket rim
+            return YES;
+        }];
+        NSColor *vividBlue = [NSColor colorWithSRGBRed:0.05 green:0.42 blue:1.0 alpha:1.0];
+        NSImage *tintedTrash = [DKTrashMonitor tintedTrashPaperFromBackground:paperBg
+                                                                   foreground:basketFg
+                                                                    tintColor:vividBlue
+                                                               darkAppearance:NO];
+        assert(tintedTrash != nil);
+        unsigned char paperPx[4] = {0}, rimPx[4] = {0};
+        sampleRGB(tintedTrash, 128, 128, paperPx); // center: tinted paper
+        sampleRGB(tintedTrash, 128, 244, rimPx);   // bottom rim (y flipped in CG bitmap): untinted neutral foreground
+        assert((int)paperPx[2] - (int)paperPx[0] > 35); // paper tinted strongly blue
+        assert(abs((int)rimPx[0] - (int)rimPx[2]) < 15 && rimPx[0] > 210); // foreground basket stays neutral bright!
+
+        NSImage *dirTintedTrash = [DKTrashMonitor trashIconInDirectory:modernTrashDir
+                                                                  full:YES
+                                                                 style:DKIconAppearanceStyleTintedLight
+                                                             tintColor:vividBlue
+                                                        darkAppearance:NO];
+        assert(dirTintedTrash != nil);
+
+        // 6. Adaptive ECStatusLabelLayer badge colors across all 6 styles + IncreaseContrast/ReduceTransparency
+        NSColor *txtCol = nil;
+        NSColor *defBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleDefaultLight
+                                                                 tintColor:nil
+                                                            darkAppearance:NO
+                                                              highContrast:NO
+                                                        reduceTransparency:NO
+                                                              outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(defBg.redComponent > 0.90 && defBg.greenComponent < 0.35 && defBg.blueComponent < 0.30);
+        assert([[txtCol colorUsingColorSpace:NSColorSpace.sRGBColorSpace] redComponent] > 0.95);
+
+        NSColor *clrBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleClearLight
+                                                                 tintColor:nil
+                                                            darkAppearance:NO
+                                                              highContrast:NO
+                                                        reduceTransparency:NO
+                                                              outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(clrBg.redComponent > 0.90 && clrBg.greenComponent > 0.90 && clrBg.blueComponent > 0.90);
+        assert([[txtCol colorUsingColorSpace:NSColorSpace.sRGBColorSpace] redComponent] < 0.25);
+
+        NSColor *tintLightBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleTintedLight
+                                                                       tintColor:vividBlue
+                                                                  darkAppearance:NO
+                                                                    highContrast:NO
+                                                              reduceTransparency:NO
+                                                                    outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        NSColor *tintLightTxt = [txtCol colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(tintLightBg.redComponent >= 0.89 && tintLightBg.blueComponent > tintLightBg.redComponent);
+        assert(tintLightTxt.blueComponent > tintLightTxt.redComponent && tintLightTxt.redComponent < 0.25);
+
+        NSColor *tintDarkBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleTintedDark
+                                                                      tintColor:vividBlue
+                                                                 darkAppearance:YES
+                                                                   highContrast:NO
+                                                             reduceTransparency:NO
+                                                                   outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(tintDarkBg.blueComponent > tintDarkBg.redComponent && tintDarkBg.blueComponent > 0.95);
+        assert([[txtCol colorUsingColorSpace:NSColorSpace.sRGBColorSpace] redComponent] > 0.95);
+
+        NSColor *hcLightBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleDefaultLight
+                                                                     tintColor:nil
+                                                                darkAppearance:NO
+                                                                  highContrast:YES
+                                                            reduceTransparency:NO
+                                                                  outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(hcLightBg.redComponent > 0.95 && hcLightBg.greenComponent < 0.30 && hcLightBg.alphaComponent > 0.99);
+
+        NSColor *rtDarkBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleDefaultDark
+                                                                    tintColor:nil
+                                                               darkAppearance:YES
+                                                                 highContrast:NO
+                                                           reduceTransparency:YES
+                                                                 outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(rtDarkBg.redComponent > 0.80 && rtDarkBg.redComponent < 0.88 && rtDarkBg.greenComponent < 0.02 && rtDarkBg.alphaComponent > 0.99);
+    }
+
     CGImageRef cgA = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:YES];
     CGImageRef cgB = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:YES];
     assert(cgA != NULL && cgB != NULL && cgA == cgB); // Canonical NSCache hit!

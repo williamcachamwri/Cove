@@ -74,23 +74,28 @@ int main(int argc, const char *argv[]) {
         if (!expectedNativeGlass) {
             NSUInteger materialIndex = NSNotFound;
             NSUInteger rimIndex = NSNotFound;
+            NSUInteger visibleBorderRims = 0;
             for (NSUInteger i = 0; i < glass.subviews.count; ++i) {
                 NSView *subview = glass.subviews[i];
                 if ([subview isKindOfClass:NSVisualEffectView.class]) materialIndex = i;
                 for (CALayer *layer in subview.layer.sublayers) {
-                    if ([layer isKindOfClass:CAGradientLayer.class] && !layer.hidden) {
+                    if (!layer.hidden && layer.borderWidth >= 0.5) {
                         assert([subview hitTest:NSMakePoint(12.0, 12.0)] == nil);
                         rimIndex = i;
+                        visibleBorderRims++;
                     }
                 }
             }
             assert(materialIndex != NSNotFound && rimIndex != NSNotFound && rimIndex > materialIndex);
-            // Classic macOS 14/15 floor has soft elevation shadow with rounded shadowPath; tooltip pill does not.
-            assert(glass.layer.shadowOpacity > 0.0f && glass.layer.shadowPath != NULL);
+            assert(visibleBorderRims >= 2); // Exact macOS 14/15 FloorLayer _outerRimLayer + _innerRimLayer
+            // Classic macOS 14/15 floor has exact FloorLayer shadow (opacity=0.25, radius=20.0); tooltip pill does not.
+            assert(fabs(glass.layer.shadowOpacity - 0.25f) < 0.01f);
+            assert(fabs(glass.layer.shadowRadius - 20.0) < 0.01);
+            assert(glass.layer.shadowPath != NULL);
             glass.glassStyle = DKGlassStyleTooltipPill;
             assert(glass.layer.shadowOpacity == 0.0f && glass.layer.shadowPath == NULL);
             glass.glassStyle = DKGlassStyleDockFloor;
-            assert(glass.layer.shadowOpacity > 0.0f && glass.layer.shadowPath != NULL);
+            assert(fabs(glass.layer.shadowOpacity - 0.25f) < 0.01f && glass.layer.shadowPath != NULL);
         }
         printf("  DKGlassFloorView nativeGlass=%d opticsTuned=%d\n", glass.usesNativeGlassEffectView, glass.opticsTuned);
 
@@ -1656,6 +1661,135 @@ int main(int argc, const char *argv[]) {
                     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
                     [ctrl.weatherMonitor injectTestSnapshot:nil];
                     printf("  Weather engine (Open-Meteo/WMO/thermal), Liquid Glass Pill, 2-column Popover & 4-pill compression tests passed\n");
+                }
+
+                // 28. Verify macOS 14-27 parity: forced Dark Glass Floor, era-calibrated tooltip & Stack Grid,
+                //     CAFilter multiplyColor press-darken (regular + live glass), & exact separator span
+                {
+                    // 28a. Era-calibrated DKLabelWindow tooltip dimensions & corner radius
+                    assert(fabs([DKLabelWindow minimumHeightForNativeGlass:YES] - 26.0) < 1e-4);
+                    assert(fabs([DKLabelWindow minimumHeightForNativeGlass:NO] - 24.0) < 1e-4);
+                    assert(fabs([DKLabelWindow preferredCornerRadiusForHeight:26.0 hasSubtitle:NO nativeGlass:YES] - 13.0) < 1e-4);
+                    assert(fabs([DKLabelWindow preferredCornerRadiusForHeight:24.0 hasSubtitle:NO nativeGlass:NO] - 4.0) < 1e-4);
+
+                    // 28b. CAFilter kCAFilterMultiplyColor(0.4) press-darken on DKTileLayer (zero opacity fade)
+                    DKTileLayer *pressProbe = [[DKTileLayer alloc] init];
+                    [pressProbe setPressedDimmed:YES animated:NO];
+                    assert(pressProbe.pressed == YES);
+                    if (NSClassFromString(@"CAFilter") != Nil) {
+                        assert(pressProbe.imageLayer.filters.count == 1);
+                        assert([[pressProbe.imageLayer.filters.firstObject valueForKey:@"name"] isEqualToString:@"darken"]);
+                        assert(fabs(pressProbe.imageLayer.opacity - 1.0f) < 1e-4);
+                    }
+                    [pressProbe setPressedDimmed:NO animated:NO];
+                    assert(pressProbe.pressed == NO);
+                    assert(pressProbe.imageLayer.filters.count == 0);
+
+                    // 28c. Live glass icon appIconPressed applies CAFilter even if set before foreground image
+                    DKGlassFloorView *pressGlass = [[DKGlassFloorView alloc] initWithFrame:NSMakeRect(0, 0, 48, 48)];
+                    pressGlass.glassStyle = DKGlassStyleAppIcon;
+                    pressGlass.appIconPressed = YES;
+                    CGColorSpaceRef pcs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                    CGContextRef pctx = CGBitmapContextCreate(NULL, 32, 32, 8, 32 * 4, pcs,
+                                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                    CGContextSetRGBFillColor(pctx, 1.0, 1.0, 1.0, 1.0);
+                    CGContextFillRect(pctx, CGRectMake(0, 0, 32, 32));
+                    CGImageRef pImg = CGBitmapContextCreateImage(pctx);
+                    CGContextRelease(pctx);
+                    CGColorSpaceRelease(pcs);
+                    [pressGlass setAppIconForegroundImage:pImg compositingFilter:nil allowsColorMatching:YES prefersHighDynamic:NO iconPadding:4.0];
+                    NSView *pressFg = nil;
+                    for (NSView *sv in pressGlass.subviews) {
+                        if (sv.layer.contents != nil) { pressFg = sv; break; }
+                    }
+                    assert(pressFg != nil);
+                    if (NSClassFromString(@"CAFilter") != Nil) {
+                        assert(pressFg.layer.filters.count == 1);
+                        assert([[pressFg.layer.filters.firstObject valueForKey:@"name"] isEqualToString:@"darken"]);
+                    }
+                    pressGlass.appIconPressed = NO;
+                    assert(pressFg.layer.filters.count == 0);
+                    CGImageRelease(pImg);
+
+                    // 28d. Exact Dock.app separator length: floorThickness - 2 * ceil(floorThickness * 0.125)
+                    DKTileLayer *sepLayer = [[DKTileLayer alloc] init];
+                    sepLayer.isSeparator = YES;
+                    sepLayer.floorThickness = 72.0;
+                    [sepLayer layoutForTileRect:CGRectMake(0, 0, 16, 60)
+                                      tileInset:2.0
+                                   baseTileSize:56.0f
+                                    orientation:DKOrientationBottom
+                                 darkAppearance:YES
+                                          scale:2.0];
+                    CGFloat expectedSepH = 72.0 - 2.0 * ceil(72.0 * 0.125); // 72 - 18 = 54pt
+                    assert(fabs(CGRectGetHeight(sepLayer.separatorLineLayer.frame) - expectedSepH) < 0.5);
+
+                    // 28e. Forced Dark Glass Floor when ClearLight / TintedLight is active under Light Mode
+                    if (expectedNativeGlass) {
+                        DKIconAppearanceMonitor *iMon = DKIconAppearanceMonitor.sharedMonitor;
+                        NSAppearance *savedWinApp = ctrl.dockWindow.appearance;
+                        BOOL savedDark = model.darkAppearance;
+                        ctrl.dockWindow.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+                        model.darkAppearance = NO;
+                        [iMon applyIconAppearanceTheme:4 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // ClearLight
+                        [ctrl relayoutImmediate];
+                        assert(ctrl.floorView.darkAppearance == YES);
+                        [iMon applyIconAppearanceTheme:7 tintColorName:6 otherTintColor:NULL appearanceTheme:0]; // TintedLight
+                        [ctrl relayoutImmediate];
+                        assert(ctrl.floorView.darkAppearance == YES);
+                        [iMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // DefaultLight
+                        [ctrl relayoutImmediate];
+                        assert(ctrl.floorView.darkAppearance == NO);
+                        ctrl.dockWindow.appearance = savedWinApp;
+                        model.darkAppearance = savedDark;
+                        [iMon refreshNow];
+                        [ctrl relayoutImmediate];
+                    }
+
+                    // 28f. Stack Grid panel uses DKGlassFloorView (r=26pt) on macOS 26/27 & NSVisualEffectView (r=16pt) on 14/15
+                    NSString *gridTmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cove-grid-glass-%@", NSUUID.UUID.UUIDString]];
+                    [NSFileManager.defaultManager createDirectoryAtPath:gridTmp withIntermediateDirectories:YES attributes:nil error:nil];
+                    [@"sample" writeToFile:[gridTmp stringByAppendingPathComponent:@"doc.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                    DKTileRecord *gRec = [[DKTileRecord alloc] init];
+                    gRec.kind = DKTileKindFolder;
+                    gRec.path = gridTmp;
+                    gRec.label = @"GridGlass";
+                    gRec.showAs = DKStackShowAsGrid;
+                    DKTile *gTile = [DKTile tileFromRecord:gRec];
+                    [ctrl.stackController openStackForTile:gTile
+                                          anchorScreenRect:NSMakeRect(NSMaxX(sc.visibleFrame) - 120.0, sc.visibleFrame.origin.y + 8.0, 56.0, 56.0)
+                                               orientation:DKOrientationBottom
+                                                    screen:sc
+                                             pinnedByClick:YES];
+                    assert(ctrl.stackController.isExpanded == YES);
+                    NSWindow *gridWin = nil;
+                    NSRect gpFrame = ctrl.stackController.panelFrame;
+                    for (NSWindow *w in NSApp.windows) {
+                        if (fabs(NSMinX(w.frame) - NSMinX(gpFrame)) < 1.0 &&
+                            fabs(NSWidth(w.frame) - NSWidth(gpFrame)) < 1.0 &&
+                            fabs(NSHeight(w.frame) - NSHeight(gpFrame)) < 1.0) {
+                            gridWin = w;
+                            break;
+                        }
+                    }
+                    assert(gridWin != nil);
+                    BOOL foundExpectedGridBg = NO;
+                    for (NSView *sv in gridWin.contentView.subviews) {
+                        if (expectedNativeGlass && [sv isKindOfClass:DKGlassFloorView.class]) {
+                            DKGlassFloorView *gv = (DKGlassFloorView *)sv;
+                            assert(gv.glassStyle == DKGlassStyleLiquidSquircle);
+                            assert(fabs(gv.cornerRadius - 26.0) < 0.1);
+                            foundExpectedGridBg = YES;
+                        } else if (!expectedNativeGlass && [sv isKindOfClass:NSVisualEffectView.class]) {
+                            assert(fabs(sv.layer.cornerRadius - 16.0) < 0.1);
+                            foundExpectedGridBg = YES;
+                        }
+                    }
+                    assert(foundExpectedGridBg == YES);
+                    [ctrl.stackController dismissAnimated:NO];
+                    [NSFileManager.defaultManager removeItemAtPath:gridTmp error:nil];
+
+                    printf("  macOS 14-27 parity tests passed (Dark Glass Floor, tooltips, Stack Grid r=26, multiplyColor press, separator span)\n");
                 }
 
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");
