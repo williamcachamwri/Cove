@@ -213,6 +213,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
         _showWindowPreviews = YES;
         _showDropShelf = YES;
         _stackHoverToOpen = YES;
+        _showBezelHUD = YES;
         _appGroupStyle = DKAppGroupOpenStyleGlassGrid;
         _festiveFinderIcon = YES;
         _hasCompletedOnboarding = NO;
@@ -339,6 +340,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     if ([d objectForKey:@"show-window-previews"]) self.showWindowPreviews = [d boolForKey:@"show-window-previews"];
     if ([d objectForKey:@"show-drop-shelf"]) self.showDropShelf = [d boolForKey:@"show-drop-shelf"];
     if ([d objectForKey:@"stack-hover-to-open"]) self.stackHoverToOpen = [d boolForKey:@"stack-hover-to-open"];
+    if ([d objectForKey:@"show-bezel-hud"]) self.showBezelHUD = [d boolForKey:@"show-bezel-hud"];
     if ([d objectForKey:@"app-group-style"]) {
         NSInteger st = [d integerForKey:@"app-group-style"];
         self.appGroupStyle = (st == DKAppGroupOpenStyleRadialArc) ? DKAppGroupOpenStyleRadialArc : DKAppGroupOpenStyleGlassGrid;
@@ -427,6 +429,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     [d setBool:self.showWindowPreviews forKey:@"show-window-previews"];
     [d setBool:self.showDropShelf forKey:@"show-drop-shelf"];
     [d setBool:self.stackHoverToOpen forKey:@"stack-hover-to-open"];
+    [d setBool:self.showBezelHUD forKey:@"show-bezel-hud"];
     [d setInteger:self.appGroupStyle forKey:@"app-group-style"];
     [d setBool:self.festiveFinderIcon forKey:@"festive-finder-icon"];
     [d setBool:self.hasCompletedOnboarding forKey:@"has-completed-onboarding"];

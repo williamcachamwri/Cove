@@ -62,6 +62,7 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) BOOL showWindowPreviews;    // Hover live Exposé window thumbnail strip above running apps
 @property (nonatomic, assign) BOOL showDropShelf;         // Transient Liquid Glass drag-and-drop shelf near Dock
 @property (nonatomic, assign) BOOL stackHoverToOpen;      // Open folder Smart Stacks on hover dwell in addition to click
+@property (nonatomic, assign) BOOL showBezelHUD;          // Dock-anchored Liquid Glass Volume / Brightness / Backlight HUD
 @property (nonatomic, assign) DKAppGroupOpenStyle appGroupStyle; // Default open style for App Groups (Glass Grid vs Radial Arc)
 @property (nonatomic, assign) BOOL festiveFinderIcon;     // Christmas Santa hat & knit scarf overlay on Finder Dock icon
 @property (nonatomic, assign) BOOL hasCompletedOnboarding; // Guided first-launch tour completed
