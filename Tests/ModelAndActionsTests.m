@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <assert.h>
 #import <stdio.h>
+#import <sys/stat.h>
 #import "DKPreferences.h"
 #import "DKIconAppearanceMonitor.h"
 #import "DKTrashMonitor.h"
@@ -1301,6 +1302,118 @@ static void testTrashDropAndAntiTrashAppGroup(NSString *tempDir) {
     assert(hp2.bezelHUDLiveMic == NO);
     assert(hp2.bezelHUDDownloadsActivity == YES);
     [NSUserDefaults.standardUserDefaults removePersistentDomainForName:hudSuite];
+
+    // 4. Realtime Trash monitoring across macOS 14-27 (TCC-denied chmod 0111 kernel metadata probe,
+    //    live VNODE empty->full->empty transitions, stale com.apple.dock reconciliation & 14-27 icon assets)
+    {
+        NSString *rtTrash = [tempDir stringByAppendingPathComponent:[NSString stringWithFormat:@"rt-trash-%@", NSUUID.UUID.UUIDString]];
+        NSFileManager *fm = NSFileManager.defaultManager;
+        [fm createDirectoryAtPath:rtTrash withIntermediateDirectories:YES attributes:nil error:nil];
+
+        // 4a. Kernel metadata probe (getattrlist ATTR_DIR_ENTRYCOUNT) on unreadable chmod 0111 directory (simulates no-FDA ~/.Trash)
+        NSString *dsFile = [rtTrash stringByAppendingPathComponent:@".DS_Store"];
+        NSString *locFile = [rtTrash stringByAppendingPathComponent:@".localized"];
+        NSString *realFile = [rtTrash stringByAppendingPathComponent:@"deleted-photo.png"];
+
+        BOOL readable = NO;
+        chmod(rtTrash.fileSystemRepresentation, 0111);
+        assert([DKTrashMonitor probeDirectoryHasTrashItemsAtPath:rtTrash readable:&readable] == NO && readable == YES);
+
+        chmod(rtTrash.fileSystemRepresentation, 0700);
+        [@"meta" writeToFile:dsFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [@"loc" writeToFile:locFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        chmod(rtTrash.fileSystemRepresentation, 0111);
+        assert([DKTrashMonitor probeDirectoryHasTrashItemsViaKernelMetadataAtPath:rtTrash readable:&readable] == NO && readable == YES);
+        assert([DKTrashMonitor probeDirectoryHasTrashItemsAtPath:rtTrash readable:&readable] == NO && readable == YES);
+
+        chmod(rtTrash.fileSystemRepresentation, 0700);
+        [@"payload" writeToFile:realFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        chmod(rtTrash.fileSystemRepresentation, 0111);
+        assert([DKTrashMonitor probeDirectoryHasTrashItemsViaKernelMetadataAtPath:rtTrash readable:&readable] == YES && readable == YES);
+        assert([DKTrashMonitor probeDirectoryHasTrashItemsAtPath:rtTrash readable:&readable] == YES && readable == YES);
+
+        chmod(rtTrash.fileSystemRepresentation, 0700);
+        [fm removeItemAtPath:realFile error:nil];
+        chmod(rtTrash.fileSystemRepresentation, 0111);
+        assert([DKTrashMonitor probeDirectoryHasTrashItemsViaKernelMetadataAtPath:rtTrash readable:&readable] == NO && readable == YES);
+        chmod(rtTrash.fileSystemRepresentation, 0700);
+
+        // 4b. Reconciliation truth table: local beats stale com.apple.dock, yet fresh external rise still surfaces
+        BOOL extOut = NO;
+        // Local full beats stale dockPref=NO
+        assert([DKTrashMonitor reconcileTrashFullWithLocalFull:YES allLocalReadable:YES hadLocalFullPrev:NO
+                                                  dockPrefFull:NO dockPrefValid:YES prevDockPrefFull:NO prevDockPrefValid:YES
+                                              prevExternalFull:NO outExternalFull:&extOut] == YES && extOut == NO);
+        // Local just emptied (YES -> NO) beats stale dockPref=YES immediately (0ms!)
+        assert([DKTrashMonitor reconcileTrashFullWithLocalFull:NO allLocalReadable:YES hadLocalFullPrev:YES
+                                                  dockPrefFull:YES dockPrefValid:YES prevDockPrefFull:YES prevDockPrefValid:YES
+                                              prevExternalFull:NO outExternalFull:&extOut] == NO && extOut == NO);
+        // Cold start with verified empty local Trash ignores stale dockPref=YES
+        assert([DKTrashMonitor reconcileTrashFullWithLocalFull:NO allLocalReadable:YES hadLocalFullPrev:NO
+                                                  dockPrefFull:YES dockPrefValid:YES prevDockPrefFull:NO prevDockPrefValid:NO
+                                              prevExternalFull:NO outExternalFull:&extOut] == NO && extOut == NO);
+        // Fresh external/FileProvider Trash rise (dockPref NO -> YES while local empty) surfaces YES until dockPref clears
+        assert([DKTrashMonitor reconcileTrashFullWithLocalFull:NO allLocalReadable:YES hadLocalFullPrev:NO
+                                                  dockPrefFull:YES dockPrefValid:YES prevDockPrefFull:NO prevDockPrefValid:YES
+                                              prevExternalFull:NO outExternalFull:&extOut] == YES && extOut == YES);
+        assert([DKTrashMonitor reconcileTrashFullWithLocalFull:NO allLocalReadable:YES hadLocalFullPrev:NO
+                                                  dockPrefFull:NO dockPrefValid:YES prevDockPrefFull:YES prevDockPrefValid:YES
+                                              prevExternalFull:YES outExternalFull:&extOut] == NO && extOut == NO);
+        // Unreadable local Trash falls back cleanly to com.apple.dock trash-full
+        assert([DKTrashMonitor reconcileTrashFullWithLocalFull:NO allLocalReadable:NO hadLocalFullPrev:NO
+                                                  dockPrefFull:YES dockPrefValid:YES prevDockPrefFull:NO prevDockPrefValid:NO
+                                              prevExternalFull:NO outExternalFull:&extOut] == YES);
+
+        // 4c. Live VNODE realtime delivery (empty -> full -> empty without manual refreshNow!)
+        DKTrashMonitor *rtMon = [[DKTrashMonitor alloc] initWithTrashPath:rtTrash readSystemDockFlag:NO];
+        __block NSMutableArray<NSNumber *> *transitions = [NSMutableArray array];
+        rtMon.onChange = ^(BOOL isFull) {
+            [transitions addObject:@(isFull)];
+        };
+        [rtMon start];
+        assert(rtMon.isTrashFull == NO);
+        assert(transitions.count == 1 && transitions.lastObject.boolValue == NO);
+
+        // Drop a file into monitored Trash -> VNODE must flip to YES in realtime (< 300ms)
+        [@"live item" writeToFile:realFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSDate *deadlineFull = [NSDate dateWithTimeIntervalSinceNow:0.5];
+        while (!rtMon.isTrashFull && [deadlineFull timeIntervalSinceNow] > 0) {
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        assert(rtMon.isTrashFull == YES);
+        assert(transitions.lastObject.boolValue == YES);
+
+        // Empty monitored Trash (leaving .DS_Store & .localized) -> VNODE must flip to NO in realtime (< 300ms)
+        [fm removeItemAtPath:realFile error:nil];
+        NSDate *deadlineEmpty = [NSDate dateWithTimeIntervalSinceNow:0.5];
+        while (rtMon.isTrashFull && [deadlineEmpty timeIntervalSinceNow] > 0) {
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        assert(rtMon.isTrashFull == NO);
+        assert(transitions.lastObject.boolValue == NO);
+        [rtMon stop];
+
+        // 4d. Verify macOS 14/15 classic & macOS 26/27 Solarium Trash asset resolution across empty/full
+        NSString *res14 = [tempDir stringByAppendingPathComponent:@"dock14-res"];
+        NSString *res26 = [tempDir stringByAppendingPathComponent:@"dock26-res"];
+        [fm createDirectoryAtPath:res14 withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm createDirectoryAtPath:res26 withIntermediateDirectories:YES attributes:nil error:nil];
+        for (NSString *f in @[@"trashempty@2x.png", @"trashempty2@2x.png", @"trashfull@2x.png", @"trashfull2@2x.png"]) {
+            [@"x" writeToFile:[res14 stringByAppendingPathComponent:f] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+        for (NSString *f in @[@"s-trashempty@2x.png", @"s-trashempty2@2x.png", @"s-trashfull@2x.png", @"s-trashfull2@2x.png", @"s-trashfull-clear2@2x.png"]) {
+            [@"x" writeToFile:[res26 stringByAppendingPathComponent:f] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:res14 full:NO darkAppearance:NO] lastPathComponent] isEqualToString:@"trashempty@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:res14 full:YES darkAppearance:YES] lastPathComponent] isEqualToString:@"trashfull2@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:res26 full:NO darkAppearance:YES] lastPathComponent] isEqualToString:@"s-trashempty2@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:res26 full:YES darkAppearance:YES] lastPathComponent] isEqualToString:@"s-trashfull2@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:res26 full:YES style:DKIconAppearanceStyleClearDark darkAppearance:YES] lastPathComponent] isEqualToString:@"s-trashfull-clear2@2x.png"]);
+
+        [fm removeItemAtPath:rtTrash error:nil];
+        [fm removeItemAtPath:res14 error:nil];
+        [fm removeItemAtPath:res26 error:nil];
+    }
 
     printf("TrashDropAndAntiTrashAppGroupTests: ALL PASSED\n");
 }

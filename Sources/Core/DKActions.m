@@ -686,6 +686,8 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }
 
     if (tile.kind == DKTileKindTrash) {
+        // Probe live Trash state right before constructing the menu so Empty Trash is always accurate in realtime.
+        [self.model.trashMonitor refreshNow];
         // Exact DockMenus.plist "trash": 1000 OPEN, 2000 sep, 1001 EMPTY_TRASH
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Open", nil) tag:DKMenuCommandOpen keyEquivalent:@"" alternate:NO]];
         [menu addItem:NSMenuItem.separatorItem];
@@ -1817,6 +1819,9 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
                         }
                     }
                     [s.model.trashMonitor refreshNow];
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                        [weakSelf.model.trashMonitor refreshNow];
+                    });
                     [s.model checkBrokenPinnedTiles];
                 } else if (playSound) {
                     NSBeep();
@@ -1932,7 +1937,10 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                 OSStatus aeErr = DKSendFinderEmptyTrashAppleEvent(askConfirm, dispID);
                 if (aeErr == noErr) {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                        [weakSelf.model.trashMonitor refreshNow];
+                    });
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(750 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
                         [weakSelf.model.trashMonitor refreshNow];
                     });
                     return;

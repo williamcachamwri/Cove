@@ -17,6 +17,24 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)recoverAfterSystemWake;
 - (BOOL)refreshNow;
 
+// Real-time Trash directory emptiness probes (works across macOS 14-27 even without Full Disk Access
+// via Darwin kernel VFS getattrlist(ATTR_DIR_ENTRYCOUNT) / APFS stat minus .DS_Store & .localized).
++ (BOOL)probeDirectoryHasTrashItemsAtPath:(NSString *)dirPath readable:(BOOL * _Nullable)outReadable;
++ (BOOL)probeDirectoryHasTrashItemsViaKernelMetadataAtPath:(NSString *)dirPath readable:(BOOL * _Nullable)outReadable;
+
+// Reconciles real local Trash inspection with com.apple.dock's aggregate trash-full flag so
+// local delete/empty never lags behind or sticks on stale CFPreferences while still surfacing
+// fresh external/FileProvider Trash transitions.
++ (BOOL)reconcileTrashFullWithLocalFull:(BOOL)localFull
+                       allLocalReadable:(BOOL)allLocalReadable
+                       hadLocalFullPrev:(BOOL)hadLocalFullPrev
+                           dockPrefFull:(BOOL)dockPrefFull
+                          dockPrefValid:(BOOL)dockPrefValid
+                       prevDockPrefFull:(BOOL)prevDockPrefFull
+                      prevDockPrefValid:(BOOL)prevDockPrefValid
+                       prevExternalFull:(BOOL)prevExternalFull
+                        outExternalFull:(BOOL * _Nullable)outExternalFull;
+
 // Resolves the native Dock.app Trash asset path inside resourcesDir
 // (macOS 14/15 trash*2 vs macOS 26/27 s-trash*2, plus s-trashfull-clear* in Clear modes).
 + (nullable NSString *)resolvedTrashIconPathInDirectory:(NSString *)resourcesDir

@@ -1,8 +1,18 @@
 #import "DKTrashMonitor.h"
 #import "DKIconAppearanceMonitor.h"
 #import <CoreImage/CoreImage.h>
+#import <errno.h>
 #import <fcntl.h>
+#import <string.h>
+#import <sys/attr.h>
+#import <sys/mount.h>
+#import <sys/stat.h>
 #import <unistd.h>
+
+typedef struct __attribute__((packed)) {
+    uint32_t length;
+    uint32_t entryCount;
+} DKDirEntryCountBuf;
 
 @interface DKTrashMonitor ()
 @property (nonatomic, copy) NSString *trashPath;
@@ -11,8 +21,14 @@
 @property (nonatomic, assign, readwrite) BOOL trashFull;
 @property (nonatomic, assign) int trashFD;
 @property (nonatomic, strong, nullable) dispatch_source_t vnodeSource;
+@property (nonatomic, strong, nullable) dispatch_source_t icloudVnodeSource;
 @property (nonatomic, strong, nullable) dispatch_source_t pollTimer;
 @property (nonatomic, assign) BOOL hasObservedState;
+@property (nonatomic, assign) BOOL lastLocalTrashFull;
+@property (nonatomic, assign) BOOL lastDockPrefTrashFull;
+@property (nonatomic, assign) BOOL hasObservedDockPref;
+@property (nonatomic, assign) BOOL externalTrashFull;
+@property (nonatomic, assign) NSUInteger settleGeneration;
 @end
 
 @implementation DKTrashMonitor
@@ -40,8 +56,19 @@
     [self stop];
 }
 
+- (BOOL)isMonitoringHomeTrash {
+    NSString *homeTrash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+    return self.readSystemDockFlag &&
+           [self.trashPath.stringByStandardizingPath isEqualToString:homeTrash.stringByStandardizingPath];
+}
+
+- (nullable NSString *)iCloudTrashPath {
+    if (![self isMonitoringHomeTrash]) return nil;
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Mobile Documents/com~apple~CloudDocs/.Trash"];
+}
+
 - (NSArray<NSString *> *)mountedVolumeTrashPaths {
-    if (!self.readSystemDockFlag || ![self.trashPath isEqualToString:[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]) return @[];
+    if (![self isMonitoringHomeTrash]) return @[];
     NSArray<NSURL *> *volumes = [NSFileManager.defaultManager
         mountedVolumeURLsIncludingResourceValuesForKeys:@[NSURLVolumeIsLocalKey]
                                                options:NSVolumeEnumerationSkipHiddenVolumes];
@@ -54,6 +81,234 @@
         [paths addObject:[[volume.path stringByAppendingPathComponent:@".Trashes"] stringByAppendingPathComponent:uid]];
     }
     return paths;
+}
+
++ (BOOL)probeDirectoryHasTrashItemsViaKernelMetadataAtPath:(NSString *)dirPath readable:(BOOL * _Nullable)outReadable {
+    if (outReadable) *outReadable = NO;
+    if (dirPath.length == 0) return NO;
+
+    const char *cpath = dirPath.fileSystemRepresentation;
+    if (!cpath || cpath[0] == '\0') return NO;
+
+    uint32_t entryCount = 0;
+    BOOL gotCount = NO;
+
+    // 1. Primary kernel VFS probe (works on macOS 14-27 APFS/HFS+ even without TCC Full Disk Access!)
+    struct attrlist al;
+    memset(&al, 0, sizeof(al));
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.dirattr = ATTR_DIR_ENTRYCOUNT;
+    DKDirEntryCountBuf buf;
+    memset(&buf, 0, sizeof(buf));
+    if (getattrlist(cpath, &al, &buf, sizeof(buf), FSOPT_NOFOLLOW) == 0 && buf.length >= sizeof(buf)) {
+        entryCount = buf.entryCount;
+        gotCount = YES;
+    } else if (errno == ENOENT) {
+        if (outReadable) *outReadable = YES;
+        return NO;
+    }
+
+    // 2. Fallback for filesystems where ATTR_DIR_ENTRYCOUNT is unsupported: APFS/HFS+ st_nlink - 2
+    if (!gotCount) {
+        struct stat st;
+        struct statfs sfs;
+        if (lstat(cpath, &st) == 0) {
+            if (!S_ISDIR(st.st_mode)) {
+                if (outReadable) *outReadable = YES;
+                return NO;
+            }
+            if (statfs(cpath, &sfs) == 0 &&
+                (strcmp(sfs.f_fstypename, "apfs") == 0 || strcmp(sfs.f_fstypename, "hfs") == 0) &&
+                st.st_nlink >= 2) {
+                entryCount = (uint32_t)(st.st_nlink - 2);
+                gotCount = YES;
+            }
+        } else if (errno == ENOENT) {
+            if (outReadable) *outReadable = YES;
+            return NO;
+        }
+    }
+
+    if (!gotCount) {
+        return NO;
+    }
+
+    if (outReadable) *outReadable = YES;
+    if (entryCount == 0) {
+        return NO;
+    }
+
+    // Subtract ignored Finder metadata files (.DS_Store and .localized).
+    // lstat() on individual metadata names succeeds on macOS 14-27 without TCC Full Disk Access.
+    uint32_t ignored = 0;
+    struct stat metaSt;
+    NSString *dsStore = [dirPath stringByAppendingPathComponent:@".DS_Store"];
+    if (lstat(dsStore.fileSystemRepresentation, &metaSt) == 0) {
+        ignored++;
+    }
+    NSString *localized = [dirPath stringByAppendingPathComponent:@".localized"];
+    if (lstat(localized.fileSystemRepresentation, &metaSt) == 0) {
+        ignored++;
+    }
+    return (entryCount > ignored);
+}
+
++ (BOOL)probeDirectoryHasTrashItemsAtPath:(NSString *)dirPath readable:(BOOL * _Nullable)outReadable {
+    if (outReadable) *outReadable = NO;
+    if (dirPath.length == 0) return NO;
+
+    NSError *err = nil;
+    NSArray<NSString *> *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dirPath error:&err];
+    if (!err && items != nil) {
+        if (outReadable) *outReadable = YES;
+        for (NSString *name in items) {
+            if (![name isEqualToString:@".DS_Store"] && ![name isEqualToString:@".localized"]) {
+                return YES;
+            }
+        }
+        return NO;
+    }
+
+    if (err && [err.domain isEqualToString:NSCocoaErrorDomain] && err.code == NSFileReadNoSuchFileError) {
+        if (outReadable) *outReadable = YES;
+        return NO;
+    }
+
+    // Without Full Disk Access, contentsOfDirectoryAtPath:~/.Trash returns EPERM on macOS 14-27.
+    // Query exact directory entry count directly via Darwin kernel VFS metadata (0ms, zero TCC).
+    return [self probeDirectoryHasTrashItemsViaKernelMetadataAtPath:dirPath readable:outReadable];
+}
+
++ (BOOL)reconcileTrashFullWithLocalFull:(BOOL)localFull
+                       allLocalReadable:(BOOL)allLocalReadable
+                       hadLocalFullPrev:(BOOL)hadLocalFullPrev
+                           dockPrefFull:(BOOL)dockPrefFull
+                          dockPrefValid:(BOOL)dockPrefValid
+                       prevDockPrefFull:(BOOL)prevDockPrefFull
+                      prevDockPrefValid:(BOOL)prevDockPrefValid
+                       prevExternalFull:(BOOL)prevExternalFull
+                        outExternalFull:(BOOL * _Nullable)outExternalFull {
+    if (localFull) {
+        if (outExternalFull) *outExternalFull = NO;
+        return YES;
+    }
+
+    if (allLocalReadable) {
+        // Local Trash just transitioned FULL -> EMPTY: drop to empty immediately in realtime
+        // without waiting for com.apple.dock's delayed/stale trash-full preference flush.
+        if (hadLocalFullPrev) {
+            if (outExternalFull) *outExternalFull = NO;
+            return NO;
+        }
+        // Honor a fresh NO -> YES transition from com.apple.dock while all local Trashes remain
+        // empty (e.g. third-party CloudStorage / FileProvider Trash managed by Finder).
+        if (dockPrefValid && dockPrefFull) {
+            BOOL freshExternalRise = (prevDockPrefValid && !prevDockPrefFull);
+            BOOL keepExternal = (prevExternalFull || freshExternalRise);
+            if (outExternalFull) *outExternalFull = keepExternal;
+            return keepExternal;
+        }
+        if (outExternalFull) *outExternalFull = NO;
+        return NO;
+    }
+
+    // Fallback when local Trash directory could not be inspected at all.
+    if (outExternalFull) *outExternalFull = NO;
+    return dockPrefValid ? dockPrefFull : NO;
+}
+
+- (void)scheduleCoalescedSettleChecks {
+    NSUInteger gen = ++self.settleGeneration;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.settleGeneration != gen) return;
+        [s refreshNow];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.settleGeneration != gen) return;
+        [s refreshNow];
+    });
+}
+
+- (void)ensurePrimaryVnodeSource {
+    if (self.vnodeSource) return;
+    int fd = open(self.trashPath.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
+    if (fd < 0) return;
+
+    self.trashFD = fd;
+    dispatch_source_t src = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_VNODE,
+        (uintptr_t)fd,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_LINK |
+        DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE,
+        dispatch_get_main_queue()
+    );
+    if (!src) {
+        close(fd);
+        self.trashFD = -1;
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(src, ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.vnodeSource != src) return;
+        unsigned long flags = dispatch_source_get_data(src);
+        if (flags & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE)) {
+            dispatch_source_cancel(src);
+            strongSelf.vnodeSource = nil;
+            strongSelf.trashFD = -1;
+            [strongSelf ensurePrimaryVnodeSource];
+        }
+        [strongSelf refreshNow];
+        [strongSelf scheduleCoalescedSettleChecks];
+    });
+    int closeFD = fd;
+    dispatch_source_set_cancel_handler(src, ^{
+        close(closeFD);
+    });
+    self.vnodeSource = src;
+    dispatch_resume(src);
+}
+
+- (void)ensureICloudTrashVnodeSource {
+    if (self.icloudVnodeSource) return;
+    NSString *icPath = [self iCloudTrashPath];
+    if (icPath.length == 0) return;
+    int fd = open(icPath.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
+    if (fd < 0) return;
+
+    dispatch_source_t src = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_VNODE,
+        (uintptr_t)fd,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_LINK |
+        DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE,
+        dispatch_get_main_queue()
+    );
+    if (!src) {
+        close(fd);
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(src, ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.icloudVnodeSource != src) return;
+        unsigned long flags = dispatch_source_get_data(src);
+        if (flags & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE)) {
+            dispatch_source_cancel(src);
+            strongSelf.icloudVnodeSource = nil;
+            [strongSelf ensureICloudTrashVnodeSource];
+        }
+        [strongSelf refreshNow];
+        [strongSelf scheduleCoalescedSettleChecks];
+    });
+    int closeFD = fd;
+    dispatch_source_set_cancel_handler(src, ^{
+        close(closeFD);
+    });
+    self.icloudVnodeSource = src;
+    dispatch_resume(src);
 }
 
 - (void)syncMountedVolumeSources {
@@ -69,7 +324,7 @@
         int fd = open(path.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
         if (fd < 0) continue;
         dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)fd,
-            DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB |
+            DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_LINK | DISPATCH_VNODE_ATTRIB |
             DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE, dispatch_get_main_queue());
         if (!source) {
             close(fd);
@@ -86,6 +341,7 @@
                 [strongSelf.volumeSources removeObjectForKey:path];
             }
             [strongSelf refreshNow];
+            [strongSelf scheduleCoalescedSettleChecks];
         });
         dispatch_source_set_cancel_handler(source, ^{ close(fd); });
         self.volumeSources[path] = source;
@@ -102,60 +358,70 @@
 - (BOOL)probeTrashFullWithValidFlag:(BOOL *)outValid {
     if (outValid) *outValid = NO;
 
-    for (NSString *path in [self mountedVolumeTrashPaths]) {
-        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:NULL]) {
-            if (![name isEqualToString:@".DS_Store"] && ![name isEqualToString:@".localized"]) {
-                if (outValid) *outValid = YES;
-                return YES;
+    BOOL primaryReadable = NO;
+    BOOL localFull = [DKTrashMonitor probeDirectoryHasTrashItemsAtPath:self.trashPath readable:&primaryReadable];
+
+    if (!localFull && [self isMonitoringHomeTrash]) {
+        for (NSString *path in [self mountedVolumeTrashPaths]) {
+            BOOL volReadable = NO;
+            if ([DKTrashMonitor probeDirectoryHasTrashItemsAtPath:path readable:&volReadable]) {
+                localFull = YES;
+                break;
             }
         }
     }
 
-    // 1. Try direct directory emptiness check if path is readable (works for test dirs & permitted ~/.Trash)
-    if (!self.readSystemDockFlag || ![self.trashPath isEqualToString:[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]) {
-        NSError *err = nil;
-        NSArray<NSString *> *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:self.trashPath error:&err];
-        if (!err && items != nil) {
-            if (outValid) *outValid = YES;
-            for (NSString *name in items) {
-                if (![name isEqualToString:@".DS_Store"] && ![name isEqualToString:@".localized"]) {
-                    return YES;
-                }
+    if (!localFull) {
+        NSString *icPath = [self iCloudTrashPath];
+        if (icPath.length > 0) {
+            BOOL icReadable = NO;
+            if ([DKTrashMonitor probeDirectoryHasTrashItemsAtPath:icPath readable:&icReadable]) {
+                localFull = YES;
             }
-            return NO;
         }
     }
 
-    // 2. Read aggregate com.apple.dock trash-full flag (matches DOCKTrashTile @ 0x100070e60)
+    BOOL dockPrefValid = NO;
+    BOOL dockPrefFull = NO;
     if (self.readSystemDockFlag) {
+        // Synchronize com.apple.dock before reading so cfprefsd never serves a stale in-process cached value.
+        CFPreferencesAppSynchronize(CFSTR("com.apple.dock"));
         CFPropertyListRef val = CFPreferencesCopyAppValue(CFSTR("trash-full"), CFSTR("com.apple.dock"));
         if (val != NULL) {
-            BOOL full = NO;
             if (CFGetTypeID(val) == CFBooleanGetTypeID()) {
-                full = CFBooleanGetValue((CFBooleanRef)val);
-                if (outValid) *outValid = YES;
+                dockPrefFull = CFBooleanGetValue((CFBooleanRef)val);
+                dockPrefValid = YES;
             }
             CFRelease(val);
-            if (outValid && *outValid) {
-                return full;
-            }
         }
     }
 
-    // 3. Fallback: try reading ~/.Trash directly
-    NSError *err = nil;
-    NSArray<NSString *> *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:self.trashPath error:&err];
-    if (!err && items != nil) {
-        if (outValid) *outValid = YES;
-        for (NSString *name in items) {
-            if (![name isEqualToString:@".DS_Store"] && ![name isEqualToString:@".localized"]) {
-                return YES;
-            }
-        }
-        return NO;
+    if (!primaryReadable && !dockPrefValid && !localFull) {
+        return self.trashFull;
     }
 
-    return self.trashFull;
+    BOOL nextExternal = NO;
+    BOOL result = [DKTrashMonitor reconcileTrashFullWithLocalFull:localFull
+                                                 allLocalReadable:primaryReadable
+                                                 hadLocalFullPrev:self.lastLocalTrashFull
+                                                     dockPrefFull:dockPrefFull
+                                                    dockPrefValid:dockPrefValid
+                                                 prevDockPrefFull:self.lastDockPrefTrashFull
+                                                prevDockPrefValid:self.hasObservedDockPref
+                                                 prevExternalFull:self.externalTrashFull
+                                                  outExternalFull:&nextExternal];
+
+    if (primaryReadable || localFull) {
+        self.lastLocalTrashFull = localFull;
+    }
+    if (dockPrefValid) {
+        self.lastDockPrefTrashFull = dockPrefFull;
+        self.hasObservedDockPref = YES;
+    }
+    self.externalTrashFull = nextExternal;
+
+    if (outValid) *outValid = YES;
+    return result;
 }
 
 - (BOOL)refreshNow {
@@ -180,52 +446,34 @@
         [center addObserver:self selector:@selector(mountedVolumesDidChange:) name:NSWorkspaceDidMountNotification object:nil];
         [center addObserver:self selector:@selector(mountedVolumesDidChange:) name:NSWorkspaceDidUnmountNotification object:nil];
         [self syncMountedVolumeSources];
+        [self ensureICloudTrashVnodeSource];
     }
+    [self ensurePrimaryVnodeSource];
     [self refreshNow];
 
-    // Watch directory via O_EVTONLY vnode source (no directory listing needed to watch)
-    int fd = open(self.trashPath.fileSystemRepresentation, O_EVTONLY);
-    if (fd >= 0) {
-        self.trashFD = fd;
-        dispatch_source_t src = dispatch_source_create(
-            DISPATCH_SOURCE_TYPE_VNODE,
-            (uintptr_t)fd,
-            DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME,
-            dispatch_get_main_queue()
-        );
-        __weak typeof(self) weakSelf = self;
-        dispatch_source_set_event_handler(src, ^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf) return;
-            [strongSelf refreshNow];
-            // Re-check after 150ms for Dock.app's asynchronous CFPreferences flush
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(150 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-                [weakSelf refreshNow];
-            });
-        });
-        int closeFD = fd;
-        dispatch_source_set_cancel_handler(src, ^{
-            close(closeFD);
-        });
-        self.vnodeSource = src;
-        dispatch_resume(src);
-    }
-
-    // Low-cost fallback timer (4s when real-time vnode watcher is active, 1s otherwise)
-    uint64_t intervalNs = self.vnodeSource ? (4ULL * NSEC_PER_SEC) : (1ULL * NSEC_PER_SEC);
-    uint64_t leewayNs = self.vnodeSource ? (1ULL * NSEC_PER_SEC) : (200ULL * NSEC_PER_MSEC);
+    // Low-cost fallback timer (2s with real-time vnode watcher active, 750ms otherwise)
+    // catches newly created volume/iCloud .Trash folders & third-party FileProvider Trash updates.
+    uint64_t intervalNs = self.vnodeSource ? (2ULL * NSEC_PER_SEC) : (750ULL * NSEC_PER_MSEC);
+    uint64_t leewayNs = self.vnodeSource ? (300ULL * NSEC_PER_MSEC) : (150ULL * NSEC_PER_MSEC);
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)intervalNs), intervalNs, leewayNs);
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(timer, ^{
-        [weakSelf syncMountedVolumeSources];
-        [weakSelf refreshNow];
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf ensurePrimaryVnodeSource];
+        if (strongSelf.readSystemDockFlag) {
+            [strongSelf ensureICloudTrashVnodeSource];
+            [strongSelf syncMountedVolumeSources];
+        }
+        [strongSelf refreshNow];
     });
     self.pollTimer = timer;
     dispatch_resume(timer);
 }
 
 - (void)stop {
+    self.settleGeneration++;
     if (self.readSystemDockFlag) {
         NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
         [center removeObserver:self name:NSWorkspaceDidMountNotification object:nil];
@@ -233,6 +481,10 @@
     }
     for (dispatch_source_t source in self.volumeSources.allValues) dispatch_source_cancel(source);
     [self.volumeSources removeAllObjects];
+    if (self.icloudVnodeSource) {
+        dispatch_source_cancel(self.icloudVnodeSource);
+        self.icloudVnodeSource = nil;
+    }
     if (self.vnodeSource) {
         dispatch_source_cancel(self.vnodeSource);
         self.vnodeSource = nil;
