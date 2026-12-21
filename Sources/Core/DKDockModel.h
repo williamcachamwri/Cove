@@ -57,7 +57,18 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable DKTile *)addWebURL:(NSURL *)url title:(nullable NSString *)title atOverallIndex:(NSUInteger)targetIndex;
 - (DKTile *)addSpacerSmall:(BOOL)small inOthersSection:(BOOL)inOthers;
 
-// Exact Dock.app unpinned launch/death lifecycle helpers & exiting-tile cleanup
+// Exact Dock.app unpinned launch/death & menu-bar (UIElement <-> Foreground) lifecycle helpers
++ (BOOL)isBackgroundApplicationTypeString:(nullable NSString *)typeString;
++ (BOOL)bundleAtPathIsBackgroundOrUIElement:(nullable NSString *)bundlePath;
++ (BOOL)bundlePathIsAllowedInRecentApps:(nullable NSString *)bundlePath;
++ (BOOL)shouldKeepUnpinnedTileAsRecentWithPath:(nullable NSString *)path
+                              bundleIdentifier:(nullable NSString *)bundleID
+                                   showRecents:(BOOL)showRecents
+                        hasOtherRunningSameBID:(BOOL)hasOtherRunning
+                       transformedToBackground:(BOOL)transformedToBackground
+                             doNotAddToRecents:(BOOL)doNotAddToRecents
+                        enforceRecentLocations:(BOOL)enforceRecentLocations;
+
 - (BOOL)pruneCompletedExitingTilesAtMs:(double)nowMs;
 - (BOOL)hasExitingTiles;
 - (DKTile *)simulateUnpinnedAppWillLaunchWithBundleID:(NSString *)bundleID
@@ -67,6 +78,23 @@ NS_ASSUME_NONNULL_BEGIN
                                                  atMs:(double)nowMs;
 - (void)simulateUnpinnedAppDidLaunchWithPID:(pid_t)pid bundleID:(NSString *)bundleID;
 - (void)simulateUnpinnedAppDidTerminateWithPID:(pid_t)pid bundleID:(NSString *)bundleID atMs:(double)nowMs;
+- (nullable DKTile *)handleApplicationBecameForegroundWithPID:(pid_t)pid
+                                             bundleIdentifier:(nullable NSString *)bundleID
+                                                         path:(nullable NSString *)path
+                                                        label:(nullable NSString *)label
+                                            doNotAddToRecents:(BOOL)doNotAdd
+                                                         atMs:(double)nowMs;
+- (void)handleApplicationBecameBackgroundWithPID:(pid_t)pid
+                                bundleIdentifier:(nullable NSString *)bundleID
+                                            atMs:(double)nowMs;
+- (void)handleApplicationTypeChangedFromType:(nullable NSString *)previousType
+                                      toType:(nullable NSString *)currentType
+                                         pid:(pid_t)pid
+                            bundleIdentifier:(nullable NSString *)bundleID
+                                        path:(nullable NSString *)path
+                                       label:(nullable NSString *)label
+                           doNotAddToRecents:(BOOL)doNotAdd
+                                        atMs:(double)nowMs;
 
 // Live Clock / Calendar & Broken (?) pinned-tile recovery helpers
 - (void)setLiveClockPaused:(BOOL)paused;
