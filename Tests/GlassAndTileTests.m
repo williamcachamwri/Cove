@@ -13,6 +13,10 @@
 #import "DKWindowMinimizeManager.h"
 #import "CoveSwiftUI-Swift.h"
 
+@interface DKWeatherPillLayer (TestInspection)
+@property (nonatomic, strong, readonly) CALayer *standaloneIconLayer;
+@end
+
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
     @autoreleasepool {
@@ -81,6 +85,12 @@ int main(int argc, const char *argv[]) {
                 }
             }
             assert(materialIndex != NSNotFound && rimIndex != NSNotFound && rimIndex > materialIndex);
+            // Classic macOS 14/15 floor has soft elevation shadow with rounded shadowPath; tooltip pill does not.
+            assert(glass.layer.shadowOpacity > 0.0f && glass.layer.shadowPath != NULL);
+            glass.glassStyle = DKGlassStyleTooltipPill;
+            assert(glass.layer.shadowOpacity == 0.0f && glass.layer.shadowPath == NULL);
+            glass.glassStyle = DKGlassStyleDockFloor;
+            assert(glass.layer.shadowOpacity > 0.0f && glass.layer.shadowPath != NULL);
         }
         printf("  DKGlassFloorView nativeGlass=%d opticsTuned=%d\n", glass.usesNativeGlassEffectView, glass.opticsTuned);
 
@@ -1543,6 +1553,31 @@ int main(int argc, const char *argv[]) {
                                     darkAppearance:YES
                                              scale:2.0];
                     assert([measurePill.displayedSecondaryLine isEqualToString:@"Chongqing · H:-10° L:-17°"]);
+
+                    // Standalone Weather pill icon follows DKIconAppearanceMonitor style changes (not permanently cached)
+                    [iconMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0];
+                    [measurePill layoutForPillRect:CGRectMake(0, 0, chongqingW, 60.0)
+                                  weatherTileFrame:CGRectZero
+                                         tileInset:2.0
+                                       orientation:DKOrientationBottom
+                                    darkAppearance:NO
+                                             scale:2.0];
+                    id weatherIconLight = measurePill.standaloneIconLayer.contents;
+                    assert(weatherIconLight != nil);
+                    [iconMon applyIconAppearanceTheme:2 tintColorName:0 otherTintColor:NULL appearanceTheme:1];
+                    [measurePill layoutForPillRect:CGRectMake(0, 0, chongqingW, 60.0)
+                                  weatherTileFrame:CGRectZero
+                                         tileInset:2.0
+                                       orientation:DKOrientationBottom
+                                    darkAppearance:YES
+                                             scale:2.0];
+                    id weatherIconDark = measurePill.standaloneIconLayer.contents;
+                    assert(weatherIconDark != nil);
+                    if (iconMon.supportsSystemIconAppearance &&
+                        [NSFileManager.defaultManager fileExistsAtPath:@"/System/Applications/Weather.app"]) {
+                        assert(weatherIconLight != weatherIconDark);
+                    }
+                    [iconMon refreshNow];
 
                     // Reposition Mini Player to index 1 (left of Weather at index 3) -> verify actual screen X ordering
                     assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:1] == YES);

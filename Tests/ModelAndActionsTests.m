@@ -555,23 +555,64 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(testIconMon.glassTintColor == nil);
     assert(testIconMon.iconCompositingFilterName == nil);
 
-    // Clear Light (glass backdrop + clearIconBlendMode + no tint)
+    // Clear Light (glass backdrop + clearIconBlendMode on macOS 27+, screenBlendMode on macOS 26)
+    NSString *expectedClearFilter = [DKIconAppearanceMonitor supportsClearIconBlendMode]
+        ? @"clearIconBlendMode"
+        : @"screenBlendMode";
     [testIconMon applyIconAppearanceTheme:4 tintColorName:9 otherTintColor:NULL appearanceTheme:1];
     assert(testIconMon.style == DKIconAppearanceStyleClearLight);
     assert(testIconMon.requiresGlassBackground == YES);
     assert(testIconMon.glassUsesDarkColorScheme == NO);
     assert(testIconMon.glassTintColor == nil);
-    assert([testIconMon.iconCompositingFilterName isEqualToString:@"clearIconBlendMode"]);
+    assert([testIconMon.iconCompositingFilterName isEqualToString:expectedClearFilter]);
     assert(testIconMon.allowsColorMatchingForGlassIcon == NO);
 
-    // Tinted Light + Blue (exact screenshot 2 state: glassTintColor non-nil + clearIconBlendMode)
+    // Tinted Light + Blue (glassTintColor non-nil + clearIconBlendMode on macOS 27+, screenBlendMode on macOS 26)
     [testIconMon applyIconAppearanceTheme:7 tintColorName:6 otherTintColor:NULL appearanceTheme:1];
     assert(testIconMon.style == DKIconAppearanceStyleTintedLight);
     assert(testIconMon.requiresGlassBackground == YES);
     assert(testIconMon.glassUsesDarkColorScheme == NO);
     assert(testIconMon.tintColor != nil);
     assert(testIconMon.glassTintColor != nil);
-    assert([testIconMon.iconCompositingFilterName isEqualToString:@"clearIconBlendMode"]);
+    assert([testIconMon.iconCompositingFilterName isEqualToString:expectedClearFilter]);
+
+    // Deterministic macOS 26 (no kCAFilterClearIconBlendMode) vs macOS 27 compositing filter mapping
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleClearLight supportsClearIconBlendMode:YES] isEqualToString:@"clearIconBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleClearDark supportsClearIconBlendMode:YES] isEqualToString:@"clearIconBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleTintedLight supportsClearIconBlendMode:YES] isEqualToString:@"clearIconBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleClearLight supportsClearIconBlendMode:NO] isEqualToString:@"screenBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleClearDark supportsClearIconBlendMode:NO] isEqualToString:@"screenBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleTintedLight supportsClearIconBlendMode:NO] isEqualToString:@"screenBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleTintedDark supportsClearIconBlendMode:NO] isEqualToString:@"screenBlendMode"]);
+    assert([DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleDefaultLight supportsClearIconBlendMode:NO] == nil);
+    assert([DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleDefaultDark supportsClearIconBlendMode:YES] == nil);
+
+    // macOS 14/15 fallback must stay Default Light (1) in both Light and Dark Mode
+    assert([DKIconAppearanceMonitor fallbackIconAppearanceThemeForDarkAppearance:NO supportsSystemIconAppearance:NO] == 1);
+    assert([DKIconAppearanceMonitor fallbackIconAppearanceThemeForDarkAppearance:YES supportsSystemIconAppearance:NO] == 1);
+    assert([DKIconAppearanceMonitor fallbackIconAppearanceThemeForDarkAppearance:YES supportsSystemIconAppearance:YES] == 2);
+
+    // Trash Dark Mode asset resolution across simulated macOS 14/15 (trash*2) and 26/27 (s-trash*2) directories
+    NSFileManager *trashFM = NSFileManager.defaultManager;
+    NSString *trashDir14 = [tempDir stringByAppendingPathComponent:@"dock-res-14"];
+    NSString *trashDir26 = [tempDir stringByAppendingPathComponent:@"dock-res-26"];
+    [trashFM createDirectoryAtPath:trashDir14 withIntermediateDirectories:YES attributes:nil error:nil];
+    [trashFM createDirectoryAtPath:trashDir26 withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *fn in @[@"trashempty@2x.png", @"trashempty2@2x.png", @"trashfull@2x.png", @"trashfull2@2x.png"]) {
+        [@"" writeToFile:[trashDir14 stringByAppendingPathComponent:fn] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [@"" writeToFile:[trashDir26 stringByAppendingPathComponent:fn] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    for (NSString *fn in @[@"s-trashempty@2x.png", @"s-trashempty2@2x.png", @"s-trashfull@2x.png", @"s-trashfull2@2x.png"]) {
+        [@"" writeToFile:[trashDir26 stringByAppendingPathComponent:fn] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir14 full:NO darkAppearance:NO].lastPathComponent isEqualToString:@"trashempty@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir14 full:NO darkAppearance:YES].lastPathComponent isEqualToString:@"trashempty2@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir14 full:YES darkAppearance:NO].lastPathComponent isEqualToString:@"trashfull@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir14 full:YES darkAppearance:YES].lastPathComponent isEqualToString:@"trashfull2@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir26 full:NO darkAppearance:NO].lastPathComponent isEqualToString:@"s-trashempty@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir26 full:NO darkAppearance:YES].lastPathComponent isEqualToString:@"s-trashempty2@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir26 full:YES darkAppearance:NO].lastPathComponent isEqualToString:@"s-trashfull@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir26 full:YES darkAppearance:YES].lastPathComponent isEqualToString:@"s-trashfull2@2x.png"]);
 
     // Tinted Dark + custom CGColor (glassTintColor nil + screenBlendMode + HDR)
     CGColorRef customPurple = CGColorCreateSRGB(0.58, 0.24, 0.92, 1.0);
@@ -586,14 +627,79 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(testIconMon.allowsColorMatchingForGlassIcon == YES);
     assert(testIconMon.prefersHighDynamicRangeForGlassIcon == YES);
 
-    // Live IconServices render test on Notes.app (both mitigated bg=0 and glass bg=1)
+    // Live IconServices render test on Notes.app (both mitigated bg=0 and glass bg=1),
+    // verifying ISIcon class-cluster dispatch renders distinct Light vs Dark vs Tinted CGImages on macOS 26+.
     NSImage *notesMit = [testIconMon iconForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:NO];
     NSImage *notesGlass = [testIconMon iconForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:YES];
     assert(notesMit != nil && notesMit.size.width >= 120.0);
     assert(notesGlass != nil && notesGlass.size.width >= 120.0);
+    if (testIconMon.supportsSystemIconAppearance) {
+        [testIconMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0];
+        CGImageRef notesLightCG = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:NO];
+        [testIconMon applyIconAppearanceTheme:2 tintColorName:0 otherTintColor:NULL appearanceTheme:1];
+        CGImageRef notesDarkCG = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:NO];
+        [testIconMon applyIconAppearanceTheme:8 tintColorName:6 otherTintColor:NULL appearanceTheme:1];
+        CGImageRef notesTintedCG = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:NO];
+        assert(notesLightCG != NULL && notesDarkCG != NULL && notesTintedCG != NULL);
+        assert(notesLightCG != notesDarkCG);
+        assert(notesLightCG != notesTintedCG);
+        CGImageRelease(notesLightCG);
+        CGImageRelease(notesDarkCG);
+        CGImageRelease(notesTintedCG);
+    }
 
-    // Calendar & Clock custom renderers across Dark/Clear/Tinted styles
+    // Calendar & Clock custom renderers across Classic (macOS 14/15) and Solarium (macOS 26/27) styles
     DKIconAppearanceMonitor *sharedMon = DKIconAppearanceMonitor.sharedMonitor;
+    void (^sampleRGB)(NSImage *, NSInteger, NSInteger, unsigned char[4]) = ^(NSImage *img, NSInteger sx, NSInteger sy, unsigned char outRGBA[4]) {
+        const size_t dim = 256;
+        unsigned char *buf = calloc(dim * dim * 4, 1);
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(buf, dim, dim, 8, dim * 4, cs,
+                                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        NSRect proposed = NSMakeRect(0, 0, dim, dim);
+        CGImageRef cg = [img CGImageForProposedRect:&proposed context:nil hints:nil];
+        assert(cg != NULL);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, dim, dim), cg);
+        size_t off = ((size_t)sy * dim + (size_t)sx) * 4;
+        outRGBA[0] = buf[off];
+        outRGBA[1] = buf[off + 1];
+        outRGBA[2] = buf[off + 2];
+        outRGBA[3] = buf[off + 3];
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        free(buf);
+    };
+
+    NSCalendar *fixedCal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+    NSDateComponents *fixedComps = [[NSDateComponents alloc] init];
+    fixedComps.year = 2026; fixedComps.month = 12; fixedComps.day = 21;
+    fixedComps.hour = 10; fixedComps.minute = 10; fixedComps.second = 30;
+    NSDate *fixedDate = [fixedCal dateFromComponents:fixedComps];
+
+    // Even under Default Dark theme, classic macOS 14/15 Calendar has a red top header & white body,
+    // and classic macOS 14/15 Clock keeps a bright white dial.
+    [sharedMon applyIconAppearanceTheme:2 tintColorName:0 otherTintColor:NULL appearanceTheme:1];
+    NSImage *calClassic = [DKTrashMonitor calendarIconForDate:fixedDate size:256.0 modernStyle:NO];
+    NSImage *calModernDark = [DKTrashMonitor calendarIconForDate:fixedDate size:256.0 modernStyle:YES];
+    NSImage *clkClassic = [DKTrashMonitor clockIconForDate:fixedDate size:256.0 darkAppearance:YES modernStyle:NO];
+    NSImage *clkModernDark = [DKTrashMonitor clockIconForDate:fixedDate size:256.0 darkAppearance:YES modernStyle:YES];
+    unsigned char px[4] = {0};
+    sampleRGB(calClassic, 50, 42, px);
+    assert(px[0] > 180 && px[1] < 100 && px[2] < 100); // Classic Calendar red header bar
+    sampleRGB(calClassic, 46, 150, px);
+    assert(px[0] > 220 && px[1] > 220 && px[2] > 220); // Classic Calendar white lower body
+    sampleRGB(calModernDark, 50, 42, px);
+    assert(px[0] < 70 && px[1] < 70 && px[2] < 70); // Solarium Dark Calendar dark card
+    sampleRGB(clkClassic, 156, 148, px);
+    assert(px[0] > 220 && px[1] > 220 && px[2] > 220); // Classic Clock white dial
+    sampleRGB(clkModernDark, 156, 148, px);
+    assert(px[0] < 80 && px[1] < 80 && px[2] < 80); // Solarium Dark Clock dark dial
+
+    [sharedMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0];
+    NSImage *calModernLight = [DKTrashMonitor calendarIconForDate:fixedDate size:256.0 modernStyle:YES];
+    sampleRGB(calModernLight, 50, 42, px);
+    assert(px[0] > 220 && px[1] > 220 && px[2] > 220); // Solarium Light Calendar white borderless header
+
     [sharedMon applyIconAppearanceTheme:8 tintColorName:6 otherTintColor:NULL appearanceTheme:1];
     NSImage *calTintedDark = [DKTrashMonitor calendarIconForDate:NSDate.date size:256.0];
     NSImage *clkTintedDark = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:YES];
