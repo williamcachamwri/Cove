@@ -149,6 +149,14 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
 - (BOOL)moveWidgetPillWithKey:(NSString *)pillKey toDockIndex:(NSInteger)dockIndex;
 - (NSTimeInterval)menuPopupInterval;
 - (BOOL)hasPendingLongPressMenuTimer;
++ (NSUInteger)steadyDragReorderTargetIndexForCurrentIndex:(NSUInteger)curIdx
+                                           pointerPrimary:(CGFloat)pointerPrimary
+                                              slotCenters:(const CGFloat *)centers
+                                                    count:(NSUInteger)count
+                                                 minIndex:(NSUInteger)minIdx
+                                                 maxIndex:(NSUInteger)maxIdx
+                                               hysteresis:(CGFloat)hysteresis
+                                        primaryIncreasing:(BOOL)primaryIncreasing;
 @end
 
 @interface DKDockBarController (SystemDelegates) <DKDockModelDelegate, DKActionsDelegate, DKSystemObserverDelegate, DKWindowMinimizeManagerDelegate>

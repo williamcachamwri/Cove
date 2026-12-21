@@ -1,5 +1,30 @@
 #import "DKMessagesPillLayer.h"
+#import "DKIconAppearanceMonitor.h"
 #import <math.h>
+
+static CGImageRef _Nullable DKCreateMessagesAppIconCGImage(CGFloat scale) {
+    NSString *appPath = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.MobileSMS"].path;
+    if (appPath.length == 0 || ![NSFileManager.defaultManager fileExistsAtPath:appPath]) {
+        appPath = @"/System/Applications/Messages.app";
+    }
+    BOOL appExists = [NSFileManager.defaultManager fileExistsAtPath:appPath];
+    if (appExists) {
+        DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
+        CGImageRef styled = [iconMon copyCGImageForFilePath:appPath size:128.0 forGlassBackdrop:NO];
+        if (styled) return styled;
+    }
+    NSImage *icon = appExists ? [NSWorkspace.sharedWorkspace iconForFile:appPath] : nil;
+    if (!icon) {
+        icon = [NSImage imageWithSystemSymbolName:@"message.fill" accessibilityDescription:@"Messages"];
+    }
+    if (!icon) return NULL;
+    NSRect proposed = NSMakeRect(0.0, 0.0, 128.0, 128.0);
+    NSAffineTransform *tx = [NSAffineTransform transform];
+    [tx scaleBy:(scale >= 1.5 ? 2.0 : 1.0)];
+    CGImageRef cg = [icon CGImageForProposedRect:&proposed context:nil hints:@{ NSImageHintCTM: tx }];
+    if (!cg) cg = [icon CGImageForProposedRect:&proposed context:nil hints:nil];
+    return cg ? CGImageRetain(cg) : NULL;
+}
 
 static inline CGFloat DKMsgClamp(CGFloat v, CGFloat lo, CGFloat hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
@@ -42,7 +67,12 @@ static NSString *DKShortContactName(NSString *raw) {
 
 @interface DKMessagesPillLayer ()
 @property (nonatomic, strong) CALayer *capsuleLayer;
+@property (nonatomic, strong) CALayer *standaloneIconLayer;
 @property (nonatomic, strong) NSArray<DKMessagesAvatarSlot *> *slots;
+@property (nonatomic, assign) CGRect standaloneIconHitRectLocal;
+@property (nonatomic, assign) BOOL hasLoadedStandaloneIcon;
+@property (nonatomic, assign) uint32_t lastIconAppearanceChangeCount;
+@property (nonatomic, assign) CGFloat lastStandaloneIconScale;
 @property (nonatomic, assign) BOOL darkAppearance;
 @property (nonatomic, assign) CGFloat backingScale;
 @property (nonatomic, assign, readwrite) CGRect capsuleFrameInSuperlayer;
@@ -65,6 +95,17 @@ static NSString *DKShortContactName(NSString *raw) {
         _capsuleLayer.masksToBounds = YES;
         _capsuleLayer.borderWidth = 0.75;
         [self addSublayer:_capsuleLayer];
+
+        _standaloneIconLayer = [CALayer layer];
+        _standaloneIconLayer.contentsGravity = kCAGravityResizeAspect;
+        _standaloneIconLayer.hidden = YES;
+        _standaloneIconLayer.actions = @{
+            @"bounds": NSNull.null,
+            @"position": NSNull.null,
+            @"frame": NSNull.null,
+            @"opacity": NSNull.null,
+        };
+        [_capsuleLayer addSublayer:_standaloneIconLayer];
 
         NSMutableArray<DKMessagesAvatarSlot *> *arr = [NSMutableArray arrayWithCapacity:3];
         for (NSInteger i = 0; i < 3; ++i) {
@@ -242,21 +283,35 @@ static NSString *DKShortContactName(NSString *raw) {
     CGFloat vOut = pad * 0.10;
     CGRect box;
     if (isHorizontal) {
-        BOOL iconOnLeft = CGRectIsEmpty(messagesTileRect) || (CGRectGetMidX(messagesTileRect) <= CGRectGetMidX(pillRect));
-        CGFloat iconIn = MIN(2.5, pillRect.size.width * 0.08);
-        CGFloat tailIn = MIN(4.5, pillRect.size.width * 0.12);
-        CGFloat leftIn = iconOnLeft ? iconIn : tailIn;
-        CGFloat rightIn = iconOnLeft ? tailIn : iconIn;
+        CGFloat leftIn, rightIn;
+        if (self.standaloneMode || CGRectIsEmpty(messagesTileRect)) {
+            CGFloat edgeIn = MIN(4.5, pillRect.size.width * 0.12);
+            leftIn = edgeIn;
+            rightIn = edgeIn;
+        } else {
+            BOOL iconOnLeft = (CGRectGetMidX(messagesTileRect) <= CGRectGetMidX(pillRect));
+            CGFloat iconIn = MIN(2.5, pillRect.size.width * 0.08);
+            CGFloat tailIn = MIN(4.5, pillRect.size.width * 0.12);
+            leftIn = iconOnLeft ? iconIn : tailIn;
+            rightIn = iconOnLeft ? tailIn : iconIn;
+        }
         box = CGRectMake(pillRect.origin.x + leftIn,
                          pillRect.origin.y - vOut,
                          MAX(12.0, pillRect.size.width - leftIn - rightIn),
                          pillRect.size.height + 2.0 * vOut);
     } else {
-        BOOL iconOnTop = CGRectIsEmpty(messagesTileRect) || (CGRectGetMidY(messagesTileRect) >= CGRectGetMidY(pillRect));
-        CGFloat iconIn = MIN(2.5, pillRect.size.height * 0.08);
-        CGFloat tailIn = MIN(4.5, pillRect.size.height * 0.12);
-        CGFloat topIn = iconOnTop ? iconIn : tailIn;
-        CGFloat botIn = iconOnTop ? tailIn : iconIn;
+        CGFloat botIn, topIn;
+        if (self.standaloneMode || CGRectIsEmpty(messagesTileRect)) {
+            CGFloat edgeIn = MIN(4.5, pillRect.size.height * 0.12);
+            botIn = edgeIn;
+            topIn = edgeIn;
+        } else {
+            BOOL iconOnTop = (CGRectGetMidY(messagesTileRect) >= CGRectGetMidY(pillRect));
+            CGFloat iconIn = MIN(2.5, pillRect.size.height * 0.08);
+            CGFloat tailIn = MIN(4.5, pillRect.size.height * 0.12);
+            topIn = iconOnTop ? iconIn : tailIn;
+            botIn = iconOnTop ? tailIn : iconIn;
+        }
         box = CGRectMake(pillRect.origin.x - vOut,
                          pillRect.origin.y + botIn,
                          pillRect.size.width + 2.0 * vOut,
@@ -284,7 +339,32 @@ static NSString *DKShortContactName(NSString *raw) {
 
     if (isHorizontal) {
         CGFloat rightMargin = MAX(4.0, round(inset * 0.85));
-        CGFloat regionStart = CGRectGetMaxX(localMsg) + 3.0;
+        CGFloat regionStart = 6.0;
+        if (!self.standaloneMode && !CGRectIsEmpty(messagesTileRect)) {
+            regionStart = CGRectGetMaxX(localMsg) + 3.0;
+            self.standaloneIconLayer.hidden = YES;
+            self.standaloneIconHitRectLocal = CGRectZero;
+        } else {
+            CGFloat icSz = floor(MIN(56.0, MAX(14.0, box.size.height - 4.0)));
+            CGFloat icX = 3.0;
+            CGFloat icY = floor((box.size.height - icSz) * 0.5);
+            self.standaloneIconLayer.hidden = NO;
+            self.standaloneIconLayer.frame = CGRectMake(icX, icY, icSz, icSz);
+            self.standaloneIconLayer.contentsScale = self.backingScale;
+            self.standaloneIconHitRectLocal = self.standaloneIconLayer.frame;
+            uint32_t appearanceGen = DKIconAppearanceMonitor.sharedMonitor.changeCount;
+            if (!self.hasLoadedStandaloneIcon ||
+                self.lastIconAppearanceChangeCount != appearanceGen ||
+                fabs(self.lastStandaloneIconScale - self.backingScale) > 0.1) {
+                CGImageRef cg = DKCreateMessagesAppIconCGImage(self.backingScale);
+                self.standaloneIconLayer.contents = (__bridge id)cg;
+                if (cg) CGImageRelease(cg);
+                self.hasLoadedStandaloneIcon = YES;
+                self.lastIconAppearanceChangeCount = appearanceGen;
+                self.lastStandaloneIconScale = self.backingScale;
+            }
+            regionStart = icX + icSz + 4.0;
+        }
         CGFloat regionEnd = box.size.width - rightMargin;
         CGFloat regionW = MAX(12.0, regionEnd - regionStart);
         CGFloat colGap = (box.size.height < 36.0) ? 2.5 : 4.0;
@@ -363,7 +443,32 @@ static NSString *DKShortContactName(NSString *raw) {
     } else {
         // Vertical Dock adaptation (Left / Right)
         CGFloat botMargin = MAX(4.0, round(inset * 0.85));
-        CGFloat regionTop = CGRectGetMinY(localMsg) - 3.0;
+        CGFloat regionTop;
+        if (!self.standaloneMode && !CGRectIsEmpty(messagesTileRect)) {
+            regionTop = CGRectGetMinY(localMsg) - 3.0;
+            self.standaloneIconLayer.hidden = YES;
+            self.standaloneIconHitRectLocal = CGRectZero;
+        } else {
+            CGFloat icSz = floor(MIN(52.0, MAX(14.0, box.size.width - 4.0)));
+            CGFloat icX = floor((box.size.width - icSz) * 0.5);
+            CGFloat icY = box.size.height - icSz - 3.0;
+            self.standaloneIconLayer.hidden = NO;
+            self.standaloneIconLayer.frame = CGRectMake(icX, icY, icSz, icSz);
+            self.standaloneIconLayer.contentsScale = self.backingScale;
+            self.standaloneIconHitRectLocal = self.standaloneIconLayer.frame;
+            uint32_t appearanceGen = DKIconAppearanceMonitor.sharedMonitor.changeCount;
+            if (!self.hasLoadedStandaloneIcon ||
+                self.lastIconAppearanceChangeCount != appearanceGen ||
+                fabs(self.lastStandaloneIconScale - self.backingScale) > 0.1) {
+                CGImageRef cg = DKCreateMessagesAppIconCGImage(self.backingScale);
+                self.standaloneIconLayer.contents = (__bridge id)cg;
+                if (cg) CGImageRelease(cg);
+                self.hasLoadedStandaloneIcon = YES;
+                self.lastIconAppearanceChangeCount = appearanceGen;
+                self.lastStandaloneIconScale = self.backingScale;
+            }
+            regionTop = icY - 3.0;
+        }
         CGFloat regionH = MAX(12.0, regionTop - botMargin);
         CGFloat cellH = MAX(12.0, regionH / (CGFloat)count);
         CGFloat hPad = MAX(2.0, MIN(3.5, floor(box.size.width * 0.08)));
@@ -441,6 +546,13 @@ static NSString *DKShortContactName(NSString *raw) {
         }
     }
     return -1;
+}
+
+- (BOOL)containsIconHitLocalPoint:(CGPoint)localPoint {
+    if (self.hidden || self.revealProgress < 0.35 || !self.standaloneMode || CGRectIsEmpty(self.standaloneIconHitRectLocal)) {
+        return NO;
+    }
+    return CGRectContainsPoint(self.standaloneIconHitRectLocal, localPoint);
 }
 
 - (CGRect)avatarFrameInSuperlayerForIndex:(NSInteger)index {

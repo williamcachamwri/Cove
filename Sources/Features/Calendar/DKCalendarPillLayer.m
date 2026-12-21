@@ -537,4 +537,11 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
     return CGRectContainsPoint(self.contentHitRectLocal, localPoint);
 }
 
+- (BOOL)containsIconHitLocalPoint:(CGPoint)localPoint {
+    if (self.hidden || self.revealProgress < 0.35 || !self.standaloneMode || self.standaloneIconLayer.hidden) {
+        return NO;
+    }
+    return CGRectContainsPoint(self.standaloneIconLayer.frame, localPoint);
+}
+
 @end

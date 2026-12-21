@@ -210,18 +210,32 @@
         ? self.messagesPillLayer.threads.count
         : self.lastMessagesDisplayedCount;
     BOOL includeMessagesPill = prefs.showMessagesPill &&
-                               (msgTileIdx != NSNotFound) &&
+                               (msgTileIdx != NSNotFound || prefs.messagesPillDockIndex >= 0) &&
                                (msgAvatarCount > 0) &&
                                (self.messagesPillSpringPos > 0.002 || self.messagesPillTarget > 0.5);
+    BOOL messagesPillStandalone = includeMessagesPill && ((msgTileIdx == NSNotFound) || (prefs.messagesPillDockIndex >= 0));
+    BOOL suppressMsgTile = messagesPillStandalone && (msgTileIdx != NSNotFound);
     float msgSqueeze = (float)fmin(1.0, fmax(0.0, self.messagesPillSpringPos));
 
     BOOL includeCalendarPill = (self.calendarPillSpringPos > 0.002 || self.calendarPillTarget > 0.5);
-    BOOL calendarPillStandalone = (calTileIdx == NSNotFound);
+    BOOL calendarPillStandalone = includeCalendarPill && ((calTileIdx == NSNotFound) || (prefs.calendarPillDockIndex >= 0));
+    BOOL suppressCalTile = calendarPillStandalone && (calTileIdx != NSNotFound);
     float calSqueeze = (float)fmin(1.0, fmax(0.0, self.calendarPillSpringPos));
 
     BOOL includeWeatherPill = (self.weatherPillSpringPos > 0.002 || self.weatherPillTarget > 0.5);
-    BOOL weatherPillStandalone = (weatherTileIdx == NSNotFound);
+    BOOL weatherPillStandalone = includeWeatherPill && ((weatherTileIdx == NSNotFound) || (prefs.weatherPillDockIndex >= 0));
+    BOOL suppressWeatherTile = weatherPillStandalone && (weatherTileIdx != NSNotFound);
     float weatherSqueeze = (float)fmin(1.0, fmax(0.0, self.weatherPillSpringPos));
+
+    if (suppressMsgTile) {
+        baseSteadyUnits -= tiles[msgTileIdx].scaleAnim.to * tiles[msgTileIdx].squeezeAnim.to;
+    }
+    if (suppressCalTile) {
+        baseSteadyUnits -= tiles[calTileIdx].scaleAnim.to * tiles[calTileIdx].squeezeAnim.to;
+    }
+    if (suppressWeatherTile) {
+        baseSteadyUnits -= tiles[weatherTileIdx].scaleAnim.to * tiles[weatherTileIdx].squeezeAnim.to;
+    }
 
     BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
     CGFloat screenPrimary = (prefs.orientation == DKOrientationBottom) ? screen.frame.size.width : screen.frame.size.height;
@@ -231,7 +245,7 @@
         float estEffTileF = estInsets.effectiveTileSize;
         float roughUnits = baseSteadyUnits + 2.0f +
                            (includeMiniPlayer ? DK_MINI_PLAYER_SCALE_H : 0.0f) +
-                           (includeMessagesPill ? ((float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.28f) : 0.0f) +
+                           (includeMessagesPill ? ((float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.28f + (messagesPillStandalone ? 1.0f : 0.0f)) : 0.0f) +
                            (includeCalendarPill ? (calendarPillStandalone ? (DK_CALENDAR_PILL_SCALE_H + 0.95f) : DK_CALENDAR_PILL_SCALE_H) : 0.0f) +
                            (includeWeatherPill ? (weatherPillStandalone ? (DK_WEATHER_PILL_SCALE_H + 0.95f) : DK_WEATHER_PILL_SCALE_H) : 0.0f);
         if (roughUnits > 0.0f && roughUnits * estEffTileF > (float)screenPrimary + 12.0f) {
@@ -271,12 +285,19 @@
                                                          outMsgScale:&msgScale
                                                          outCalScale:&calBaseScale
                                                      outWeatherScale:&weatherBaseScale];
+    if (messagesPillStandalone) {
+        msgScale += 1.0f; // Integrated Messages.app icon inside the standalone capsule
+    }
     float mpLiveUnits = includeMiniPlayer ? (mpScale * mpSqueeze) : 0.0f;
     float msgLiveUnits = includeMessagesPill ? (msgScale * msgSqueeze) : 0.0f;
     float calLiveUnits = includeCalendarPill ? (calBaseScale * calSqueeze) : 0.0f;
     float weatherLiveUnits = includeWeatherPill ? (weatherBaseScale * weatherSqueeze) : 0.0f;
+    self.lastMPUnits = mpLiveUnits;
+    self.lastMsgUnits = msgLiveUnits;
+    self.lastCalUnits = calLiveUnits;
+    self.lastWeatherUnits = weatherLiveUnits;
 
-    // Resolve user-draggable Dock insertion indices for standalone widget pills (Calendar, Weather, Mini Player)
+    // Resolve user-draggable Dock insertion indices for standalone widget pills (Messages, Calendar, Weather, Mini Player)
     NSUInteger sepIdx = [tiles indexOfObject:self.model.mainSeparatorTile];
     size_t defaultPreSepIdx = (sepIdx != NSNotFound) ? (size_t)sepIdx : (count > 1 ? count - 1 : count);
     size_t maxInsertIdx = count;
@@ -304,9 +325,18 @@
         float liveUnits;
     } DKStandalonePillSlot;
 
-    DKStandalonePillSlot standaloneSlots[3];
+    DKStandalonePillSlot standaloneSlots[4];
     size_t standaloneCount = 0;
 
+    if (includeMessagesPill && messagesPillStandalone) {
+        size_t idx = resolveStandaloneIdx(prefs.messagesPillDockIndex);
+        self.lastMsgStandaloneInsertIdx = idx;
+        standaloneSlots[standaloneCount++] = (DKStandalonePillSlot){
+            DKDraggedWidgetPillMessages, idx, orderRankForKey(@"messages"), msgScale, msgSqueeze, msgLiveUnits
+        };
+    } else {
+        self.lastMsgStandaloneInsertIdx = NSNotFound;
+    }
     if (includeCalendarPill && calendarPillStandalone) {
         size_t idx = resolveStandaloneIdx(prefs.calendarPillDockIndex);
         self.lastCalStandaloneInsertIdx = idx;
@@ -335,7 +365,7 @@
         self.lastMPInsertIdx = NSNotFound;
     }
 
-    // Insertion-sort up to 3 standalone pills by (insertIdx, widgetPillOrder rank)
+    // Insertion-sort up to 4 standalone pills by (insertIdx, widgetPillOrder rank)
     for (size_t a = 1; a < standaloneCount; ++a) {
         DKStandalonePillSlot keySlot = standaloneSlots[a];
         size_t b = a;
@@ -348,7 +378,8 @@
         standaloneSlots[b] = keySlot;
     }
 
-    size_t totalSlots = count + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeCalendarPill ? 1 : 0) + (includeWeatherPill ? 1 : 0) + (includeDragGap ? 1 : 0);
+    size_t suppressedCount = (suppressMsgTile ? 1 : 0) + (suppressCalTile ? 1 : 0) + (suppressWeatherTile ? 1 : 0);
+    size_t totalSlots = (count - suppressedCount) + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeCalendarPill ? 1 : 0) + (includeWeatherPill ? 1 : 0) + (includeDragGap ? 1 : 0);
 
     DKTileLayoutInput *inputs = (DKTileLayoutInput *)calloc(totalSlots, sizeof(DKTileLayoutInput));
     DKTileLayoutOutput *outputs = (DKTileLayoutOutput *)calloc(totalSlots, sizeof(DKTileLayoutOutput));
@@ -390,9 +421,17 @@
         if ([t tickAnimationsAtMs:nowMs]) {
             anyAnimating = YES;
         }
-        float tilePosUnit = t.positionUnitAnim.now + extraUnitsSoFar;
+        BOOL suppressedTile = (suppressMsgTile && i == (size_t)msgTileIdx) ||
+                              (suppressCalTile && i == (size_t)calTileIdx) ||
+                              (suppressWeatherTile && i == (size_t)weatherTileIdx);
         float liveW = t.scaleAnim.now * t.squeezeAnim.now;
         float steadyW = t.scaleAnim.to * t.squeezeAnim.to;
+        if (suppressedTile) {
+            // Tile is hosted inside its standalone Dock pill elsewhere; remove its 1-unit footprint cleanly.
+            extraUnitsSoFar -= steadyW;
+            continue;
+        }
+        float tilePosUnit = t.positionUnitAnim.now + extraUnitsSoFar;
         trailingUnitPos = tilePosUnit + liveW;
         inputs[slot].scale = t.scaleAnim.now;
         inputs[slot].squeeze = t.squeezeAnim.now;
@@ -404,7 +443,7 @@
         // Seamless 0.0px-jump offset for growing (350ms launch) & shrinking (500ms death/evict) tiles
         extraUnitsSoFar += (liveW - steadyW);
 
-        if (includeMessagesPill && i == (size_t)msgTileIdx) {
+        if (includeMessagesPill && !messagesPillStandalone && i == (size_t)msgTileIdx) {
             float msgAvPos = trailingUnitPos;
             inputs[slot].scale = msgScale;
             inputs[slot].squeeze = msgSqueeze;
@@ -496,6 +535,58 @@
         [self.dockWindow setFrame:winRect display:NO];
     }
 
+    // Compute animation-free, fisheye-free steady-state centers in local dockWindow coords for every tile
+    // so live drag-reorder & widget-pill reorder never ping-pong or flicker while neighbors slide!
+    {
+        BOOL isHoriz = (prefs.orientation == DKOrientationBottom);
+        BOOL primaryInc = (isHoriz && !lp.isRTL);
+        CGFloat stageSpan = isHoriz ? sf.size.width : sf.size.height;
+        CGFloat stageOrigin = isHoriz ? sf.origin.x : sf.origin.y;
+        CGFloat stageCenter = stageOrigin + 0.5 * stageSpan;
+        CGFloat barLeft = stageCenter - 0.5 * (CGFloat)res.barWidth;
+        CGFloat barRight = barLeft + (CGFloat)res.barWidth;
+        CGFloat winOriginPrimary = isHoriz ? winRect.origin.x : winRect.origin.y;
+
+        NSMutableArray<NSNumber *> *steadyCenters = [NSMutableArray arrayWithCapacity:count];
+        double steadyU = 0.0;
+        for (size_t i = 0; i < count; ++i) {
+            if (includeDragGap && i == dragGapIdx) {
+                steadyU += (double)dragGapUnits;
+            }
+            for (size_t sp = 0; sp < standaloneCount; ++sp) {
+                if (standaloneSlots[sp].insertIdx == i) {
+                    steadyU += (double)standaloneSlots[sp].liveUnits;
+                }
+            }
+            DKTile *st = tiles[i];
+            BOOL isSup = (suppressMsgTile && i == (size_t)msgTileIdx) ||
+                         (suppressCalTile && i == (size_t)calTileIdx) ||
+                         (suppressWeatherTile && i == (size_t)weatherTileIdx);
+            if (isSup) {
+                [steadyCenters addObject:@(-1e9)];
+                continue;
+            }
+            double span = (double)(st.scaleAnim.to * st.squeezeAnim.to);
+            if (includeMessagesPill && !messagesPillStandalone && i == (size_t)msgTileIdx) {
+                span += (double)msgLiveUnits;
+            }
+            if (includeCalendarPill && !calendarPillStandalone && i == (size_t)calTileIdx) {
+                span += (double)calLiveUnits;
+            }
+            if (includeWeatherPill && !weatherPillStandalone && i == (size_t)weatherTileIdx) {
+                span += (double)weatherLiveUnits;
+            }
+            double midU = steadyU + 0.5 * span;
+            CGFloat localCenter = primaryInc
+                ? (CGFloat)(barLeft + midU * (double)res.tileSize - winOriginPrimary)
+                : (CGFloat)(barRight - midU * (double)res.tileSize - winOriginPrimary);
+            [steadyCenters addObject:@(localCenter)];
+            steadyU += span;
+        }
+        self.lastSteadyTileCenters = steadyCenters;
+        self.lastSteadyPrimaryIncreasing = primaryInc;
+    }
+
     // Update Liquid Glass floor view in host-local coordinates
     NSRect localFloor = NSMakeRect(
         res.floorFrame.x0 - winRect.origin.x,
@@ -541,7 +632,21 @@
                 DKFloatRectWidth(sfr),
                 DKFloatRectHeight(sfr)
             );
-            if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
+            if (standaloneSlots[sp].kind == DKDraggedWidgetPillMessages) {
+                self.messagesPillCurrentFrame = localSlotRect;
+                self.messagesPillLayer.standaloneMode = YES;
+                self.messagesPillLayer.revealProgress = (CGFloat)self.messagesPillSpringPos;
+                [self.messagesPillLayer layoutForPillRect:localSlotRect
+                                        messagesTileFrame:CGRectZero
+                                                tileInset:outputs[outIdx].tileInset
+                                              orientation:prefs.orientation
+                                           darkAppearance:floorDark
+                                                    scale:scale];
+                if (self.draggedWidgetPill == DKDraggedWidgetPillMessages) {
+                    self.messagesPillLayer.opacity *= 0.24f;
+                }
+                laidOutMessagesPill = YES;
+            } else if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
                 self.calendarPillCurrentFrame = localSlotRect;
                 self.calendarPillLayer.standaloneMode = YES;
                 self.calendarPillLayer.revealProgress = (CGFloat)self.calendarPillSpringPos;
@@ -586,6 +691,18 @@
         }
 
         DKTile *t = tiles[i];
+        BOOL suppressedTile = (suppressMsgTile && i == (size_t)msgTileIdx) ||
+                              (suppressCalTile && i == (size_t)calTileIdx) ||
+                              (suppressWeatherTile && i == (size_t)weatherTileIdx);
+        if (suppressedTile) {
+            t.currentFrame = CGRectZero;
+            t.layer.hidden = YES;
+            if (t.identifier) {
+                self.iconGlassViews[t.identifier].hidden = YES;
+            }
+            continue;
+        }
+        t.layer.hidden = NO;
         DKFloatRect fr = outputs[outIdx].frame;
         CGRect localTileRect = CGRectMake(
             fr.x0 - winRect.origin.x,
@@ -700,7 +817,7 @@
         }
         outIdx++;
 
-        if (includeMessagesPill && i == (size_t)msgTileIdx) {
+        if (includeMessagesPill && !messagesPillStandalone && i == (size_t)msgTileIdx) {
             DKFloatRect afr = outputs[outIdx].frame;
             CGRect localAvRect = CGRectMake(
                 afr.x0 - winRect.origin.x,
@@ -710,6 +827,7 @@
             );
             CGRect pillUnion = CGRectUnion(localTileRect, localAvRect);
             self.messagesPillCurrentFrame = pillUnion;
+            self.messagesPillLayer.standaloneMode = NO;
             self.messagesPillLayer.revealProgress = (CGFloat)self.messagesPillSpringPos;
             [self.messagesPillLayer layoutForPillRect:pillUnion
                                     messagesTileFrame:localTileRect
@@ -777,7 +895,19 @@
             DKFloatRectWidth(sfr),
             DKFloatRectHeight(sfr)
         );
-        if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
+        if (standaloneSlots[sp].kind == DKDraggedWidgetPillMessages) {
+            self.messagesPillCurrentFrame = localSlotRect;
+            self.messagesPillLayer.standaloneMode = YES;
+            self.messagesPillLayer.revealProgress = (CGFloat)self.messagesPillSpringPos;
+            [self.messagesPillLayer layoutForPillRect:localSlotRect
+                                    messagesTileFrame:CGRectZero
+                                            tileInset:outputs[outIdx].tileInset
+                                          orientation:prefs.orientation
+                                       darkAppearance:floorDark
+                                                scale:scale];
+            if (self.draggedWidgetPill == DKDraggedWidgetPillMessages) self.messagesPillLayer.opacity *= 0.24f;
+            laidOutMessagesPill = YES;
+        } else if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
             self.calendarPillCurrentFrame = localSlotRect;
             self.calendarPillLayer.standaloneMode = YES;
             self.calendarPillLayer.revealProgress = (CGFloat)self.calendarPillSpringPos;

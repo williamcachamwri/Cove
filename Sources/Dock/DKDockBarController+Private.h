@@ -54,6 +54,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
     DKDraggedWidgetPillMiniPlayer = 1,
     DKDraggedWidgetPillWeather    = 2,
     DKDraggedWidgetPillCalendar   = 3,
+    DKDraggedWidgetPillMessages   = 4,
 };
 
 @interface DKDockBarController ()
@@ -139,6 +140,13 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign) NSUInteger lastMPInsertIdx;
 @property (nonatomic, assign) NSUInteger lastCalStandaloneInsertIdx;
 @property (nonatomic, assign) NSUInteger lastWeatherStandaloneInsertIdx;
+@property (nonatomic, assign) NSUInteger lastMsgStandaloneInsertIdx;
+@property (nonatomic, assign) float lastMPUnits;
+@property (nonatomic, assign) float lastCalUnits;
+@property (nonatomic, assign) float lastWeatherUnits;
+@property (nonatomic, assign) float lastMsgUnits;
+@property (nonatomic, copy) NSArray<NSNumber *> *lastSteadyTileCenters;
+@property (nonatomic, assign) BOOL lastSteadyPrimaryIncreasing;
 
 // Live system observer snapshots (badges + progress + modal/attention bounce PIDs)
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByBundleID;
@@ -186,6 +194,9 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, strong, nullable) NSTimer *mergeDwellTimer;
 @property (nonatomic, assign) BOOL draggingSeparatorResize;
 @property (nonatomic, assign) float resizeStartTileSize;
+@property (nonatomic, assign) NSPoint lastDragScreenPt;
+@property (nonatomic, assign) double lastDragTimestampSec;
+@property (nonatomic, assign) CGFloat smoothedDragSpeed;
 
 // External drag-to-pin live gap preview & drop-target highlight state
 @property (nonatomic, assign) BOOL externalDragGapActive;

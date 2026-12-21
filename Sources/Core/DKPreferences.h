@@ -57,6 +57,7 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) NSInteger miniPlayerDockIndex;   // -1 = default before separator; >= 1 = user-reordered Dock slot
 @property (nonatomic, assign) NSInteger weatherPillDockIndex;  // -1 = default before separator; >= 1 = user-reordered Dock slot
 @property (nonatomic, assign) NSInteger calendarPillDockIndex; // -1 = default before separator; >= 1 = user-reordered Dock slot
+@property (nonatomic, assign) NSInteger messagesPillDockIndex; // -1 = attached to Messages tile; >= 1 = user-reordered Dock slot
 @property (nonatomic, copy) NSArray<NSString *> *widgetPillOrder; // Tie-break order for co-located standalone pills
 @property (nonatomic, assign) BOOL showWindowPreviews;    // Hover live Exposé window thumbnail strip above running apps
 @property (nonatomic, assign) BOOL showDropShelf;         // Transient Liquid Glass drag-and-drop shelf near Dock

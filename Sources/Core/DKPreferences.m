@@ -208,7 +208,8 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
         _miniPlayerDockIndex = -1;
         _weatherPillDockIndex = -1;
         _calendarPillDockIndex = -1;
-        _widgetPillOrder = @[@"calendar", @"weather", @"miniplayer"];
+        _messagesPillDockIndex = -1;
+        _widgetPillOrder = @[@"messages", @"calendar", @"weather", @"miniplayer"];
         _showWindowPreviews = YES;
         _showDropShelf = YES;
         _stackHoverToOpen = YES;
@@ -321,6 +322,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     if ([d objectForKey:@"mini-player-dock-index"]) self.miniPlayerDockIndex = [d integerForKey:@"mini-player-dock-index"];
     if ([d objectForKey:@"weather-pill-dock-index"]) self.weatherPillDockIndex = [d integerForKey:@"weather-pill-dock-index"];
     if ([d objectForKey:@"calendar-pill-dock-index"]) self.calendarPillDockIndex = [d integerForKey:@"calendar-pill-dock-index"];
+    if ([d objectForKey:@"messages-pill-dock-index"]) self.messagesPillDockIndex = [d integerForKey:@"messages-pill-dock-index"];
     NSArray *rawOrder = [d arrayForKey:@"widget-pill-order"];
     if ([rawOrder isKindOfClass:[NSArray class]] && rawOrder.count > 0) {
         NSMutableArray<NSString *> *clean = [NSMutableArray array];
@@ -329,7 +331,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
                 [clean addObject:item];
             }
         }
-        for (NSString *fallback in @[@"calendar", @"weather", @"miniplayer"]) {
+        for (NSString *fallback in @[@"messages", @"calendar", @"weather", @"miniplayer"]) {
             if (![clean containsObject:fallback]) [clean addObject:fallback];
         }
         self.widgetPillOrder = clean;
@@ -420,7 +422,8 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     [d setInteger:self.miniPlayerDockIndex forKey:@"mini-player-dock-index"];
     [d setInteger:self.weatherPillDockIndex forKey:@"weather-pill-dock-index"];
     [d setInteger:self.calendarPillDockIndex forKey:@"calendar-pill-dock-index"];
-    [d setObject:(self.widgetPillOrder ?: @[@"calendar", @"weather", @"miniplayer"]) forKey:@"widget-pill-order"];
+    [d setInteger:self.messagesPillDockIndex forKey:@"messages-pill-dock-index"];
+    [d setObject:(self.widgetPillOrder ?: @[@"messages", @"calendar", @"weather", @"miniplayer"]) forKey:@"widget-pill-order"];
     [d setBool:self.showWindowPreviews forKey:@"show-window-previews"];
     [d setBool:self.showDropShelf forKey:@"show-drop-shelf"];
     [d setBool:self.stackHoverToOpen forKey:@"stack-hover-to-open"];

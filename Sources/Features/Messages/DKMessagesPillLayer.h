@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface DKMessagesPillLayer : CALayer
 
 @property (nonatomic, copy) NSArray<DKUnreadMessageThread *> *threads;
+@property (nonatomic, assign) BOOL standaloneMode;           // YES when pill renders integrated Messages.app icon at a custom Dock slot
 @property (nonatomic, assign) CGFloat revealProgress;        // 0..1 smooth spring expansion
 @property (nonatomic, assign) NSInteger hoveredAvatarIndex;  // -1 when none
 @property (nonatomic, assign) NSInteger pressedAvatarIndex;  // -1 when none
@@ -25,6 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
                     scale:(CGFloat)scale;
 
 - (NSInteger)avatarIndexAtLocalPoint:(CGPoint)localPoint;
+- (BOOL)containsIconHitLocalPoint:(CGPoint)localPoint;
 - (CGRect)avatarFrameInSuperlayerForIndex:(NSInteger)index;
 
 @end

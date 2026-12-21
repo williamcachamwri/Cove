@@ -6,6 +6,9 @@
 #pragma mark - DKDockHostViewDelegate (Mouse, Drag Reorder, Resize, External DnD)
 
 - (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt {
+    if (self.draggedTile != nil || self.draggedWidgetPill != DKDraggedWidgetPillNone || self.draggingSeparatorResize) {
+        return;
+    }
     if (self.dontAcceptMouseEnterExit && self.keyboardFocusActive) {
         if (hypot(screenPt.x - self.lastScreenMouse.x, screenPt.y - self.lastScreenMouse.y) < 12.0) {
             return;
@@ -334,7 +337,9 @@
 
     NSRect anchorRect = inMiniPlayer
         ? self.miniPlayerCurrentFrame
-        : (hit ? hit.currentFrame : NSMakeRect(localPt.x - 12.0, localPt.y - 12.0, 24.0, 24.0));
+        : ((hit && !NSIsEmptyRect(hit.currentFrame))
+            ? hit.currentFrame
+            : NSMakeRect(localPt.x - 18.0, localPt.y - 18.0, 36.0, 36.0));
     [self presentMenu:menu relativeToAnchorRect:anchorRect fallbackEvent:event];
 
     // Guarantees unfreeze immediately upon dismissal even if NSMenu skips menuDidClose:
@@ -365,7 +370,7 @@
         return;
     }
 
-    // Interactive Messages unread contact avatars (click opens thread; drag >= 6pt reorders Messages pill)
+    // Interactive Messages unread contact avatars (click opens thread; drag >= 6pt reorders Messages pill anywhere on Dock)
     if (self.messagesPillSpringPos > 0.35 && !CGRectIsEmpty(self.messagesPillLayer.frame) &&
         CGRectContainsPoint(self.messagesPillLayer.frame, localPt)) {
         CGPoint pillLocal = CGPointMake(localPt.x - self.messagesPillLayer.frame.origin.x,
@@ -376,20 +381,21 @@
             self.messagesPillLayer.pressedAvatarIndex = avIdx;
             return;
         }
-        // Pressing on empty glass area of Messages pill (not the Messages app icon) prepares pill drag
+        // Pressing on standalone Messages icon or empty glass area of Messages pill prepares click/drag
         DKTile *msgTile = [self.model tileForBundleIdentifier:@"com.apple.MobileSMS"];
-        if (!msgTile || !NSPointInRect(localPt, msgTile.currentFrame)) {
+        if (self.messagesPillLayer.standaloneMode || !msgTile || !NSPointInRect(localPt, msgTile.currentFrame)) {
             self.messagesPillBodyPressed = YES;
             return;
         }
     }
 
-    // Interactive Inline Calendar capsule content region (click opens meeting URL, grants access, or toggles month popover)
+    // Interactive Inline Calendar capsule content or standalone icon region
     if (self.calendarPillSpringPos > 0.35 && !CGRectIsEmpty(self.calendarPillLayer.frame) &&
         CGRectContainsPoint(self.calendarPillLayer.frame, localPt)) {
         CGPoint calLocal = CGPointMake(localPt.x - self.calendarPillLayer.frame.origin.x,
                                        localPt.y - self.calendarPillLayer.frame.origin.y);
-        if ([self.calendarPillLayer containsContentHitLocalPoint:calLocal]) {
+        if ([self.calendarPillLayer containsContentHitLocalPoint:calLocal] ||
+            [self.calendarPillLayer containsIconHitLocalPoint:calLocal]) {
             self.calendarPillPressed = YES;
             self.calendarPillLayer.pressed = YES;
             return;
@@ -524,9 +530,10 @@
         if (!eligible) continue;
         NSRect frame = cand.currentFrame;
         if (NSIsEmptyRect(frame)) continue;
-        // Inner 56% horizontal / 72% vertical center pocket triggers iOS-style folder merge;
-        // outer edges stay dedicated to smooth Dock reordering.
-        NSRect centerPocket = NSInsetRect(frame, frame.size.width * 0.22, frame.size.height * 0.14);
+        // Narrow inner 42% horizontal / 64% vertical center pocket triggers iOS-style folder merge
+        // ONLY when the user intentionally slows down over the target, leaving outer 58% + fast
+        // cross-Dock glides 100% dedicated to effortless, buttery Dock reordering.
+        NSRect centerPocket = NSInsetRect(frame, frame.size.width * 0.29, frame.size.height * 0.18);
         if (NSPointInRect(localPt, centerPocket)) {
             return cand;
         }
@@ -793,9 +800,13 @@
 
 - (void)beginDraggingTile:(DKTile *)tile atScreenPoint:(NSPoint)screenPt {
     self.draggedTile = tile;
+    self.lastDragScreenPt = screenPt;
+    self.lastDragTimestampSec = CACurrentMediaTime();
+    self.smoothedDragSpeed = 0.0;
     if ([self isTileHostingExpandedWidgetPill:tile]) {
         self.draggingWidgetAttachedTile = YES;
     }
+    [self stopFishing];
     [self clearDragMergeCandidate];
     [self.labelWindow hideTooltip];
     [self.stackController dismiss];
@@ -819,6 +830,62 @@
     }];
 }
 
++ (NSUInteger)steadyDragReorderTargetIndexForCurrentIndex:(NSUInteger)curIdx
+                                           pointerPrimary:(CGFloat)pointerPrimary
+                                              slotCenters:(const CGFloat *)centers
+                                                    count:(NSUInteger)count
+                                                 minIndex:(NSUInteger)minIdx
+                                                 maxIndex:(NSUInteger)maxIdx
+                                               hysteresis:(CGFloat)hysteresis
+                                        primaryIncreasing:(BOOL)primaryIncreasing {
+    if (count == 0 || curIdx >= count || minIdx > maxIdx || maxIdx >= count) return curIdx;
+    CGFloat curCenter = centers[curIdx];
+    NSUInteger target = curIdx;
+    if (primaryIncreasing) {
+        if (pointerPrimary > curCenter) {
+            for (NSUInteger j = curIdx + 1; j <= maxIdx; ++j) {
+                if (centers[j] < -1e8) continue;
+                if (pointerPrimary > centers[j] + hysteresis) {
+                    target = j;
+                } else {
+                    break;
+                }
+            }
+        } else if (pointerPrimary < curCenter) {
+            for (NSInteger j = (NSInteger)curIdx - 1; j >= (NSInteger)minIdx; --j) {
+                if (centers[j] < -1e8) continue;
+                if (pointerPrimary < centers[j] - hysteresis) {
+                    target = (NSUInteger)j;
+                } else {
+                    break;
+                }
+            }
+        }
+    } else {
+        // Vertical Dock (top-to-bottom: higher AppKit Y = lower index) or RTL horizontal
+        if (pointerPrimary < curCenter) {
+            for (NSUInteger j = curIdx + 1; j <= maxIdx; ++j) {
+                if (centers[j] < -1e8) continue;
+                if (pointerPrimary < centers[j] - hysteresis) {
+                    target = j;
+                } else {
+                    break;
+                }
+            }
+        } else if (pointerPrimary > curCenter) {
+            for (NSInteger j = (NSInteger)curIdx - 1; j >= (NSInteger)minIdx; --j) {
+                if (centers[j] < -1e8) continue;
+                if (pointerPrimary > centers[j] + hysteresis) {
+                    target = (NSUInteger)j;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    return target;
+}
+
 #pragma mark - Draggable Widget Dock Pills (Mini Player, Weather, Calendar, Messages)
 
 - (NSString *)prefKeyForWidgetPill:(DKDraggedWidgetPill)pill {
@@ -826,8 +893,77 @@
         case DKDraggedWidgetPillMiniPlayer: return @"miniplayer";
         case DKDraggedWidgetPillWeather:    return @"weather";
         case DKDraggedWidgetPillCalendar:   return @"calendar";
+        case DKDraggedWidgetPillMessages:   return @"messages";
         default: return @"";
     }
+}
+
+- (DKDraggedWidgetPill)expandedWidgetPillForTile:(nullable DKTile *)tile {
+    if (!tile) return DKDraggedWidgetPillNone;
+    if ([tile.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"] &&
+        self.model.preferences.showMessagesPill && self.messagesPillSpringPos > 0.25) {
+        return DKDraggedWidgetPillMessages;
+    }
+    if ([self isCalendarTile:tile] &&
+        self.model.preferences.showCalendarWidget &&
+        self.model.preferences.calendarDisplayStyle == DKCalendarDisplayStyleInlineDock &&
+        self.calendarPillSpringPos > 0.25) {
+        return DKDraggedWidgetPillCalendar;
+    }
+    if ([self isWeatherTile:tile] &&
+        self.model.preferences.showWeatherWidget &&
+        self.model.preferences.weatherDisplayStyle == DKWeatherDisplayStyleInlineDock &&
+        self.weatherPillSpringPos > 0.25) {
+        return DKDraggedWidgetPillWeather;
+    }
+    return DKDraggedWidgetPillNone;
+}
+
+- (void)promoteAndBeginDraggingWidgetPill:(DKDraggedWidgetPill)pill atScreenPoint:(NSPoint)screenPt {
+    if (pill == DKDraggedWidgetPillNone) return;
+    DKPreferences *prefs = self.model.preferences;
+    NSArray<DKTile *> *tiles = self.model.allTiles;
+
+    // Seed standalone dock index directly from the attached tile's exact current slot (0.0px jump!)
+    // so Messages, Calendar, and Weather can glide freely across the entire Dock (including past separators!).
+    if (pill == DKDraggedWidgetPillMessages && prefs.messagesPillDockIndex < 0) {
+        NSUInteger idx = [tiles indexOfObjectPassingTest:^BOOL(DKTile *t, NSUInteger i, BOOL *stop) {
+            (void)i;
+            if ([t.bundleIdentifier isEqualToString:@"com.apple.MobileSMS"]) { *stop = YES; return YES; }
+            return NO;
+        }];
+        if (idx != NSNotFound) {
+            prefs.messagesPillDockIndex = (NSInteger)MAX((NSUInteger)1, idx);
+        }
+    } else if (pill == DKDraggedWidgetPillCalendar && prefs.calendarPillDockIndex < 0) {
+        NSUInteger idx = [tiles indexOfObjectPassingTest:^BOOL(DKTile *t, NSUInteger i, BOOL *stop) {
+            (void)i;
+            if ([self isCalendarTile:t]) { *stop = YES; return YES; }
+            return NO;
+        }];
+        if (idx != NSNotFound) {
+            prefs.calendarPillDockIndex = (NSInteger)MAX((NSUInteger)1, idx);
+        }
+    } else if (pill == DKDraggedWidgetPillWeather && prefs.weatherPillDockIndex < 0) {
+        NSUInteger idx = [tiles indexOfObjectPassingTest:^BOOL(DKTile *t, NSUInteger i, BOOL *stop) {
+            (void)i;
+            if ([self isWeatherTile:t]) { *stop = YES; return YES; }
+            return NO;
+        }];
+        if (idx != NSNotFound) {
+            prefs.weatherPillDockIndex = (NSInteger)MAX((NSUInteger)1, idx);
+        }
+    }
+
+    if (self.pressedTile) {
+        [self.pressedTile.layer setPressedDimmed:NO animated:NO];
+        if (self.pressedTile.identifier) self.iconGlassViews[self.pressedTile.identifier].appIconPressed = NO;
+        self.pressedTile = nil;
+    }
+    [self stopFishing];
+    // Relayout once before snapshotting so standaloneMode renders the integrated app icon cleanly inside the drag preview!
+    [self relayoutImmediate];
+    [self beginDraggingWidgetPill:pill atScreenPoint:screenPt];
 }
 
 - (BOOL)moveWidgetPillWithKey:(NSString *)pillKey toDockIndex:(NSInteger)dockIndex {
@@ -845,6 +981,8 @@
         p.weatherPillDockIndex = clamped;
     } else if ([pillKey isEqualToString:@"calendar"]) {
         p.calendarPillDockIndex = clamped;
+    } else if ([pillKey isEqualToString:@"messages"]) {
+        p.messagesPillDockIndex = clamped;
     } else {
         return NO;
     }
@@ -866,6 +1004,9 @@
     } else if (pill == DKDraggedWidgetPillCalendar) {
         srcLayer = self.calendarPillLayer;
         radius = MAX(12.0, self.calendarPillLayer.capsuleCornerRadius);
+    } else if (pill == DKDraggedWidgetPillMessages) {
+        srcLayer = self.messagesPillLayer;
+        radius = MAX(12.0, self.messagesPillLayer.capsuleCornerRadius);
     }
     if (!srcLayer || srcLayer.bounds.size.width < 12.0 || srcLayer.bounds.size.height < 12.0) return;
 
@@ -934,6 +1075,7 @@
 - (void)beginDraggingWidgetPill:(DKDraggedWidgetPill)pill atScreenPoint:(NSPoint)screenPt {
     if (pill == DKDraggedWidgetPillNone) return;
     self.draggedWidgetPill = pill;
+    [self stopFishing];
     [self cancelHoverOverlayTimers];
     [self.labelWindow hideTooltip];
     [self.stackController dismiss];
@@ -962,37 +1104,94 @@
     NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
     BOOL isHoriz = (prefs.orientation == DKOrientationBottom);
     CGFloat pointerPrimary = isHoriz ? localPt.x : localPt.y;
+    BOOL primaryInc = (self.lastSteadyTileCenters.count == count) ? self.lastSteadyPrimaryIncreasing : isHoriz;
+    CGFloat effTile = MAX(24.0, (CGFloat)self.lastLayout.tileSize);
+    CGFloat hyst = MAX(5.0, effTile * 0.14);
 
-    // Widgets may follow the final tile; Finder still occupies the first slot.
-    NSUInteger maxIdx = count;
-    NSUInteger targetIdx = maxIdx;
-    for (NSUInteger i = 1; i < count; ++i) {
-        DKTile *t = tiles[i];
-        CGFloat mid = isHoriz ? CGRectGetMidX(t.currentFrame) : CGRectGetMidY(t.currentFrame);
-        if (isHoriz) {
-            if (pointerPrimary < mid) {
-                targetIdx = i;
-                break;
-            }
+    NSUInteger curIdx = count;
+    float pillUnits = 2.0f;
+    if (self.draggedWidgetPill == DKDraggedWidgetPillMiniPlayer) {
+        curIdx = (self.lastMPInsertIdx != NSNotFound) ? self.lastMPInsertIdx : count;
+        pillUnits = self.lastMPUnits;
+    } else if (self.draggedWidgetPill == DKDraggedWidgetPillWeather) {
+        curIdx = (self.lastWeatherStandaloneInsertIdx != NSNotFound) ? self.lastWeatherStandaloneInsertIdx : count;
+        pillUnits = self.lastWeatherUnits;
+    } else if (self.draggedWidgetPill == DKDraggedWidgetPillCalendar) {
+        curIdx = (self.lastCalStandaloneInsertIdx != NSNotFound) ? self.lastCalStandaloneInsertIdx : count;
+        pillUnits = self.lastCalUnits;
+    } else if (self.draggedWidgetPill == DKDraggedWidgetPillMessages) {
+        curIdx = (self.lastMsgStandaloneInsertIdx != NSNotFound) ? self.lastMsgStandaloneInsertIdx : count;
+        pillUnits = self.lastMsgUnits;
+    }
+    if (curIdx < 1) curIdx = 1;
+    if (curIdx > count) curIdx = count;
+
+    // Directional steady-state crossing with hysteresis (zero ping-pong even for 3-4 unit wide pills!)
+    NSArray<NSNumber *> *steady = (self.lastSteadyTileCenters.count == count) ? self.lastSteadyTileCenters : nil;
+    NSUInteger targetIdx = curIdx;
+    // Advance forward past tiles at index >= curIdx
+    for (NSUInteger j = curIdx; j < count; ++j) {
+        CGFloat mid = steady ? steady[j].doubleValue : (isHoriz ? CGRectGetMidX(tiles[j].currentFrame) : CGRectGetMidY(tiles[j].currentFrame));
+        if (mid < -1e8) {
+            continue; // skip suppressed tile slot
+        }
+        BOOL crossed = primaryInc ? (pointerPrimary > mid + hyst) : (pointerPrimary < mid - hyst);
+        if (crossed) {
+            targetIdx = j + 1;
         } else {
-            // Vertical Dock tiles flow top-to-bottom (higher Y = lower index)
-            if (pointerPrimary > mid) {
-                targetIdx = i;
+            break;
+        }
+    }
+    // Retreat backward past tiles at index < curIdx (only if we didn't advance forward)
+    if (targetIdx == curIdx && curIdx > 1) {
+        for (NSInteger j = (NSInteger)curIdx - 1; j >= 1; --j) {
+            CGFloat mid = steady ? steady[(NSUInteger)j].doubleValue : (isHoriz ? CGRectGetMidX(tiles[(NSUInteger)j].currentFrame) : CGRectGetMidY(tiles[(NSUInteger)j].currentFrame));
+            if (mid < -1e8) {
+                continue;
+            }
+            BOOL crossed = primaryInc ? (pointerPrimary < mid - hyst) : (pointerPrimary > mid + hyst);
+            if (crossed) {
+                targetIdx = (NSUInteger)j;
+            } else {
                 break;
             }
         }
     }
     if (targetIdx < 1) targetIdx = 1;
-    if (targetIdx > maxIdx) targetIdx = maxIdx;
+    if (targetIdx > count) targetIdx = count;
 
-    // Also allow smoothly swapping relative order with any co-located standalone pill at targetIdx
+    // Smooth 0.0px-jump slide animation for every tile crossed by the moving widget pill
+    BOOL changed = (targetIdx != curIdx);
+    if (changed && pillUnits > 0.05f && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        double nowMs = CACurrentMediaTime() * 1000.0;
+        NSUInteger lo = MIN(curIdx, targetIdx);
+        NSUInteger hi = MAX(curIdx, targetIdx);
+        float shiftDir = (targetIdx > curIdx) ? 1.0f : -1.0f;
+        for (NSUInteger i = lo; i < hi && i < count; ++i) {
+            DKTile *crossedTile = tiles[i];
+            if (crossedTile.layer.hidden) continue;
+            float steadyTarget = crossedTile.positionUnitAnim.to;
+            [crossedTile setPositionUnitImmediate:(crossedTile.positionUnitAnim.now + shiftDir * pillUnits)];
+            [crossedTile animatePositionUnitTo:steadyTarget atMs:nowMs durationMs:DK_MOVE_SPEED_MS];
+        }
+        [self wakeupAnimationLoop];
+    }
+
+    // Smoothly swap relative order with any co-located standalone pill at targetIdx (with hysteresis!)
     NSString *dragKey = [self prefKeyForWidgetPill:self.draggedWidgetPill];
-    NSMutableArray<NSString *> *order = [prefs.widgetPillOrder mutableCopy] ?: [NSMutableArray arrayWithArray:@[@"calendar", @"weather", @"miniplayer"]];
-    for (NSString *otherKey in @[@"calendar", @"weather", @"miniplayer"]) {
+    NSMutableArray<NSString *> *order = [prefs.widgetPillOrder mutableCopy]
+        ?: [NSMutableArray arrayWithArray:@[@"messages", @"calendar", @"weather", @"miniplayer"]];
+    for (NSString *req in @[@"messages", @"calendar", @"weather", @"miniplayer"]) {
+        if (![order containsObject:req]) [order addObject:req];
+    }
+    for (NSString *otherKey in @[@"messages", @"calendar", @"weather", @"miniplayer"]) {
         if ([otherKey isEqualToString:dragKey]) continue;
         NSUInteger otherIdx = NSNotFound;
         CGRect otherFrame = CGRectZero;
-        if ([otherKey isEqualToString:@"calendar"] && self.lastCalStandaloneInsertIdx != NSNotFound) {
+        if ([otherKey isEqualToString:@"messages"] && self.lastMsgStandaloneInsertIdx != NSNotFound) {
+            otherIdx = self.lastMsgStandaloneInsertIdx;
+            otherFrame = self.messagesPillCurrentFrame;
+        } else if ([otherKey isEqualToString:@"calendar"] && self.lastCalStandaloneInsertIdx != NSNotFound) {
             otherIdx = self.lastCalStandaloneInsertIdx;
             otherFrame = self.calendarPillCurrentFrame;
         } else if ([otherKey isEqualToString:@"weather"] && self.lastWeatherStandaloneInsertIdx != NSNotFound) {
@@ -1004,18 +1203,21 @@
         }
         if (otherIdx == targetIdx && !CGRectIsEmpty(otherFrame)) {
             CGFloat otherMid = isHoriz ? CGRectGetMidX(otherFrame) : CGRectGetMidY(otherFrame);
-            BOOL wantBefore = isHoriz ? (pointerPrimary < otherMid) : (pointerPrimary > otherMid);
             NSUInteger dragPos = [order indexOfObject:dragKey];
             NSUInteger otherPos = [order indexOfObject:otherKey];
             if (dragPos != NSNotFound && otherPos != NSNotFound) {
+                BOOL wantBefore = primaryInc ? (pointerPrimary < otherMid - hyst) : (pointerPrimary > otherMid + hyst);
+                BOOL wantAfter = primaryInc ? (pointerPrimary > otherMid + hyst) : (pointerPrimary < otherMid - hyst);
                 if (wantBefore && dragPos > otherPos) {
                     [order removeObjectAtIndex:dragPos];
                     [order insertObject:dragKey atIndex:otherPos];
                     prefs.widgetPillOrder = order;
-                } else if (!wantBefore && dragPos < otherPos) {
+                    changed = YES;
+                } else if (wantAfter && dragPos < otherPos) {
                     [order removeObjectAtIndex:dragPos];
                     [order insertObject:dragKey atIndex:otherPos];
                     prefs.widgetPillOrder = order;
+                    changed = YES;
                 }
             }
         }
@@ -1027,8 +1229,12 @@
         prefs.weatherPillDockIndex = (NSInteger)targetIdx;
     } else if (self.draggedWidgetPill == DKDraggedWidgetPillCalendar) {
         prefs.calendarPillDockIndex = (NSInteger)targetIdx;
+    } else if (self.draggedWidgetPill == DKDraggedWidgetPillMessages) {
+        prefs.messagesPillDockIndex = (NSInteger)targetIdx;
     }
-    [self relayoutImmediate];
+    if (changed) {
+        [self relayoutImmediate];
+    }
 }
 
 - (void)dockViewMouseDragged:(NSEvent *)event {
@@ -1071,60 +1277,41 @@
         return;
     }
 
-    // Dragging >= 6pt on Weather Pill reorders it along the Dock (never merging into an App Group)
+    // Dragging >= 6pt on Weather Pill reorders it freely across the entire Dock (including past separators!)
     if (self.weatherPillPressed) {
         if (dragDistFromDown >= 6.0) {
             self.weatherPillPressed = NO;
             self.weatherPillLayer.pressed = NO;
-            DKTile *wTile = (!self.weatherPillLayer.standaloneMode) ? [self.model tileForBundleIdentifier:@"com.apple.weather"] : nil;
-            if (wTile && wTile.isDraggable) {
-                self.draggingWidgetAttachedTile = YES;
-                self.pressedTile = wTile;
-                [self beginDraggingTile:wTile atScreenPoint:screenPt];
-            } else {
-                [self beginDraggingWidgetPill:DKDraggedWidgetPillWeather atScreenPoint:screenPt];
-                [self updateDraggedWidgetPillAtScreenPoint:screenPt];
-                return;
-            }
+            [self promoteAndBeginDraggingWidgetPill:DKDraggedWidgetPillWeather atScreenPoint:screenPt];
+            [self updateDraggedWidgetPillAtScreenPoint:screenPt];
+            return;
         } else {
             return;
         }
     }
 
-    // Dragging >= 6pt on Calendar Pill reorders it along the Dock (never merging into an App Group)
+    // Dragging >= 6pt on Calendar Pill reorders it freely across the entire Dock (including past separators!)
     if (self.calendarPillPressed) {
         if (dragDistFromDown >= 6.0) {
             self.calendarPillPressed = NO;
             self.calendarPillLayer.pressed = NO;
-            DKTile *cTile = (!self.calendarPillLayer.standaloneMode) ? [self.model tileForBundleIdentifier:@"com.apple.iCal"] : nil;
-            if (cTile && cTile.isDraggable) {
-                self.draggingWidgetAttachedTile = YES;
-                self.pressedTile = cTile;
-                [self beginDraggingTile:cTile atScreenPoint:screenPt];
-            } else {
-                [self beginDraggingWidgetPill:DKDraggedWidgetPillCalendar atScreenPoint:screenPt];
-                [self updateDraggedWidgetPillAtScreenPoint:screenPt];
-                return;
-            }
+            [self promoteAndBeginDraggingWidgetPill:DKDraggedWidgetPillCalendar atScreenPoint:screenPt];
+            [self updateDraggedWidgetPillAtScreenPoint:screenPt];
+            return;
         } else {
             return;
         }
     }
 
-    // Dragging >= 6pt anywhere on Messages Pill reorders Messages + unread avatars along the Dock (never into App Group)
+    // Dragging >= 6pt anywhere on Messages Pill reorders Messages + unread avatars freely across the entire Dock!
     if (self.pressedMessagesAvatarIndex >= 0 || self.messagesPillBodyPressed) {
         if (dragDistFromDown >= 6.0) {
             self.pressedMessagesAvatarIndex = -1;
             self.messagesPillLayer.pressedAvatarIndex = -1;
             self.messagesPillBodyPressed = NO;
-            DKTile *msgTile = [self.model tileForBundleIdentifier:@"com.apple.MobileSMS"];
-            if (msgTile && msgTile.isDraggable) {
-                self.draggingWidgetAttachedTile = YES;
-                self.pressedTile = msgTile;
-                [self beginDraggingTile:msgTile atScreenPoint:screenPt];
-            } else {
-                return;
-            }
+            [self promoteAndBeginDraggingWidgetPill:DKDraggedWidgetPillMessages atScreenPoint:screenPt];
+            [self updateDraggedWidgetPillAtScreenPoint:screenPt];
+            return;
         } else {
             return;
         }
@@ -1178,6 +1365,14 @@
     CGFloat moveDist = hypot(screenPt.x - self.mouseDownScreenPt.x, screenPt.y - self.mouseDownScreenPt.y);
     if (!self.draggedTile && moveDist >= 6.0) {
         [self cancelLongPressMenuTimer];
+        // Dragging the app icon of an expanded inline widget pill (Messages / Calendar / Weather)
+        // smoothly promotes & drags the entire Liquid Glass capsule anywhere across the Dock!
+        DKDraggedWidgetPill hostedPill = [self expandedWidgetPillForTile:self.pressedTile];
+        if (hostedPill != DKDraggedWidgetPillNone) {
+            [self promoteAndBeginDraggingWidgetPill:hostedPill atScreenPoint:screenPt];
+            [self updateDraggedWidgetPillAtScreenPoint:screenPt];
+            return;
+        }
         [self beginDraggingTile:self.pressedTile atScreenPoint:screenPt];
     }
 
@@ -1185,18 +1380,30 @@
         [self moveTileDragWindowToScreenPoint:screenPt];
         [self updateDraggedTileBadgeAtScreenPoint:screenPt modifierFlags:event.modifierFlags];
 
-        // Determine if cursor is still close to bar -> merge-to-group (center pocket) or live reorder
+        double nowSec = CACurrentMediaTime();
+        double dt = nowSec - self.lastDragTimestampSec;
+        if (dt >= 0.002) {
+            CGFloat instSpeed = hypot(screenPt.x - self.lastDragScreenPt.x, screenPt.y - self.lastDragScreenPt.y) / (CGFloat)dt;
+            self.smoothedDragSpeed = self.smoothedDragSpeed * 0.60 + MIN(instSpeed, 2500.0) * 0.40;
+            self.lastDragScreenPt = screenPt;
+            self.lastDragTimestampSec = nowSec;
+        }
+
+        // Determine if cursor is still close to bar -> velocity-gated merge-to-group or buttery steady-state reorder
         DKFloatRect ff = self.lastLayout.floorFrame;
         NSRect floorRect = NSMakeRect(ff.x0, ff.y0, DKFloatRectWidth(ff), DKFloatRectHeight(ff));
         NSRect reorderZone = NSInsetRect(floorRect, -64.0, -64.0);
         if (NSPointInRect(screenPt, reorderZone)) {
             NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
-            DKTile *mergeCand = [self mergeCandidateForDraggedTile:self.draggedTile atLocalPoint:localPt];
+            // Only engage iOS-style folder merge pocket when the user slows down intentionally (<= 145 pt/s)
+            // or is already dwelling on a candidate; normal across-Dock drag glides effortlessly without snagging!
+            BOOL allowMerge = (self.smoothedDragSpeed <= 145.0 || self.mergeTargetTile != nil);
+            DKTile *mergeCand = allowMerge ? [self mergeCandidateForDraggedTile:self.draggedTile atLocalPoint:localPt] : nil;
             if (mergeCand) {
                 if (mergeCand != self.pendingMergeCandidate) {
                     [self clearDragMergeCandidate];
                     self.pendingMergeCandidate = mergeCand;
-                    NSTimeInterval dwell = (mergeCand.kind == DKTileKindAppGroup) ? 0.10 : 0.22;
+                    NSTimeInterval dwell = (mergeCand.kind == DKTileKindAppGroup) ? 0.12 : 0.24;
                     __weak typeof(self) weakSelf = self;
                     __weak DKTile *weakCand = mergeCand;
                     self.mergeDwellTimer = [NSTimer scheduledTimerWithTimeInterval:dwell repeats:NO block:^(NSTimer * _Nonnull timer) {
@@ -1216,27 +1423,69 @@
             } else {
                 [self clearDragMergeCandidate];
                 NSArray<DKTile *> *tiles = self.model.allTiles;
-                NSUInteger bestIdx = NSNotFound;
-                CGFloat bestDist = CGFLOAT_MAX;
-                for (NSUInteger i = 0; i < tiles.count; ++i) {
-                    DKTile *cand = tiles[i];
-                    if (cand == self.draggedTile) continue;
-                    CGFloat d = (self.model.preferences.orientation == DKOrientationBottom)
-                        ? fabs(localPt.x - NSMidX(cand.currentFrame))
-                        : fabs(localPt.y - NSMidY(cand.currentFrame));
-                    if (d < bestDist) {
-                        bestDist = d;
-                        bestIdx = i;
+                NSUInteger count = tiles.count;
+                NSUInteger curIdx = [tiles indexOfObjectIdenticalTo:self.draggedTile];
+                if (curIdx != NSNotFound && count >= 2) {
+                    // Determine exact reorderable section range [minIdx .. maxIdx] so dragged tiles
+                    // never fight separators or bounce against out-of-section indices!
+                    NSUInteger minIdx = 1;
+                    NSUInteger maxIdx = count - 1;
+                    if ([self.model tileIsInAppsSection:self.draggedTile] ||
+                        self.draggedTile.kind == DKTileKindApplication ||
+                        self.draggedTile.kind == DKTileKindRecentApp ||
+                        self.draggedTile.kind == DKTileKindAppGroup) {
+                        NSUInteger sepIdx = [tiles indexOfObjectIdenticalTo:(self.model.recentSeparatorTile ?: self.model.mainSeparatorTile)];
+                        minIdx = 1;
+                        maxIdx = (sepIdx != NSNotFound && sepIdx > 1) ? (sepIdx - 1) : (count > 2 ? count - 2 : 1);
+                        if (curIdx > maxIdx) {
+                            // Running unpinned / recent app being dragged into pinned section -> pin immediately!
+                            [self.model moveTile:self.draggedTile toOverallIndex:maxIdx];
+                            tiles = self.model.allTiles;
+                            count = tiles.count;
+                            curIdx = [tiles indexOfObjectIdenticalTo:self.draggedTile];
+                            sepIdx = [tiles indexOfObjectIdenticalTo:(self.model.recentSeparatorTile ?: self.model.mainSeparatorTile)];
+                            maxIdx = (sepIdx != NSNotFound && sepIdx > 1) ? (sepIdx - 1) : (count > 2 ? count - 2 : 1);
+                        }
+                    } else {
+                        NSUInteger mainSep = [tiles indexOfObjectIdenticalTo:self.model.mainSeparatorTile];
+                        minIdx = (mainSep != NSNotFound) ? (mainSep + 1) : 1;
+                        maxIdx = (count > 1) ? (count - 2) : 1; // keep before Trash
                     }
-                }
-                if (bestIdx != NSNotFound) {
-                    [self.model moveTile:self.draggedTile toOverallIndex:bestIdx];
+
+                    if (curIdx != NSNotFound && minIdx <= maxIdx && maxIdx < count && curIdx >= minIdx && curIdx <= maxIdx) {
+                        BOOL isHoriz = (self.model.preferences.orientation == DKOrientationBottom);
+                        CGFloat pointerPrimary = isHoriz ? localPt.x : localPt.y;
+                        BOOL primaryInc = (self.lastSteadyTileCenters.count == count) ? self.lastSteadyPrimaryIncreasing : isHoriz;
+                        CGFloat effTile = MAX(24.0, (CGFloat)self.lastLayout.tileSize);
+                        CGFloat hyst = MAX(5.0, effTile * 0.14);
+
+                        CGFloat *centers = (CGFloat *)calloc(count, sizeof(CGFloat));
+                        if (centers) {
+                            BOOL useSteady = (self.lastSteadyTileCenters.count == count);
+                            for (NSUInteger i = 0; i < count; ++i) {
+                                centers[i] = useSteady
+                                    ? self.lastSteadyTileCenters[i].doubleValue
+                                    : (isHoriz ? CGRectGetMidX(tiles[i].currentFrame) : CGRectGetMidY(tiles[i].currentFrame));
+                            }
+                            NSUInteger targetIdx = [DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:curIdx
+                                                                                                      pointerPrimary:pointerPrimary
+                                                                                                         slotCenters:centers
+                                                                                                               count:count
+                                                                                                            minIndex:minIdx
+                                                                                                            maxIndex:maxIdx
+                                                                                                          hysteresis:hyst
+                                                                                                   primaryIncreasing:primaryInc];
+                            free(centers);
+                            if (targetIdx != curIdx) {
+                                [self.model moveTile:self.draggedTile toOverallIndex:targetIdx];
+                            }
+                        }
+                    }
                 }
             }
         } else {
             [self clearDragMergeCandidate];
         }
-        [self relayoutImmediate];
     }
 }
 
@@ -1264,6 +1513,19 @@
 
     if (self.messagesPillBodyPressed) {
         self.messagesPillBodyPressed = NO;
+        if (self.messagesPillSpringPos > 0.35 && !CGRectIsEmpty(self.messagesPillLayer.frame)) {
+            CGPoint pillLocal = CGPointMake(localPt.x - self.messagesPillLayer.frame.origin.x,
+                                            localPt.y - self.messagesPillLayer.frame.origin.y);
+            if ([self.messagesPillLayer containsIconHitLocalPoint:pillLocal]) {
+                DKTile *msgTile = [self.model tileForBundleIdentifier:@"com.apple.MobileSMS"];
+                if (msgTile) {
+                    [self.actions performPrimaryActionForTile:msgTile modifierFlags:event.modifierFlags];
+                } else {
+                    NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.MobileSMS"];
+                    if (u) [NSWorkspace.sharedWorkspace openApplicationAtURL:u configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+                }
+            }
+        }
         [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
         return;
     }
@@ -1328,7 +1590,15 @@
         if (self.calendarPillSpringPos > 0.35 && !CGRectIsEmpty(self.calendarPillLayer.frame)) {
             CGPoint calLocal = CGPointMake(localPt.x - self.calendarPillLayer.frame.origin.x,
                                            localPt.y - self.calendarPillLayer.frame.origin.y);
-            if ([self.calendarPillLayer containsContentHitLocalPoint:calLocal]) {
+            if ([self.calendarPillLayer containsIconHitLocalPoint:calLocal]) {
+                DKTile *calTile = [self.model tileForBundleIdentifier:@"com.apple.iCal"];
+                if (calTile) {
+                    [self.actions performPrimaryActionForTile:calTile modifierFlags:event.modifierFlags];
+                } else {
+                    NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.iCal"];
+                    if (u) [NSWorkspace.sharedWorkspace openApplicationAtURL:u configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+                }
+            } else if ([self.calendarPillLayer containsContentHitLocalPoint:calLocal]) {
                 if (![DKCalendarPeekController hasCalendarAccess] && !self.calendarPeekController.hasInjectedTestEvents) {
                     __weak typeof(self) weakSelf = self;
                     [DKCalendarPeekController requestCalendarAccessWithCompletion:^(BOOL granted) {
@@ -1431,6 +1701,7 @@
             }
         }
         [self relayoutImmediate];
+        [self reconcilePointerAtScreenPoint:screenPt];
         return;
     }
 
@@ -1507,6 +1778,18 @@
     NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
     BOOL inMiniPlayer = (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame));
     DKTile *hit = inMiniPlayer ? nil : [self tileAtLocalPoint:localPt];
+    if (!inMiniPlayer && !hit) {
+        if (self.calendarPillSpringPos > 0.35 && !CGRectIsEmpty(self.calendarPillLayer.frame) &&
+            CGRectContainsPoint(self.calendarPillLayer.frame, localPt)) {
+            hit = [self.model tileForBundleIdentifier:@"com.apple.iCal"];
+        } else if (self.messagesPillSpringPos > 0.35 && !CGRectIsEmpty(self.messagesPillLayer.frame) &&
+                   CGRectContainsPoint(self.messagesPillLayer.frame, localPt)) {
+            hit = [self.model tileForBundleIdentifier:@"com.apple.MobileSMS"];
+        } else if (self.weatherPillSpringPos > 0.35 && !CGRectIsEmpty(self.weatherPillLayer.frame) &&
+                   CGRectContainsPoint(self.weatherPillLayer.frame, localPt)) {
+            hit = [self.model tileForBundleIdentifier:@"com.apple.weather"];
+        }
+    }
     // Shift + Right-Click invokes Tier 2 on-demand hidden native Dock menu merge (0% flash on normal right-click!)
     BOOL includeHidden = ((event.modifierFlags & NSEventModifierFlagShift) != 0);
     [self presentContextMenuForTile:hit
