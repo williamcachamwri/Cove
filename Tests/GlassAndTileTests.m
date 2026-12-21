@@ -62,9 +62,11 @@ int main(int argc, const char *argv[]) {
             assert([nativeGlass respondsToSelector:NSSelectorFromString(@"style")]);
             assert([[nativeGlass valueForKey:@"style"] integerValue] == 1);
         }
-        DKLabelWindow *tooltip = [[DKLabelWindow alloc] init];
-        assert(tooltip.hasShadow == (!expectedNativeGlass ||
-            NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency));
+        {
+            DKLabelWindow *shadowProbe = [[DKLabelWindow alloc] init];
+            assert(shadowProbe.hasShadow == (!expectedNativeGlass ||
+                NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency));
+        }
         if (!expectedNativeGlass) {
             NSUInteger materialIndex = NSNotFound;
             NSUInteger rimIndex = NSNotFound;
