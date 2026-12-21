@@ -3,7 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <dlfcn.h>
 #import <math.h>
-#import <math.h>
+#import <stdatomic.h>
 
 typedef int32_t (*DKCGSDefaultConnFn)(void);
 typedef Boolean (*DKCGSEventIsAppUnresponsiveFn)(int32_t cid, const ProcessSerialNumber *psn);
@@ -31,20 +31,59 @@ static BOOL DKCheckProcessUnresponsiveCGS(pid_t pid) {
     return sUnrespFn(cid, &psn) ? YES : NO;
 }
 
-static float DKCopyAXFloatAttribute(AXUIElementRef element, CFStringRef attr, BOOL *outFound) {
+static BOOL DKIsAXErrorValue(CFTypeRef _Nullable val) {
+    return (val != NULL &&
+            CFGetTypeID(val) == AXValueGetTypeID() &&
+            AXValueGetType((AXValueRef)val) == kAXValueAXErrorType);
+}
+
+static NSString * _Nullable DKExtractAXString(CFTypeRef _Nullable val) {
+    if (!val || DKIsAXErrorValue(val)) return nil;
+    return (CFGetTypeID(val) == CFStringGetTypeID()) ? [(__bridge NSString *)val copy] : nil;
+}
+
+static BOOL DKExtractAXBool(CFTypeRef _Nullable val) {
+    if (!val || DKIsAXErrorValue(val)) return NO;
+    return (CFGetTypeID(val) == CFBooleanGetTypeID()) ? CFBooleanGetValue((CFBooleanRef)val) : NO;
+}
+
+static float DKExtractAXFloat(CFTypeRef _Nullable val, BOOL * _Nullable outFound) {
     if (outFound) *outFound = NO;
-    CFTypeRef val = NULL;
-    if (AXUIElementCopyAttributeValue(element, attr, &val) != kAXErrorSuccess || !val) {
-        return -1.0f;
-    }
+    if (!val || DKIsAXErrorValue(val)) return -1.0f;
     float out = -1.0f;
     if (CFGetTypeID(val) == CFNumberGetTypeID()) {
         if (CFNumberGetValue((CFNumberRef)val, kCFNumberFloatType, &out) && isfinite(out)) {
             if (outFound) *outFound = YES;
         }
     }
-    CFRelease(val);
     return out;
+}
+
+static BOOL DKExtractAXPoint(CFTypeRef _Nullable val, CGPoint *outPt) {
+    if (!val || DKIsAXErrorValue(val)) return NO;
+    if (CFGetTypeID(val) == AXValueGetTypeID() && AXValueGetType((AXValueRef)val) == kAXValueTypeCGPoint) {
+        return AXValueGetValue((AXValueRef)val, kAXValueTypeCGPoint, outPt);
+    }
+    return NO;
+}
+
+static BOOL DKExtractAXSize(CFTypeRef _Nullable val, CGSize *outSz) {
+    if (!val || DKIsAXErrorValue(val)) return NO;
+    if (CFGetTypeID(val) == AXValueGetTypeID() && AXValueGetType((AXValueRef)val) == kAXValueTypeCGSize) {
+        return AXValueGetValue((AXValueRef)val, kAXValueTypeCGSize, outSz);
+    }
+    return NO;
+}
+
+static NSURL * _Nullable DKExtractAXURL(CFTypeRef _Nullable val) {
+    if (!val || DKIsAXErrorValue(val)) return nil;
+    if (CFGetTypeID(val) == CFURLGetTypeID()) {
+        return [(__bridge NSURL *)val copy];
+    }
+    if (CFGetTypeID(val) == CFStringGetTypeID()) {
+        return [NSURL URLWithString:(__bridge NSString *)val];
+    }
+    return nil;
 }
 
 static NSString * _Nullable DKCopyAXStringAttribute(AXUIElementRef element, CFStringRef attr) {
@@ -52,75 +91,33 @@ static NSString * _Nullable DKCopyAXStringAttribute(AXUIElementRef element, CFSt
     if (AXUIElementCopyAttributeValue(element, attr, &val) != kAXErrorSuccess || !val) {
         return nil;
     }
-    NSString *result = nil;
-    if (CFGetTypeID(val) == CFStringGetTypeID()) {
-        result = [(__bridge NSString *)val copy];
-    }
+    NSString *result = DKExtractAXString(val);
     CFRelease(val);
     return result;
 }
 
-static BOOL DKCopyAXBoolAttribute(AXUIElementRef element, CFStringRef attr) {
-    CFTypeRef val = NULL;
-    if (AXUIElementCopyAttributeValue(element, attr, &val) != kAXErrorSuccess || !val) {
-        return NO;
-    }
-    BOOL result = NO;
-    if (CFGetTypeID(val) == CFBooleanGetTypeID()) {
-        result = CFBooleanGetValue((CFBooleanRef)val);
-    }
-    CFRelease(val);
-    return result;
-}
-
-static BOOL DKCopyAXPointAttribute(AXUIElementRef element, CFStringRef attr, CGPoint *outPt) {
-    CFTypeRef val = NULL;
-    if (AXUIElementCopyAttributeValue(element, attr, &val) != kAXErrorSuccess || !val) {
-        return NO;
-    }
-    BOOL ok = NO;
-    if (CFGetTypeID(val) == AXValueGetTypeID() && AXValueGetType((AXValueRef)val) == kAXValueTypeCGPoint) {
-        ok = AXValueGetValue((AXValueRef)val, kAXValueTypeCGPoint, outPt);
-    }
-    CFRelease(val);
-    return ok;
-}
-
-static BOOL DKCopyAXSizeAttribute(AXUIElementRef element, CFStringRef attr, CGSize *outSz) {
-    CFTypeRef val = NULL;
-    if (AXUIElementCopyAttributeValue(element, attr, &val) != kAXErrorSuccess || !val) {
-        return NO;
-    }
-    BOOL ok = NO;
-    if (CFGetTypeID(val) == AXValueGetTypeID() && AXValueGetType((AXValueRef)val) == kAXValueTypeCGSize) {
-        ok = AXValueGetValue((AXValueRef)val, kAXValueTypeCGSize, outSz);
-    }
-    CFRelease(val);
-    return ok;
-}
-
-static NSURL * _Nullable DKCopyAXURLAttribute(AXUIElementRef element, CFStringRef attr) {
-    CFTypeRef val = NULL;
-    if (AXUIElementCopyAttributeValue(element, attr, &val) != kAXErrorSuccess || !val) {
-        return nil;
-    }
-    NSURL *result = nil;
-    if (CFGetTypeID(val) == CFURLGetTypeID()) {
-        result = [(__bridge NSURL *)val copy];
-    } else if (CFGetTypeID(val) == CFStringGetTypeID()) {
-        result = [NSURL URLWithString:(__bridge NSString *)val];
-    }
-    CFRelease(val);
-    return result;
-}
-
-static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
+static NSString * _Nullable DKBundleIDFromURLCached(NSURL * _Nullable url,
+                                                    NSMutableDictionary<NSString *, NSString *> *cache) {
     if (!url || !url.isFileURL) return nil;
+    NSString *path = url.path;
+    if (path.length == 0) return nil;
+    NSString *cached = cache[path];
+    if (cached) {
+        return cached.length > 0 ? cached : nil;
+    }
     NSBundle *b = [NSBundle bundleWithURL:url];
-    return b.bundleIdentifier;
+    NSString *bid = b.bundleIdentifier ?: @"";
+    if (cache.count >= 256) {
+        [cache removeAllObjects];
+    }
+    cache[path] = bid;
+    return bid.length > 0 ? bid : nil;
 }
 
-@interface DKSystemObserver ()
+@interface DKSystemObserver () {
+    _Atomic BOOL _pausedAtomic;
+    _Atomic BOOL _runningAtomic;
+}
 @property (nonatomic, assign, readwrite, getter=isRunning) BOOL running;
 @property (nonatomic, strong) dispatch_queue_t pollQueue;
 @property (nonatomic, strong, nullable) dispatch_source_t pollTimer;
@@ -136,8 +133,10 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
 @property (nonatomic, copy) NSSet<NSString *> *lastUnresponsiveBundleIDs;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *acknowledgedModalCountByPID;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lastDockBounceTimeByBID;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *bundleIDCacheByPath;
 @property (nonatomic, assign) pid_t frontmostPID;
 @property (nonatomic, assign) NSInteger pollTick;
+@property (nonatomic, assign) BOOL quickPollQueued;
 @end
 
 @implementation DKSystemObserver
@@ -145,6 +144,8 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
 - (instancetype)init {
     self = [super init];
     if (self) {
+        atomic_init(&_pausedAtomic, NO);
+        atomic_init(&_runningAtomic, NO);
         _pollQueue = dispatch_queue_create("com.dockclone.system-observer", DISPATCH_QUEUE_SERIAL);
         _lastBadgesByBundleID = @{};
         _lastBadgesByTitle = @{};
@@ -156,6 +157,7 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
         _lastUnresponsiveBundleIDs = [NSSet set];
         _acknowledgedModalCountByPID = [NSMutableDictionary dictionary];
         _lastDockBounceTimeByBID = [NSMutableDictionary dictionary];
+        _bundleIDCacheByPath = [NSMutableDictionary dictionary];
         _frontmostPID = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     }
     return self;
@@ -165,9 +167,38 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
     [self stop];
 }
 
+- (BOOL)isPaused {
+    return atomic_load(&_pausedAtomic);
+}
+
+- (void)setPaused:(BOOL)paused {
+    BOOL prev = atomic_exchange(&_pausedAtomic, paused);
+    if (prev != paused && !paused && atomic_load(&_runningAtomic)) {
+        [self scheduleCoalescedQuickPoll];
+    }
+}
+
+- (void)scheduleCoalescedQuickPoll {
+    if (!atomic_load(&_runningAtomic) || atomic_load(&_pausedAtomic)) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.pollQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !atomic_load(&s->_runningAtomic) || atomic_load(&s->_pausedAtomic) || s.quickPollQueued) return;
+        s.quickPollQueued = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)), s.pollQueue, ^{
+            __strong typeof(weakSelf) strongS = weakSelf;
+            if (!strongS) return;
+            strongS.quickPollQueued = NO;
+            if (!atomic_load(&strongS->_runningAtomic) || atomic_load(&strongS->_pausedAtomic)) return;
+            [strongS pollOnceOnQueue];
+        });
+    });
+}
+
 - (void)start {
     if (self.running) return;
     self.running = YES;
+    atomic_store(&_runningAtomic, YES);
 
     pid_t initialFront = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     dispatch_async(self.pollQueue, ^{
@@ -180,20 +211,25 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
                name:NSWorkspaceDidActivateApplicationNotification
              object:nil];
     [wc addObserver:self
+           selector:@selector(workspaceDidLaunch:)
+               name:NSWorkspaceDidLaunchApplicationNotification
+             object:nil];
+    [wc addObserver:self
            selector:@selector(workspaceDidTerminate:)
                name:NSWorkspaceDidTerminateApplicationNotification
              object:nil];
 
-    // 450ms cadence: responsive enough for modal alerts & bounce mirroring while staying <0.2% CPU
+    // 1000ms cadence with 250ms timer coalescing leeway + batched AX IPC & event-driven quick polls:
+    // stays responsive for badges, bounce mirroring & alerts while keeping idle CPU < 0.5%.
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.pollQueue);
     dispatch_source_set_timer(timer,
                               dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC),
-                              450 * NSEC_PER_MSEC,
-                              80 * NSEC_PER_MSEC);
+                              1000 * NSEC_PER_MSEC,
+                              250 * NSEC_PER_MSEC);
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(timer, ^{
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s || !s.running) return;
+        if (!s || !atomic_load(&s->_runningAtomic) || atomic_load(&s->_pausedAtomic)) return;
         [s pollOnceOnQueue];
     });
     self.pollTimer = timer;
@@ -203,6 +239,7 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
 - (void)stop {
     if (!self.running) return;
     self.running = NO;
+    atomic_store(&_runningAtomic, NO);
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     if (self.pollTimer) {
         dispatch_source_cancel(self.pollTimer);
@@ -219,6 +256,12 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
     dispatch_async(self.pollQueue, ^{
         self.frontmostPID = pid;
     });
+    [self scheduleCoalescedQuickPoll];
+}
+
+- (void)workspaceDidLaunch:(NSNotification *)note {
+    (void)note;
+    [self scheduleCoalescedQuickPoll];
 }
 
 - (void)workspaceDidTerminate:(NSNotification *)note {
@@ -228,6 +271,7 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
     dispatch_async(self.pollQueue, ^{
         [self.acknowledgedModalCountByPID removeObjectForKey:pidNum];
     });
+    [self scheduleCoalescedQuickPoll];
 }
 
 - (void)acknowledgeAttentionForPID:(pid_t)pid bundleIdentifier:(nullable NSString *)bundleID {
@@ -270,33 +314,56 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
 #pragma mark - Poll Worker (Runs Strictly on pollQueue)
 
 - (BOOL)windowElementHasModalOrSheet:(AXUIElementRef)winEl {
-    if (DKCopyAXBoolAttribute(winEl, CFSTR("AXModal"))) {
-        return YES;
-    }
-    NSString *subrole = DKCopyAXStringAttribute(winEl, kAXSubroleAttribute);
-    if ([subrole isEqualToString:(__bridge NSString *)kAXSystemDialogSubrole] ||
-        [subrole isEqualToString:@"AXSheet"]) {
-        return YES;
-    }
-    if ([subrole isEqualToString:(__bridge NSString *)kAXDialogSubrole]) {
-        // Distinguish real alert/prompt dialogs from tiny helper popovers
-        CGSize sz = CGSizeZero;
-        if (DKCopyAXSizeAttribute(winEl, kAXSizeAttribute, &sz) && sz.width >= 180.0 && sz.height >= 90.0) {
-            // Confirm it carries an alert/dialog default or cancel button
-            CFTypeRef defBtn = NULL;
-            if (AXUIElementCopyAttributeValue(winEl, kAXDefaultButtonAttribute, &defBtn) == kAXErrorSuccess && defBtn) {
-                CFRelease(defBtn);
+    static CFArrayRef sWinAttrs = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        const void *keys[4] = {
+            CFSTR("AXModal"),
+            kAXSubroleAttribute,
+            kAXSizeAttribute,
+            kAXDefaultButtonAttribute,
+        };
+        sWinAttrs = CFArrayCreate(kCFAllocatorDefault, keys, 4, &kCFTypeArrayCallBacks);
+    });
+
+    NSString *subrole = nil;
+    CFArrayRef vals = NULL;
+    if (AXUIElementCopyMultipleAttributeValues(winEl, sWinAttrs, 0, &vals) == kAXErrorSuccess && vals) {
+        CFIndex nVals = CFArrayGetCount(vals);
+        if (nVals >= 1 && DKExtractAXBool(CFArrayGetValueAtIndex(vals, 0))) {
+            CFRelease(vals);
+            return YES;
+        }
+        if (nVals >= 2) {
+            subrole = DKExtractAXString(CFArrayGetValueAtIndex(vals, 1));
+        }
+        if ([subrole isEqualToString:(__bridge NSString *)kAXSystemDialogSubrole] ||
+            [subrole isEqualToString:@"AXSheet"]) {
+            CFRelease(vals);
+            return YES;
+        }
+        if ([subrole isEqualToString:(__bridge NSString *)kAXDialogSubrole] && nVals >= 4) {
+            CGSize sz = CGSizeZero;
+            CFTypeRef defBtn = CFArrayGetValueAtIndex(vals, 3);
+            if (DKExtractAXSize(CFArrayGetValueAtIndex(vals, 2), &sz) &&
+                sz.width >= 180.0 && sz.height >= 90.0 &&
+                defBtn != NULL && !DKIsAXErrorValue(defBtn)) {
+                CFRelease(vals);
                 return YES;
             }
         }
+        CFRelease(vals);
     }
 
-    // Check immediate children for an attached AXSheet (e.g. NSAlert beginSheetModalForWindow)
+    // Only inspect immediate children for an attached AXSheet on standard document windows
+    if (![subrole isEqualToString:(__bridge NSString *)kAXStandardWindowSubrole]) {
+        return NO;
+    }
     CFTypeRef kidsVal = NULL;
     if (AXUIElementCopyAttributeValue(winEl, kAXChildrenAttribute, &kidsVal) == kAXErrorSuccess && kidsVal) {
         if (CFGetTypeID(kidsVal) == CFArrayGetTypeID()) {
             CFArrayRef kids = (CFArrayRef)kidsVal;
-            CFIndex n = MIN(CFArrayGetCount(kids), (CFIndex)12);
+            CFIndex n = MIN(CFArrayGetCount(kids), (CFIndex)10);
             for (CFIndex i = 0; i < n; ++i) {
                 AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(kids, i);
                 NSString *role = DKCopyAXStringAttribute(child, kAXRoleAttribute);
@@ -359,7 +426,25 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
     }
 
     // 1. Inspect com.apple.dock AX list for live AXStatusLabel badges + active bounce mirroring
+    //    using single-roundtrip AXUIElementCopyMultipleAttributeValues (6x fewer Mach IPCs!).
     if (axTrusted && dockPID > 0) {
+        static CFArrayRef sListAttrs = NULL;
+        static CFArrayRef sDockItemAttrs = NULL;
+        static dispatch_once_t dockAttrOnce;
+        dispatch_once(&dockAttrOnce, ^{
+            const void *lKeys[2] = { kAXPositionAttribute, kAXSizeAttribute };
+            sListAttrs = CFArrayCreate(kCFAllocatorDefault, lKeys, 2, &kCFTypeArrayCallBacks);
+            const void *iKeys[6] = {
+                kAXSubroleAttribute,
+                kAXTitleAttribute,
+                kAXURLAttribute,
+                CFSTR("AXProgressValue"),
+                CFSTR("AXStatusLabel"),
+                kAXPositionAttribute,
+            };
+            sDockItemAttrs = CFArrayCreate(kCFAllocatorDefault, iKeys, 6, &kCFTypeArrayCallBacks);
+        });
+
         AXUIElementRef dockApp = AXUIElementCreateApplication(dockPID);
         AXUIElementSetMessagingTimeout(dockApp, 0.25f);
         CFTypeRef childrenVal = NULL;
@@ -372,11 +457,18 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
                     NSString *role = DKCopyAXStringAttribute(child, kAXRoleAttribute);
                     if (![role isEqualToString:(__bridge NSString *)kAXListRole]) continue;
 
-                    // Get Dock list bounding box so we skip bounce-mirroring while mouse is over Apple's Dock
+                    // Get Dock list bounding box in a single batched AX IPC
                     CGPoint listPos = CGPointZero;
                     CGSize listSz = CGSizeZero;
-                    BOOL haveListBounds = DKCopyAXPointAttribute(child, kAXPositionAttribute, &listPos) &&
-                                          DKCopyAXSizeAttribute(child, kAXSizeAttribute, &listSz);
+                    BOOL haveListBounds = NO;
+                    CFArrayRef listVals = NULL;
+                    if (AXUIElementCopyMultipleAttributeValues(child, sListAttrs, 0, &listVals) == kAXErrorSuccess && listVals) {
+                        if (CFArrayGetCount(listVals) >= 2) {
+                            haveListBounds = DKExtractAXPoint(CFArrayGetValueAtIndex(listVals, 0), &listPos) &&
+                                             DKExtractAXSize(CFArrayGetValueAtIndex(listVals, 1), &listSz);
+                        }
+                        CFRelease(listVals);
+                    }
                     BOOL isHorizontalDock = (listSz.width >= listSz.height);
 
                     CFTypeRef itemsVal = NULL;
@@ -391,41 +483,54 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
 
                             for (CFIndex j = 0; j < itemCount; ++j) {
                                 AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(items, j);
-                                NSString *subrole = DKCopyAXStringAttribute(item, kAXSubroleAttribute);
+                                CFArrayRef vals = NULL;
+                                if (AXUIElementCopyMultipleAttributeValues(item, sDockItemAttrs, 0, &vals) != kAXErrorSuccess || !vals) {
+                                    continue;
+                                }
+                                if (CFArrayGetCount(vals) < 6) {
+                                    CFRelease(vals);
+                                    continue;
+                                }
+
+                                NSString *subrole = DKExtractAXString(CFArrayGetValueAtIndex(vals, 0));
                                 BOOL isAppDockItem = [subrole isEqualToString:@"AXApplicationDockItem"];
                                 BOOL isFolderDockItem = [subrole isEqualToString:@"AXFolderDockItem"] ||
                                                         [subrole isEqualToString:@"AXDirectoryDockItem"];
-                                if (!isAppDockItem && !isFolderDockItem) continue;
+                                if (!isAppDockItem && !isFolderDockItem) {
+                                    CFRelease(vals);
+                                    continue;
+                                }
 
-                                NSString *title = DKCopyAXStringAttribute(item, kAXTitleAttribute);
-                                NSURL *url = DKCopyAXURLAttribute(item, kAXURLAttribute);
-                                NSString *bid = isAppDockItem ? DKBundleIDFromURL(url) : nil;
+                                NSString *title = DKExtractAXString(CFArrayGetValueAtIndex(vals, 1));
+                                NSURL *url = DKExtractAXURL(CFArrayGetValueAtIndex(vals, 2));
+                                NSString *bid = isAppDockItem ? DKBundleIDFromURLCached(url, self.bundleIDCacheByPath) : nil;
 
                                 // Read Dock.app's exact AXProgressValue float (0.0..1.0) on both app & folder tiles
                                 BOOL hasProg = NO;
-                                float prog = DKCopyAXFloatAttribute(item, CFSTR("AXProgressValue"), &hasProg);
+                                float prog = DKExtractAXFloat(CFArrayGetValueAtIndex(vals, 3), &hasProg);
                                 if (hasProg && prog >= 0.0f && prog < 1.0f) {
                                     NSNumber *pVal = @(fminf(1.0f, fmaxf(0.0f, prog)));
                                     if (bid.length > 0) progressByBID[bid] = pVal;
                                     if (title.length > 0) progressByTitle[title] = pVal;
                                 }
 
-                                if (!isAppDockItem) continue;
+                                if (isAppDockItem) {
+                                    NSString *status = DKExtractAXString(CFArrayGetValueAtIndex(vals, 4));
+                                    if (status.length > 0) {
+                                        if (bid.length > 0) badgesByBID[bid] = status;
+                                        if (title.length > 0) badgesByTitle[title] = status;
+                                    }
 
-                                NSString *status = DKCopyAXStringAttribute(item, CFSTR("AXStatusLabel"));
-                                if (status.length > 0) {
-                                    if (bid.length > 0) badgesByBID[bid] = status;
-                                    if (title.length > 0) badgesByTitle[title] = status;
-                                }
-
-                                CGPoint pt = CGPointZero;
-                                if (haveListBounds && DKCopyAXPointAttribute(item, kAXPositionAttribute, &pt)) {
-                                    CGFloat cross = isHorizontalDock ? pt.y : pt.x;
-                                    [crossCoords addObject:@(cross)];
-                                    if (bid.length > 0) {
-                                        [itemMeta addObject:@{ @"bid": bid, @"cross": @(cross) }];
+                                    CGPoint pt = CGPointZero;
+                                    if (haveListBounds && DKExtractAXPoint(CFArrayGetValueAtIndex(vals, 5), &pt)) {
+                                        CGFloat cross = isHorizontalDock ? pt.y : pt.x;
+                                        [crossCoords addObject:@(cross)];
+                                        if (bid.length > 0) {
+                                            [itemMeta addObject:@{ @"bid": bid, @"cross": @(cross) }];
+                                        }
                                     }
                                 }
+                                CFRelease(vals);
                             }
 
                             // Detect single tile jumping off the Dock baseline (real macOS requestUserAttention bounce!)
@@ -484,6 +589,8 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
     }
 
     // 2. CGWindowList modal alert detector (catches NSModalPanelWindowLevel 8..20 alerts on background apps)
+    //    and collects on-screen layer-0 PIDs so AX modal scans skip windowless/hidden/off-space apps.
+    NSMutableSet<NSNumber *> *onScreenLayer0PIDs = [NSMutableSet set];
     CFArrayRef winInfoList = CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID
@@ -505,6 +612,9 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
             if (boundsDict) {
                 CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &bounds);
             }
+            if (layer == 0 && alpha > 0.1 && bounds.size.width >= 100.0 && bounds.size.height >= 60.0) {
+                [onScreenLayer0PIDs addObject:pidNum];
+            }
             if (layer >= 8 && layer <= 20 && alpha > 0.5 && bounds.size.width >= 140.0 && bounds.size.height >= 80.0) {
                 NSInteger prev = [modalCountByPID[pidNum] integerValue];
                 modalCountByPID[pidNum] = @(prev + 1);
@@ -513,14 +623,13 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
         CFRelease(winInfoList);
     }
 
-    // 3. AXUIElement modal/sheet detector on background apps (catches layer-0 AXModal/AXSheet alerts
-    //    such as Hopper's "Demo period has expired" alert!). Checked every 2nd tick (~900ms) for ultra-low CPU.
-    if (axTrusted && (self.pollTick % 2 == 1)) {
-        for (NSNumber *pidNum in regularByPID) {
+    // 3. AXUIElement modal/sheet detector on visible background apps (catches layer-0 AXModal/AXSheet alerts).
+    //    Checked every 3rd tick (~3s) and strictly limited to PIDs with on-screen layer-0 windows.
+    BOOL runAXModalTick = (axTrusted && (self.pollTick % 3 == 1));
+    if (runAXModalTick) {
+        for (NSNumber *pidNum in onScreenLayer0PIDs) {
             pid_t pid = (pid_t)pidNum.intValue;
             if (pid == frontPID) continue;
-            NSRunningApplication *app = regularByPID[pidNum];
-            if ([app.bundleIdentifier isEqualToString:@"com.apple.finder"]) continue;
             if ([unrespPIDs containsObject:pidNum]) continue; // never block AX on an unresponsive app
             if ([modalCountByPID[pidNum] integerValue] > 0) continue; // already detected by CGWindowList
 
@@ -546,7 +655,7 @@ static NSString * _Nullable DKBundleIDFromURL(NSURL * _Nullable url) {
             }
             CFRelease(appEl);
         }
-    } else if (self.pollTick % 2 == 0) {
+    } else {
         // Carry over active non-frontmost attention PIDs between AX ticks so bounce doesn't flicker off
         for (NSNumber *pidNum in self.lastAttentionPIDs) {
             pid_t pid = (pid_t)pidNum.intValue;

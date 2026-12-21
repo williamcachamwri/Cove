@@ -699,13 +699,13 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         }];
     }
 
-    // Light background sync (900ms): also watches AXIsProcessTrusted() so EventTap starts
-    // immediately the moment the user grants Accessibility in System Settings!
+    // Light background sync (2000ms with 400ms leeway): catches externally-minimized windows and
+    // watches AXIsProcessTrusted() so EventTap starts as soon as Accessibility is granted.
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.syncQueue);
     dispatch_source_set_timer(timer,
                               dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC),
-                              900 * NSEC_PER_MSEC,
-                              150 * NSEC_PER_MSEC);
+                              2000 * NSEC_PER_MSEC,
+                              400 * NSEC_PER_MSEC);
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(timer, ^{
         __strong typeof(weakSelf) s = weakSelf;
@@ -3283,11 +3283,14 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     if (!AXIsProcessTrusted()) return;
     pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
 
-    // 1. Cache visible window rects & discover PIDs that actually own Layer-0 windows
-    //    (prevents issuing AX IPC timeouts to dozens of windowless background Accessory daemons).
+    // 1. Cache visible window rects & classify PIDs that either have off-screen Layer-0 windows
+    //    (candidates for external AXMinimized) or stale yellow-button caches (avoiding idle AX IPC!).
     NSSet<NSNumber *> *inFlight = [self snapshotInFlightWindowIDs];
-    NSMutableSet<NSNumber *> *windowedPIDs = [NSMutableSet set];
+    NSSet<NSNumber *> *parked = [self snapshotParkedWindowIDs];
+    NSMutableSet<NSNumber *> *offscreenLayer0PIDs = [NSMutableSet set];
+    NSMutableSet<NSNumber *> *staleButtonCachePIDs = [NSMutableSet set];
     NSMutableDictionary<NSNumber *, NSValue *> *liveLayer0BoundsByWID = [NSMutableDictionary dictionary];
+    double nowMedia = CACurrentMediaTime();
     CFArrayRef allWins = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
     if (allWins) {
         NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)allWins;
@@ -3304,11 +3307,26 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
                 liveLayer0BoundsByWID[@(wid)] = [NSValue valueWithRect:NSRectFromCGRect(b)];
             }
             pid_t ownerPID = (pid_t)[w[(id)kCGWindowOwnerPID] intValue];
+            BOOL isOnscreen = [w[(id)kCGWindowIsOnscreen] boolValue];
             if (ownerPID > 0 && ownerPID != selfPID) {
-                [windowedPIDs addObject:@(ownerPID)];
+                if (!isOnscreen) {
+                    [offscreenLayer0PIDs addObject:@(ownerPID)];
+                } else if (wid != kCGNullWindowID && ![parked containsObject:@(wid)]) {
+                    os_unfair_lock_lock(&_cacheLock);
+                    DKCachedMinButtonInfo *ex = self.buttonCacheByWID[@(wid)];
+                    BOOL fresh = (ex != nil &&
+                                  (nowMedia - ex.cachedAt) < 30.0 &&
+                                  fabs(ex.windowBounds.origin.x - b.origin.x) <= 2.0 &&
+                                  fabs(ex.windowBounds.origin.y - b.origin.y) <= 2.0 &&
+                                  fabs(ex.windowBounds.size.width - b.size.width) <= 2.0);
+                    os_unfair_lock_unlock(&_cacheLock);
+                    if (!fresh) {
+                        [staleButtonCachePIDs addObject:@(ownerPID)];
+                    }
+                }
             }
             // Never cache warped mid-animation CGWindowBounds while Cove is minimizing/restoring wid.
-            if ([w[(id)kCGWindowIsOnscreen] boolValue] &&
+            if (isOnscreen &&
                 wid != kCGNullWindowID &&
                 ![inFlight containsObject:@(wid)]) {
                 self.recentBoundsByWID[@(wid)] = [NSValue valueWithRect:NSRectFromCGRect(b)];
@@ -3317,19 +3335,18 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
         CFRelease(allWins);
     }
 
-    // 2. Discover all currently AXMinimized windows across regular + windowed CoreServices apps,
-    //    AND keep yellow-button RAM cache warm for ALL visible windows of multi-window apps!
-    NSSet<NSNumber *> *parked = [self snapshotParkedWindowIDs];
+    // 2. Discover AXMinimized windows & refresh stale yellow-button caches ONLY for PIDs that
+    //    actually have offscreen windows or moved/expired button caches (avoids enumerating all
+    //    runningApplications through LaunchServices when idle!).
     NSMutableDictionary<NSNumber *, NSDictionary *> *axMinMap = [NSMutableDictionary dictionary];
-    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-        if (app.isTerminated || DKIsProtectedSystemProcess(app)) continue;
+    NSMutableSet<NSNumber *> *candidatePIDs = [offscreenLayer0PIDs mutableCopy];
+    [candidatePIDs unionSet:staleButtonCachePIDs];
+    for (NSNumber *pidNum in candidatePIDs) {
+        pid_t pid = (pid_t)pidNum.intValue;
+        if (pid <= 0 || pid == selfPID) continue;
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app || app.isTerminated || DKIsProtectedSystemProcess(app)) continue;
         if (app.activationPolicy == NSApplicationActivationPolicyProhibited) continue;
-        pid_t pid = app.processIdentifier;
-        if (pid == selfPID) continue;
-        if (app.activationPolicy != NSApplicationActivationPolicyRegular &&
-            ![windowedPIDs containsObject:@(pid)]) {
-            continue;
-        }
 
         AXUIElementRef appEl = AXUIElementCreateApplication(pid);
         AXUIElementSetMessagingTimeout(appEl, 0.12f);
@@ -3363,7 +3380,7 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
                         os_unfair_lock_lock(&_cacheLock);
                         DKCachedMinButtonInfo *ex = self.buttonCacheByWID[@(wid)];
                         BOOL fresh = (ex != nil &&
-                                      (CACurrentMediaTime() - ex.cachedAt) < 12.0 &&
+                                      (CACurrentMediaTime() - ex.cachedAt) < 30.0 &&
                                       fabs(ex.windowBounds.origin.x - wb.origin.x) <= 2.0 &&
                                       fabs(ex.windowBounds.origin.y - wb.origin.y) <= 2.0 &&
                                       fabs(ex.windowBounds.size.width - wb.size.width) <= 2.0);

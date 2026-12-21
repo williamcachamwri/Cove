@@ -385,6 +385,8 @@ static const CGFloat kDKShelfChipH = 84.0;
 @property (nonatomic, strong) NSMutableArray<NSURL *> *items;
 @property (nonatomic, strong, nullable) NSPanel *panel;
 @property (nonatomic, strong, nullable) NSTimer *dragPollTimer;
+@property (nonatomic, strong, nullable) id globalDragMonitor;
+@property (nonatomic, assign) BOOL monitoring;
 @property (nonatomic, assign) NSInteger lastDragPasteboardChangeCount;
 @property (nonatomic, assign) BOOL activeExternalFileDrag;
 @property (nonatomic, assign) BOOL internalDragInProgress;
@@ -429,20 +431,46 @@ static const CGFloat kDKShelfChipH = 84.0;
 #pragma mark - Monitoring External File Drags Near Dock
 
 - (void)startMonitoring {
-    if (self.dragPollTimer) return;
+    if (self.monitoring) return;
+    self.monitoring = YES;
     NSPasteboard *dpb = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
     self.lastDragPasteboardChangeCount = dpb ? dpb.changeCount : 0;
     self.activeExternalFileDrag = NO;
+
+    // Event-driven: 0 wakeups/sec while idle! Only spins up the 100ms dragPollTimer
+    // while a left-mouse drag is actually in progress, then stops immediately on mouse-up.
+    __weak typeof(self) weakSelf = self;
+    self.globalDragMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged
+                                                                    handler:^(NSEvent *event) {
+        (void)event;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.enabled || s.internalDragInProgress) return;
+        [s ensureDragPollTimerRunning];
+    }];
+}
+
+- (void)ensureDragPollTimerRunning {
+    if (self.dragPollTimer) return;
     __weak typeof(self) weakSelf = self;
     self.dragPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(NSTimer * _Nonnull timer) {
         (void)timer;
         [weakSelf pollDragState];
     }];
+    self.dragPollTimer.tolerance = 0.025;
+}
+
+- (void)stopDragPollTimer {
+    [self.dragPollTimer invalidate];
+    self.dragPollTimer = nil;
 }
 
 - (void)stopMonitoring {
-    [self.dragPollTimer invalidate];
-    self.dragPollTimer = nil;
+    self.monitoring = NO;
+    [self stopDragPollTimer];
+    if (self.globalDragMonitor) {
+        [NSEvent removeMonitor:self.globalDragMonitor];
+        self.globalDragMonitor = nil;
+    }
 }
 
 - (BOOL)dragPasteboardContainsDroppableContent {
@@ -493,6 +521,7 @@ static const CGFloat kDKShelfChipH = 84.0;
         if (self.visible && self.items.count == 0 && !self.pointerHoveringDropZone) {
             [self dismissAnimated:YES];
         }
+        [self stopDragPollTimer];
         return;
     }
 
@@ -518,6 +547,7 @@ static const CGFloat kDKShelfChipH = 84.0;
 - (void)notifyExternalFileDragNearDock {
     if (!self.enabled || self.internalDragInProgress) return;
     self.activeExternalFileDrag = YES;
+    [self ensureDragPollTimerRunning];
     if (!self.visible) {
         [self presentEmptyDropZone];
     }

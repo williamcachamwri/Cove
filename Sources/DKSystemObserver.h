@@ -32,6 +32,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, weak, nullable) id<DKSystemObserverDelegate> delegate;
 @property (nonatomic, readonly, getter=isRunning) BOOL running;
+@property (nonatomic, assign, getter=isPaused) BOOL paused;
 
 - (void)start;
 - (void)stop;

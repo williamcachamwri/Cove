@@ -3,7 +3,25 @@
 #import <fcntl.h>
 #import <sqlite3.h>
 #import <stdatomic.h>
+#import <sys/stat.h>
 #import <unistd.h>
+
+static NSString * _Nullable DKMessagesDBStatSignature(NSString *dbPath, NSUInteger maxThreads) {
+    if (dbPath.length == 0) return nil;
+    struct stat stMain = {0}, stWal = {0}, stShm = {0};
+    if (stat(dbPath.fileSystemRepresentation, &stMain) != 0) {
+        return nil;
+    }
+    NSString *walPath = [dbPath stringByAppendingString:@"-wal"];
+    NSString *shmPath = [dbPath stringByAppendingString:@"-shm"];
+    BOOL hasWal = (stat(walPath.fileSystemRepresentation, &stWal) == 0);
+    BOOL hasShm = (stat(shmPath.fileSystemRepresentation, &stShm) == 0);
+    return [NSString stringWithFormat:@"%lu|%lld.%ld:%lld|%d:%lld.%ld:%lld|%d:%lld.%ld:%lld",
+            (unsigned long)maxThreads,
+            (long long)stMain.st_mtimespec.tv_sec, stMain.st_mtimespec.tv_nsec, (long long)stMain.st_size,
+            hasWal ? 1 : 0, (long long)stWal.st_mtimespec.tv_sec, stWal.st_mtimespec.tv_nsec, (long long)stWal.st_size,
+            hasShm ? 1 : 0, (long long)stShm.st_mtimespec.tv_sec, stShm.st_mtimespec.tv_nsec, (long long)stShm.st_size];
+}
 
 static NSUInteger DKHashString(NSString *s) {
     NSUInteger h = 5381;
@@ -152,6 +170,7 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
 @property (nonatomic, assign) int watchedFD;
 @property (nonatomic, assign) BOOL testOverrideActive;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *contactCache;
+@property (nonatomic, copy, nullable) NSString *lastDBStatSignature;
 @end
 
 @implementation DKMessagesMonitor
@@ -241,11 +260,12 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
         [s refreshOnWorker];
     });
 
+    // Real-time kqueue walWatcher handles instant updates; keep a gentle 8s safety poll (1.5s leeway).
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.workerQueue);
     dispatch_source_set_timer(timer,
-                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2500 * NSEC_PER_MSEC)),
-                              (uint64_t)(2500 * NSEC_PER_MSEC),
-                              (uint64_t)(400 * NSEC_PER_MSEC));
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8000 * NSEC_PER_MSEC)),
+                              (uint64_t)(8000 * NSEC_PER_MSEC),
+                              (uint64_t)(1500 * NSEC_PER_MSEC));
     dispatch_source_set_event_handler(timer, ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || !atomic_load(&s->_monitoringActive) || s.testOverrideActive) return;
@@ -268,6 +288,7 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     }
     dispatch_sync(self.workerQueue, ^{
         atomic_fetch_add(&_monitoringGeneration, 1);
+        self.lastDBStatSignature = nil;
         [self tearDownWALWatcherOnWorker];
     });
 }
@@ -279,6 +300,7 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     dispatch_async(self.workerQueue, ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || atomic_load(&s->_monitoringGeneration) != gen) return;
+        s.lastDBStatSignature = nil;
         [s refreshOnWorker];
     });
 }
@@ -290,6 +312,7 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     dispatch_async(self.workerQueue, ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || !atomic_load(&s->_monitoringActive) || atomic_load(&s->_monitoringGeneration) != gen) return;
+        s.lastDBStatSignature = nil;
         [s installWALWatcherOnWorker];
         [s refreshOnWorker];
     });
@@ -430,10 +453,16 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     if (self.testOverrideActive) return;
     uint64_t gen = self.monitoringGeneration;
 
+    NSString *dbPath = self.chatDatabasePath;
+    NSString *statSig = DKMessagesDBStatSignature(dbPath, self.maxThreads);
+    if (statSig && self.lastDBStatSignature && [statSig isEqualToString:self.lastDBStatSignature]) {
+        return;
+    }
+
     NSMutableArray<DKUnreadMessageThread *> *results = [NSMutableArray array];
     BOOL querySucceeded = NO;
     sqlite3 *db = NULL;
-    int rc = sqlite3_open_v2(self.chatDatabasePath.fileSystemRepresentation,
+    int rc = sqlite3_open_v2(dbPath.fileSystemRepresentation,
                              &db,
                              SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX,
                              NULL);
@@ -556,6 +585,7 @@ static NSString * _Nullable DKExtractTextFromAttributedBody(const void *bytes, i
     sqlite3_close(db);
 
     if (querySucceeded && self.monitoringGeneration == gen && !self.testOverrideActive) {
+        self.lastDBStatSignature = statSig;
         [self publishThreadsFromWorker:results];
     }
 }
