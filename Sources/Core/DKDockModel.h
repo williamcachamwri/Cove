@@ -43,6 +43,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)stop;
 - (void)recoverAfterSystemWake;
 - (void)rebuildFromPreferences;
+// Save edited tile records without replacing the live tiles.
+- (void)persistLayout;
 - (void)syncRunningApplications;
 - (void)refreshAllIcons;
 - (BOOL)checkFolderTileForUpdates:(DKTile *)tile;
