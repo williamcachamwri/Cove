@@ -729,7 +729,8 @@
         }
     }
 
-    if (NSPointInRect(screenPt, interactiveRect)) {
+    if (NSPointInRect(screenPt, interactiveRect) ||
+        (!NSIsEmptyRect([self bezelHUDScreenRect]) && NSPointInRect(screenPt, [self bezelHUDScreenRect]))) {
         [self dockViewMouseMovedAtScreenPoint:screenPt];
     } else if (inPreviewBridge || inStackBridge || inCalendarBridge || inWeatherBridge) {
         // Keep preview/stack/calendar/weather alive smoothly across the pointer bridge without jittering Dock icons
@@ -751,6 +752,170 @@
             [self dockViewMouseExited];
         }
     }
+}
+
+#pragma mark - Dock-Anchored Liquid Glass Bezel HUD (Volume / Brightness / Backlight)
+
+- (void)syncBezelHUDMonitorState {
+    if (!self.model.preferences.showBezelHUD) {
+        [self.systemHUDMonitor stop];
+        [self.bezelHUDDismissTimer invalidate];
+        self.bezelHUDDismissTimer = nil;
+        [self setBezelHUDVisible:NO];
+        return;
+    }
+    if (self.model.observeSystem && !self.systemAsleepOrLocked) {
+        [self.systemHUDMonitor start];
+    }
+}
+
+- (void)setBezelHUDVisible:(BOOL)visible {
+    double nextTarget = (visible && self.model.preferences.showBezelHUD) ? 1.0 : 0.0;
+    BOOL changed = (fabs(self.bezelHUDTarget - nextTarget) > 0.001);
+    self.bezelHUDTarget = nextTarget;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.bezelHUDSpringPos = nextTarget;
+        self.bezelHUDSpringVel = 0.0;
+        self.bezelHUDLayer.revealProgress = (CGFloat)nextTarget;
+        self.bezelStandaloneHUDLayer.revealProgress = (CGFloat)nextTarget;
+        [self relayoutImmediate];
+        return;
+    }
+    if (changed || fabs(self.bezelHUDSpringPos - nextTarget) > 0.002) {
+        self.lastFrameTimeSec = CACurrentMediaTime();
+        [self wakeupAnimationLoop];
+        [self relayoutImmediate];
+    }
+}
+
+- (void)scheduleBezelHUDDismissAfterDelay:(NSTimeInterval)delay {
+    [self.bezelHUDDismissTimer invalidate];
+    self.bezelHUDDismissTimer = nil;
+    __weak typeof(self) weakSelf = self;
+    self.bezelHUDDismissTimer = [NSTimer scheduledTimerWithTimeInterval:MAX(0.15, delay) repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.bezelHUDDismissTimer = nil;
+        if (s.pointerInsideBezelHUD || s.scrubbingBezelHUD) {
+            return;
+        }
+        [s setBezelHUDVisible:NO];
+    }];
+}
+
+- (void)ensureStandaloneBezelHUDWindow {
+    if (self.bezelStandaloneWindow) return;
+    NSPanel *win = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 316, 40)
+                                              styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+    win.opaque = NO;
+    win.backgroundColor = NSColor.clearColor;
+    win.hasShadow = NO;
+    win.ignoresMouseEvents = YES;
+    win.level = kCGDockWindowLevel + 4;
+    win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                             NSWindowCollectionBehaviorStationary |
+                             NSWindowCollectionBehaviorIgnoresCycle;
+
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 316, 40)];
+    root.wantsLayer = YES;
+    root.layer.masksToBounds = NO;
+    win.contentView = root;
+
+    DKGlassFloorView *glass = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
+    glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    glass.glassStyle = DKGlassStyleDockFloor;
+    glass.bezelEarStandaloneMode = YES;
+    glass.bezelEarCornerRadius = 13.0;
+    glass.bezelEarFilletRadius = 12.0;
+    [root addSubview:glass];
+
+    DKTilesOverlayView *overlay = [[DKTilesOverlayView alloc] initWithFrame:root.bounds];
+    [root addSubview:overlay positioned:NSWindowAbove relativeTo:glass];
+
+    DKBezelHUDLayer *hud = [[DKBezelHUDLayer alloc] init];
+    hud.zPosition = 2.0;
+    [overlay.layer addSublayer:hud];
+
+    self.bezelStandaloneWindow = win;
+    self.bezelStandaloneGlassView = glass;
+    self.bezelStandaloneHUDLayer = hud;
+    if (self.systemHUDMonitor.lastEvent) {
+        [hud applyEvent:self.systemHUDMonitor.lastEvent animated:NO];
+    }
+}
+
+- (void)hideStandaloneBezelHUDWindow {
+    if (self.bezelStandaloneWindow.isVisible) {
+        [self.bezelStandaloneWindow orderOut:nil];
+    }
+    self.bezelStandaloneHUDLayer.hidden = YES;
+}
+
+- (void)updateStandaloneBezelHUDWithProgress:(CGFloat)progress
+                                      screen:(NSScreen *)screen
+                              darkAppearance:(BOOL)darkAppearance
+                                       scale:(CGFloat)scale
+                                   useFused:(BOOL)useFused {
+    if (useFused || progress <= 0.004 || !screen) {
+        [self hideStandaloneBezelHUDWindow];
+        return;
+    }
+    [self ensureStandaloneBezelHUDWindow];
+    CGFloat earW = [DKBezelHUDLayer preferredEarWidthForDockWidth:screen.frame.size.width];
+    CGFloat filletR = 13.0 * MIN(1.0, progress * 1.45);
+    CGFloat topR = 13.0 * MIN(1.0, progress * 1.35);
+    CGFloat totalW = earW + 2.0 * filletR;
+    CGFloat totalH = MAX(2.0, [DKBezelHUDLayer preferredEarHeight] * progress);
+
+    NSRect sf = screen.frame;
+    NSRect winF = NSMakeRect(round(NSMidX(sf) - totalW * 0.5),
+                             floor(sf.origin.y),
+                             ceil(totalW),
+                             ceil(totalH));
+    if (!NSEqualRects(self.bezelStandaloneWindow.frame, winF)) {
+        [self.bezelStandaloneWindow setFrame:winF display:NO];
+    }
+    self.bezelStandaloneGlassView.darkAppearance = darkAppearance;
+    self.bezelStandaloneGlassView.bezelEarStandaloneMode = YES;
+    self.bezelStandaloneGlassView.bezelEarCornerRadius = topR;
+    self.bezelStandaloneGlassView.bezelEarFilletRadius = filletR;
+    self.bezelStandaloneGlassView.frame = NSMakeRect(0.0, 0.0, winF.size.width, winF.size.height);
+
+    CGRect hudRect = CGRectMake(filletR, 0.0, earW, totalH);
+    self.bezelStandaloneHUDLayer.revealProgress = progress;
+    [self.bezelStandaloneHUDLayer layoutForEarRect:hudRect darkAppearance:darkAppearance scale:scale];
+    if (!self.bezelStandaloneWindow.isVisible) {
+        [self.bezelStandaloneWindow orderFrontRegardless];
+        [self.bezelStandaloneGlassView refreshOptics];
+    }
+}
+
+- (void)systemHUDMonitor:(DKSystemHUDMonitor *)monitor didReceiveEvent:(DKSystemHUDEvent *)event {
+    (void)monitor;
+    if (!event || !self.model.preferences.showBezelHUD || self.systemAsleepOrLocked) return;
+
+    BOOL alreadyVisible = (self.bezelHUDSpringPos > 0.15);
+    [self.bezelHUDLayer applyEvent:event animated:alreadyVisible];
+    if (self.bezelStandaloneHUDLayer) {
+        [self.bezelStandaloneHUDLayer applyEvent:event animated:alreadyVisible];
+    }
+    [self setBezelHUDVisible:YES];
+    [self wakeupAnimationLoop];
+    [self scheduleBezelHUDDismissAfterDelay:MAX(0.2, self.bezelHUDDismissDelay)];
+}
+
+- (void)previewBezelHUDKind:(DKSystemHUDKind)kind
+                      value:(float)value
+                      muted:(BOOL)muted
+                  direction:(NSInteger)direction {
+    if (!self.model.preferences.showBezelHUD) {
+        self.model.preferences.showBezelHUD = YES;
+        [self.model.preferences save];
+    }
+    [self.systemHUDMonitor injectTestEventOfKind:kind value:value muted:muted direction:direction];
 }
 
 @end

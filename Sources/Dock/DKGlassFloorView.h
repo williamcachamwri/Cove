@@ -26,6 +26,28 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
 
 @property (nonatomic, assign) BOOL appIconPressed;
 
+// Seamless top-center bezel-anchored ear (inverted NotchShape fused monolithically into Dock glass)
+@property (nonatomic, assign) CGFloat bezelEarWidth;
+@property (nonatomic, assign) CGFloat bezelEarHeight;
+@property (nonatomic, assign) CGFloat bezelEarCenterX;
+@property (nonatomic, assign) CGFloat bezelEarCornerRadius;
+@property (nonatomic, assign) CGFloat bezelEarFilletRadius;
+// When YES, renders a standalone inverted-Notch ear anchored flush to the bottom screen bezel (y = 0)
+@property (nonatomic, assign) BOOL bezelEarStandaloneMode;
+
++ (CGPathRef)createUnifiedDockPathForSize:(CGSize)totalSize
+                               dockHeight:(CGFloat)dockHeight
+                         dockCornerRadius:(CGFloat)dockCornerRadius
+                               earCenterX:(CGFloat)earCenterX
+                                 earWidth:(CGFloat)earWidth
+                                earHeight:(CGFloat)earHeight
+                          earCornerRadius:(CGFloat)earCornerRadius
+                          earFilletRadius:(CGFloat)earFilletRadius CF_RETURNS_RETAINED;
+
++ (CGPathRef)createStandaloneBezelNotchPathForSize:(CGSize)size
+                                   topCornerRadius:(CGFloat)topRadius
+                                      filletRadius:(CGFloat)filletRadius CF_RETURNS_RETAINED;
+
 - (void)setAppIconForegroundImage:(nullable CGImageRef)cgImage
                 compositingFilter:(nullable NSString *)filterName
               allowsColorMatching:(BOOL)allowsColorMatching

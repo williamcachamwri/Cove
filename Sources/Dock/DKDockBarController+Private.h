@@ -44,6 +44,7 @@ extern void DKShowPoofAtScreenPoint(NSPoint screenPt);
 @property (nonatomic, readonly) CALayer *tilesContainerLayer;
 @property (nonatomic, weak, nullable) NSView *floorHitView;
 @property (nonatomic, assign) NSRect interactiveHitRect;
+@property (nonatomic, assign) NSRect bezelHUDHitRect;
 @end
 
 
@@ -74,6 +75,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, strong, readwrite) DKMessagesPillLayer *messagesPillLayer;
 @property (nonatomic, strong, readwrite) DKCalendarPillLayer *calendarPillLayer;
 @property (nonatomic, strong, readwrite) DKWeatherPillLayer *weatherPillLayer;
+@property (nonatomic, strong, readwrite) DKSystemHUDMonitor *systemHUDMonitor;
+@property (nonatomic, strong, readwrite) DKBezelHUDLayer *bezelHUDLayer;
 @property (nonatomic, strong, readwrite) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readwrite) NSPanel *dockWindow;
 @property (nonatomic, strong) DKDockHostView *hostView;
@@ -134,6 +137,19 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign, readwrite) CGRect weatherPillCurrentFrame;
 @property (nonatomic, assign) BOOL pointerInsideWeatherPill;
 @property (nonatomic, assign) BOOL weatherPillPressed;
+
+// Dock-anchored Liquid Glass Bezel HUD (Volume / Brightness / Keyboard Backlight)
+@property (nonatomic, assign) double bezelHUDSpringPos;
+@property (nonatomic, assign) double bezelHUDSpringVel;
+@property (nonatomic, assign) double bezelHUDTarget;
+@property (nonatomic, assign, readwrite) CGRect bezelHUDCurrentFrame;
+@property (nonatomic, strong, nullable) NSTimer *bezelHUDDismissTimer;
+@property (nonatomic, assign) BOOL pointerInsideBezelHUD;
+@property (nonatomic, assign) BOOL scrubbingBezelHUD;
+@property (nonatomic, strong, nullable) NSPanel *bezelStandaloneWindow;
+@property (nonatomic, strong, nullable) DKGlassFloorView *bezelStandaloneGlassView;
+@property (nonatomic, strong, nullable) DKBezelHUDLayer *bezelStandaloneHUDLayer;
+@property (nonatomic, assign) NSRect lastLocalDockBaseFloorRect;
 @property (nonatomic, assign) BOOL messagesPillBodyPressed;
 @property (nonatomic, assign) DKDraggedWidgetPill draggedWidgetPill;
 @property (nonatomic, assign) BOOL draggingWidgetAttachedTile;
@@ -300,6 +316,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (void)scheduleAutoHideIfNeeded;
 - (CGFloat)calendarPillRevealProgress;
 - (CGFloat)weatherPillRevealProgress;
+- (CGFloat)bezelHUDRevealProgress;
+- (NSRect)bezelHUDScreenRect;
 @end
 
 // Mirrors Dock.app's AXDockItem subclasses (AXApplicationDockItem, AXFolderDockItem,
@@ -361,6 +379,16 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (void)scheduleHoverPreviewDismiss;
 - (void)scheduleHoverStackForTile:(DKTile *)tile;
 - (void)scheduleHoverStackDismiss;
+- (void)syncBezelHUDMonitorState;
+- (void)setBezelHUDVisible:(BOOL)visible;
+- (void)scheduleBezelHUDDismissAfterDelay:(NSTimeInterval)delay;
+- (void)updateStandaloneBezelHUDWithProgress:(CGFloat)progress
+                                      screen:(NSScreen *)screen
+                              darkAppearance:(BOOL)darkAppearance
+                                       scale:(CGFloat)scale
+                                   useFused:(BOOL)useFused;
+- (void)hideStandaloneBezelHUDWindow;
+- (void)systemHUDMonitor:(DKSystemHUDMonitor *)monitor didReceiveEvent:(DKSystemHUDEvent *)event;
 - (BOOL)isPointAtAutohideTriggerEdge:(NSPoint)screenPt screen:(NSScreen *)screen;
 - (void)handleGlobalMouseMoved:(NSPoint)screenPt;
 @end

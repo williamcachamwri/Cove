@@ -103,15 +103,19 @@ void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 
 - (nullable NSView *)hitTest:(NSPoint)point {
     // Pass clicks through transparent empty area above/around the Dock bar,
-    // while covering the full enlarged icon height during magnification/bounce.
-    if (!NSIsEmptyRect(self.interactiveHitRect)) {
-        if (!NSPointInRect(point, self.interactiveHitRect)) {
-            return nil;
-        }
-    } else if (self.floorHitView) {
-        NSRect hitZone = NSInsetRect(self.floorHitView.frame, -12.0, -32.0);
-        if (!NSPointInRect(point, hitZone)) {
-            return nil;
+    // while covering the full enlarged icon height during magnification/bounce
+    // and strictly the Dock-anchored Bezel HUD ear when active.
+    BOOL inBezelHUD = (!NSIsEmptyRect(self.bezelHUDHitRect) && NSPointInRect(point, self.bezelHUDHitRect));
+    if (!inBezelHUD) {
+        if (!NSIsEmptyRect(self.interactiveHitRect)) {
+            if (!NSPointInRect(point, self.interactiveHitRect)) {
+                return nil;
+            }
+        } else if (self.floorHitView) {
+            NSRect hitZone = NSInsetRect(self.floorHitView.frame, -12.0, -32.0);
+            if (!NSPointInRect(point, hitZone)) {
+                return nil;
+            }
         }
     }
     return [super hitTest:point];

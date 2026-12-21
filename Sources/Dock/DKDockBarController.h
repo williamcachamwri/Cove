@@ -17,6 +17,8 @@
 #import "DKMiniPlayerLayer.h"
 #import "DKMessagesMonitor.h"
 #import "DKMessagesPillLayer.h"
+#import "DKSystemHUDMonitor.h"
+#import "DKBezelHUDLayer.h"
 #import "DKWindowMinimizeManager.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -48,6 +50,8 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
 @property (nonatomic, strong, readonly) DKMessagesPillLayer *messagesPillLayer;
 @property (nonatomic, strong, readonly) DKCalendarPillLayer *calendarPillLayer;
 @property (nonatomic, strong, readonly) DKWeatherPillLayer *weatherPillLayer;
+@property (nonatomic, strong, readonly) DKSystemHUDMonitor *systemHUDMonitor;
+@property (nonatomic, strong, readonly) DKBezelHUDLayer *bezelHUDLayer;
 @property (nonatomic, strong, readonly) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readonly) NSPanel *dockWindow;
 @property (nonatomic, strong, readonly) DKGlassFloorView *floorView;
@@ -63,6 +67,9 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
 @property (nonatomic, readonly) CGRect calendarPillCurrentFrame;
 @property (nonatomic, readonly) CGFloat weatherPillRevealProgress;
 @property (nonatomic, readonly) CGRect weatherPillCurrentFrame;
+@property (nonatomic, readonly) CGFloat bezelHUDRevealProgress;
+@property (nonatomic, readonly) CGRect bezelHUDCurrentFrame;
+@property (nonatomic, assign) NSTimeInterval bezelHUDDismissDelay;
 @property (nonatomic, copy, nullable) void (^onRequestOpenSettings)(void);
 @property (nonatomic, copy, nullable) void (^onRequestOpenAppGroupsSettings)(void);
 @property (nonatomic, copy, nullable) void (^onRequestOpenOnboarding)(void);
@@ -87,16 +94,21 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
 - (void)setAutoHideEnabled:(BOOL)enabled;
 - (void)toggleAutoHide;
 - (NSRect)dockInteractiveScreenRect;
+- (BOOL)shouldDockWindowCaptureMouseAtScreenPoint:(NSPoint)screenPt;
 - (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt;
 - (void)handleSystemWillSleep:(nullable NSNotification *)note;
 - (void)handleSystemDidWake:(nullable NSNotification *)note;
 
 @end
 
-@interface DKDockBarController (Widgets) <DKNowPlayingMonitorDelegate, DKMessagesMonitorDelegate, DKWeatherMonitorDelegate>
+@interface DKDockBarController (Widgets) <DKNowPlayingMonitorDelegate, DKMessagesMonitorDelegate, DKWeatherMonitorDelegate, DKSystemHUDMonitorDelegate>
 - (void)presentHoverWindowPreviewForTile:(DKTile *)tile;
 - (void)presentCalendarPeekForTile:(DKTile *)tile;
 - (void)presentWeatherPeekForTile:(nullable DKTile *)tile;
+- (void)previewBezelHUDKind:(DKSystemHUDKind)kind
+                      value:(float)value
+                      muted:(BOOL)muted
+                  direction:(NSInteger)direction;
 @end
 
 @interface DKDockBarController (Layout)

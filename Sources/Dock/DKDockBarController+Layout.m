@@ -172,6 +172,42 @@
         }
     }
 
+    // Advance crisp organic spring for Dock-anchored Liquid Glass Bezel HUD ear
+    if (fabs(self.bezelHUDSpringPos - self.bezelHUDTarget) > 0.0008 || fabs(self.bezelHUDSpringVel) > 0.002) {
+        BOOL opening = (self.bezelHUDTarget > 0.5);
+        double stiffness = opening ? 360.0 : 275.0;
+        double damping   = opening ? 29.0  : 28.0;
+        double subDt = dt / 4.0;
+        for (int step = 0; step < 4; ++step) {
+            double force = -stiffness * (self.bezelHUDSpringPos - self.bezelHUDTarget) - damping * self.bezelHUDSpringVel;
+            self.bezelHUDSpringVel += force * subDt;
+            self.bezelHUDSpringPos += self.bezelHUDSpringVel * subDt;
+        }
+        if (self.bezelHUDSpringPos < 0.0) {
+            self.bezelHUDSpringPos = 0.0;
+            if (self.bezelHUDTarget <= 0.001) self.bezelHUDSpringVel = 0.0;
+        } else if (self.bezelHUDSpringPos > 1.0) {
+            self.bezelHUDSpringPos = 1.0;
+            if (self.bezelHUDTarget >= 0.999) self.bezelHUDSpringVel = 0.0;
+        }
+        if (fabs(self.bezelHUDSpringPos - self.bezelHUDTarget) < 0.0012 && fabs(self.bezelHUDSpringVel) < 0.003) {
+            self.bezelHUDSpringPos = self.bezelHUDTarget;
+            self.bezelHUDSpringVel = 0.0;
+        } else {
+            anyAnimating = YES;
+        }
+    }
+    if (self.bezelHUDSpringPos > 0.004 || self.bezelHUDTarget > 0.5) {
+        if ([self.bezelHUDLayer tickVisualsWithDeltaSeconds:dt]) {
+            anyAnimating = YES;
+        }
+        if (self.bezelStandaloneHUDLayer && !self.bezelStandaloneHUDLayer.hidden) {
+            if ([self.bezelStandaloneHUDLayer tickVisualsWithDeltaSeconds:dt]) {
+                anyAnimating = YES;
+            }
+        }
+    }
+
     // Pause live 1-second Clock updates while asleep/locked or completely auto-hidden to keep 0% idle CPU
     [self.model setLiveClockPaused:(self.systemAsleepOrLocked || self.autoHideAnim.now >= 0.99f)];
 
@@ -595,6 +631,8 @@
         DKFloatRectHeight(res.floorFrame)
     );
 
+    self.lastLocalDockBaseFloorRect = localFloor;
+
     BOOL dark = [self isDarkAppearance];
     // Exact ModernFloorLayer (26.7.4 @ 0x1001aca74 & 27.2.1 @ 0x1000ea3b8):
     // Dock floor forces dark Liquid Glass in ALL Clear & Tinted icon modes (even on Light Mode).
@@ -602,12 +640,53 @@
         ? [DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:iconMon.style darkDock:dark]
         : dark;
 
+    CGFloat earProgress = (CGFloat)fmin(1.0, fmax(0.0, self.bezelHUDSpringPos));
+    BOOL useFusedFloorEar = (earProgress > 0.004 &&
+                             prefs.orientation == DKOrientationBottom &&
+                             self.autoHideAnim.now < 0.35f);
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
     self.floorView.darkAppearance = floorDark;
     self.floorView.cornerRadius = res.floorCornerRadius;
-    self.floorView.frame = localFloor;
+    if (useFusedFloorEar) {
+        CGFloat earW = [DKBezelHUDLayer preferredEarWidthForDockWidth:localFloor.size.width];
+        CGFloat earH = [DKBezelHUDLayer preferredEarHeight] * earProgress;
+        CGFloat earFillet = 13.0 * MIN(1.0, earProgress * 1.45);
+        CGFloat earTopR = 13.0 * MIN(1.0, earProgress * 1.35);
+        NSRect fusedFloor = NSMakeRect(localFloor.origin.x,
+                                       localFloor.origin.y,
+                                       localFloor.size.width,
+                                       localFloor.size.height + earH);
+        self.floorView.bezelEarStandaloneMode = NO;
+        self.floorView.bezelEarCenterX = localFloor.size.width * 0.5;
+        self.floorView.bezelEarWidth = earW;
+        self.floorView.bezelEarHeight = earH;
+        self.floorView.bezelEarCornerRadius = earTopR;
+        self.floorView.bezelEarFilletRadius = earFillet;
+        self.floorView.frame = fusedFloor;
+
+        CGRect earRect = CGRectMake(localFloor.origin.x + (localFloor.size.width - earW) * 0.5,
+                                    NSMaxY(localFloor),
+                                    earW,
+                                    earH);
+        self.bezelHUDCurrentFrame = earRect;
+        self.bezelHUDLayer.revealProgress = earProgress;
+        [self.bezelHUDLayer layoutForEarRect:earRect darkAppearance:floorDark scale:scale];
+    } else {
+        self.floorView.bezelEarStandaloneMode = NO;
+        self.floorView.bezelEarHeight = 0.0;
+        self.floorView.frame = localFloor;
+        self.bezelHUDCurrentFrame = CGRectZero;
+        self.bezelHUDLayer.revealProgress = 0.0;
+        self.bezelHUDLayer.hidden = YES;
+    }
+    [self updateStandaloneBezelHUDWithProgress:earProgress
+                                        screen:screen
+                                darkAppearance:floorDark
+                                         scale:scale
+                                     useFused:useFusedFloorEar];
     self.widgetGlassHostView.frame = self.hostView.bounds;
     self.hostView.tilesOverlayView.frame = self.hostView.bounds;
 
@@ -1039,6 +1118,9 @@
     self.hostView.interactiveHitRect = NSIsEmptyRect(screenHit)
         ? NSZeroRect
         : NSOffsetRect(screenHit, -winRect.origin.x, -winRect.origin.y);
+    self.hostView.bezelHUDHitRect = (self.bezelHUDSpringPos > 0.12 && !CGRectIsEmpty(self.bezelHUDCurrentFrame))
+        ? NSRectFromCGRect(self.bezelHUDCurrentFrame)
+        : NSZeroRect;
     [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
 
     // Keep tooltip pinned to hovered tile, hovered unread Messages avatar, or vertical Mini Player
@@ -1122,7 +1204,13 @@
 }
 
 - (BOOL)isLocalPointInFloor:(NSPoint)localPt {
-    return NSPointInRect(localPt, self.floorView.frame);
+    NSRect baseFloor = NSIsEmptyRect(self.lastLocalDockBaseFloorRect) ? self.floorView.frame : self.lastLocalDockBaseFloorRect;
+    if (NSPointInRect(localPt, baseFloor)) return YES;
+    if (self.bezelHUDSpringPos > 0.12 && !CGRectIsEmpty(self.bezelHUDCurrentFrame) &&
+        CGRectContainsPoint(self.bezelHUDCurrentFrame, localPt)) {
+        return YES;
+    }
+    return NO;
 }
 
 

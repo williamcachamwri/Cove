@@ -24,6 +24,36 @@
     NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
 
     BOOL inFloor = [self isLocalPointInFloor:localPt];
+    BOOL inBezelHUD = (self.bezelHUDSpringPos > 0.35 &&
+                       !CGRectIsEmpty(self.bezelHUDCurrentFrame) &&
+                       CGRectContainsPoint(self.bezelHUDCurrentFrame, localPt));
+    if (inBezelHUD) {
+        self.pointerInsideBezelHUD = YES;
+        [self.bezelHUDDismissTimer invalidate];
+        self.bezelHUDDismissTimer = nil;
+        [self stopFishing];
+        [self.labelWindow hideTooltip];
+        CGPoint hudLocal = CGPointMake(localPt.x - self.bezelHUDCurrentFrame.origin.x,
+                                       localPt.y - self.bezelHUDCurrentFrame.origin.y);
+        BOOL overBar = [self.bezelHUDLayer containsProgressBarLocalPoint:hudLocal];
+        self.bezelHUDLayer.barInteractiveActive = overBar;
+        if (overBar) {
+            [NSCursor.pointingHandCursor set];
+        } else {
+            [NSCursor.arrowCursor set];
+        }
+        [self wakeupAnimationLoop];
+        self.handlingMouseMove = NO;
+        return;
+    } else if (self.pointerInsideBezelHUD) {
+        self.pointerInsideBezelHUD = NO;
+        self.bezelHUDLayer.barInteractiveActive = NO;
+        if (self.bezelHUDTarget > 0.5 && !self.scrubbingBezelHUD && !self.bezelHUDDismissTimer) {
+            [self scheduleBezelHUDDismissAfterDelay:0.95];
+        }
+        [self wakeupAnimationLoop];
+    }
+
     BOOL inMiniPlayer = (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame));
     BOOL inMessagesPill = (!inMiniPlayer && self.messagesPillSpringPos > 0.35 &&
                            !CGRectIsEmpty(self.messagesPillLayer.frame) &&
@@ -250,6 +280,13 @@
     self.calendarPillLayer.hovered = NO;
     self.pointerInsideWeatherPill = NO;
     self.weatherPillLayer.hovered = NO;
+    if (self.pointerInsideBezelHUD) {
+        self.pointerInsideBezelHUD = NO;
+        self.bezelHUDLayer.barInteractiveActive = NO;
+        if (self.bezelHUDTarget > 0.5 && !self.scrubbingBezelHUD && !self.bezelHUDDismissTimer) {
+            [self scheduleBezelHUDDismissAfterDelay:0.95];
+        }
+    }
     self.hoveredMessagesAvatarIndex = -1;
     self.messagesPillLayer.hoveredAvatarIndex = -1;
     if (self.pointerInsideMiniPlayer) {
@@ -359,6 +396,28 @@
     NSPoint localPt = event.locationInWindow;
     NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];
     self.mouseDownScreenPt = screenPt;
+
+    // Interactive Bezel HUD capsule progress bar scrubbing (click/drag adjusts Volume / Brightness / Backlight directly)
+    if (self.bezelHUDSpringPos > 0.35 &&
+        !CGRectIsEmpty(self.bezelHUDCurrentFrame) &&
+        CGRectContainsPoint(self.bezelHUDCurrentFrame, localPt)) {
+        CGPoint hudLocal = CGPointMake(localPt.x - self.bezelHUDCurrentFrame.origin.x,
+                                       localPt.y - self.bezelHUDCurrentFrame.origin.y);
+        if ([self.bezelHUDLayer containsProgressBarLocalPoint:hudLocal]) {
+            self.scrubbingBezelHUD = YES;
+            self.bezelHUDLayer.barInteractiveActive = YES;
+            [self.bezelHUDDismissTimer invalidate];
+            self.bezelHUDDismissTimer = nil;
+            float frac = [self.bezelHUDLayer progressFractionAtLocalPoint:hudLocal];
+            DKSystemHUDKind kind = self.bezelHUDLayer.currentKind;
+            if (kind == DKSystemHUDKindVolume) [self.systemHUDMonitor setVolumeLevel:frac];
+            else if (kind == DKSystemHUDKindBrightness) [self.systemHUDMonitor setBrightnessLevel:frac];
+            else [self.systemHUDMonitor setKeyboardBacklightLevel:frac];
+            [self wakeupAnimationLoop];
+            return;
+        }
+        return;
+    }
 
     // Interactive Mini Player controls (Previous / Play-Pause / Next / Like / Artwork click -> open app)
     if (self.miniPlayerSpringPos > 0.35 && NSPointInRect(localPt, self.miniPlayerCurrentFrame)) {
@@ -1241,6 +1300,19 @@
     NSPoint screenPt = [self.dockWindow convertPointToScreen:event.locationInWindow];
     self.lastScreenMouse = screenPt;
 
+    if (self.scrubbingBezelHUD) {
+        NSPoint localPt = event.locationInWindow;
+        CGPoint hudLocal = CGPointMake(localPt.x - self.bezelHUDCurrentFrame.origin.x,
+                                       localPt.y - self.bezelHUDCurrentFrame.origin.y);
+        float frac = [self.bezelHUDLayer progressFractionAtLocalPoint:hudLocal];
+        DKSystemHUDKind kind = self.bezelHUDLayer.currentKind;
+        if (kind == DKSystemHUDKindVolume) [self.systemHUDMonitor setVolumeLevel:frac];
+        else if (kind == DKSystemHUDKindBrightness) [self.systemHUDMonitor setBrightnessLevel:frac];
+        else [self.systemHUDMonitor setKeyboardBacklightLevel:frac];
+        [self wakeupAnimationLoop];
+        return;
+    }
+
     if (self.draggedWidgetPill != DKDraggedWidgetPillNone) {
         [self updateDraggedWidgetPillAtScreenPoint:screenPt];
         return;
@@ -1497,6 +1569,15 @@
 
     if (self.longPressMenuOpened) {
         self.longPressMenuOpened = NO;
+        [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
+        return;
+    }
+
+    if (self.scrubbingBezelHUD) {
+        self.scrubbingBezelHUD = NO;
+        self.bezelHUDLayer.barInteractiveActive = self.pointerInsideBezelHUD;
+        [self scheduleBezelHUDDismissAfterDelay:MAX(0.8, self.bezelHUDDismissDelay)];
+        [self wakeupAnimationLoop];
         [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
         return;
     }

@@ -682,6 +682,7 @@
     }
     [self syncCalendarWidgetState];
     [self syncWeatherWidgetState];
+    [self syncBezelHUDMonitorState];
     [self.model refreshRecentsVisibilityAnimated:YES];
     [self applyLiveBadgesAndLayout:NO];
     [self relayoutImmediate];

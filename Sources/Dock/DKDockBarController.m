@@ -314,6 +314,8 @@
         _messagesMonitor = [[DKMessagesMonitor alloc] init];
         _messagesMonitor.delegate = self;
         _messagesMonitor.maxThreads = (NSUInteger)MAX(1, MIN(3, model.preferences.maxMessagesAvatars));
+        _systemHUDMonitor = [[DKSystemHUDMonitor alloc] initWithObserveSystem:model.observeSystem];
+        _systemHUDMonitor.delegate = self;
         _windowMinimizeManager = [[DKWindowMinimizeManager alloc] init];
         _windowMinimizeManager.delegate = self;
         _miniPlayerLayer = [[DKMiniPlayerLayer alloc] init];
@@ -329,6 +331,10 @@
         _weatherPillLayer = [[DKWeatherPillLayer alloc] init];
         _weatherPillLayer.hidden = YES;
         _weatherPillLayer.zPosition = -1.0;
+        _bezelHUDLayer = [[DKBezelHUDLayer alloc] init];
+        _bezelHUDLayer.hidden = YES;
+        _bezelHUDLayer.zPosition = 3.0;
+        _bezelHUDDismissDelay = 1.65;
         _hoveredMessagesAvatarIndex = -1;
         _pressedMessagesAvatarIndex = -1;
         _labelWindow = [[DKLabelWindow alloc] init];
@@ -356,6 +362,7 @@
         [self.hostView.tilesContainerLayer addSublayer:_calendarPillLayer];
         [self.hostView.tilesContainerLayer addSublayer:_weatherPillLayer];
         [self.hostView.tilesContainerLayer addSublayer:_miniPlayerLayer];
+        [self.hostView.tilesContainerLayer addSublayer:_bezelHUDLayer];
         [self setupDisplayLink];
         [self syncCalendarWidgetState];
         [self syncWeatherWidgetState];
@@ -556,6 +563,7 @@
     }
     [self syncCalendarWidgetState];
     [self syncWeatherWidgetState];
+    [self syncBezelHUDMonitorState];
     [self syncTileSublayers];
     [self syncFolderProgressSubscribers];
     [self relayoutImmediate];
@@ -706,6 +714,11 @@
     self.pendingMergeCandidate = nil;
     [self.miniPlayerHideTimer invalidate];
     self.miniPlayerHideTimer = nil;
+    [self.bezelHUDDismissTimer invalidate];
+    self.bezelHUDDismissTimer = nil;
+    self.pointerInsideBezelHUD = NO;
+    self.scrubbingBezelHUD = NO;
+    [self hideStandaloneBezelHUDWindow];
     self.contextMenuOpen = NO;
     self.twoFingerTouchActive = NO;
     self.stackOpenFreeze = NO;
@@ -749,6 +762,7 @@
     [self.labelWindow hideTooltip];
     [self.nowPlayingMonitor stopMonitoring];
     [self.messagesMonitor stopMonitoring];
+    [self.systemHUDMonitor stop];
     [self.windowMinimizeManager stop];
     [self.systemObserver stop];
     [self stopAllFolderProgressSubscribers];
@@ -782,6 +796,14 @@
     [self.model setLiveClockPaused:YES];
     self.systemObserver.paused = YES;
     self.weatherMonitor.paused = YES;
+    [self.systemHUDMonitor pauseForSleepOrLock];
+    [self.bezelHUDDismissTimer invalidate];
+    self.bezelHUDDismissTimer = nil;
+    self.bezelHUDTarget = 0.0;
+    self.bezelHUDSpringPos = 0.0;
+    self.bezelHUDSpringVel = 0.0;
+    self.bezelHUDLayer.hidden = YES;
+    [self hideStandaloneBezelHUDWindow];
 }
 
 - (void)handleSystemDidWake:(nullable NSNotification *)note {
@@ -802,6 +824,7 @@
         [s.nowPlayingMonitor recoverAfterSystemWake];
         [s.messagesMonitor recoverAfterSystemWake];
         [s.weatherMonitor recoverAfterSystemWake];
+        [s.systemHUDMonitor resumeAfterWakeOrUnlock];
         [DKIconAppearanceMonitor.sharedMonitor recoverAfterSystemWake];
         if (s.model.preferences.showCalendarWidget &&
             s.model.preferences.calendarDisplayStyle == DKCalendarDisplayStyleInlineDock) {
@@ -833,6 +856,8 @@
     [self.weatherGlassView refreshOptics];
     self.miniPlayerGlassView.darkAppearance = floorDark;
     [self.miniPlayerGlassView refreshOptics];
+    self.bezelStandaloneGlassView.darkAppearance = floorDark;
+    [self.bezelStandaloneGlassView refreshOptics];
     DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     for (DKGlassFloorView *gv in self.appGroupGlassViews.allValues) {
         gv.darkAppearance = iconMon.requiresGlassBackground ? iconMon.glassUsesDarkColorScheme : dark;
@@ -862,6 +887,9 @@
     }
     if (self.weatherPillLayer) {
         [wanted addObject:self.weatherPillLayer];
+    }
+    if (self.bezelHUDLayer) {
+        [wanted addObject:self.bezelHUDLayer];
     }
     if (self.keyboardFocusRingLayer) {
         [wanted addObject:self.keyboardFocusRingLayer];
@@ -895,6 +923,9 @@
     if (self.miniPlayerLayer && self.miniPlayerLayer.superlayer != self.hostView.tilesContainerLayer) {
         [self.hostView.tilesContainerLayer addSublayer:self.miniPlayerLayer];
     }
+    if (self.bezelHUDLayer && self.bezelHUDLayer.superlayer != self.hostView.tilesContainerLayer) {
+        [self.hostView.tilesContainerLayer addSublayer:self.bezelHUDLayer];
+    }
 }
 
 - (CGFloat)miniPlayerRevealProgress {
@@ -911,6 +942,18 @@
 
 - (CGFloat)weatherPillRevealProgress {
     return (CGFloat)self.weatherPillSpringPos;
+}
+
+- (CGFloat)bezelHUDRevealProgress {
+    return (CGFloat)self.bezelHUDSpringPos;
+}
+
+- (NSRect)bezelHUDScreenRect {
+    if (self.bezelHUDSpringPos <= 0.12 || CGRectIsEmpty(self.bezelHUDCurrentFrame)) {
+        return NSZeroRect;
+    }
+    NSRect winF = self.dockWindow.frame;
+    return NSOffsetRect(NSRectFromCGRect(self.bezelHUDCurrentFrame), winF.origin.x, winF.origin.y);
 }
 
 #pragma mark - Exact Apple Fisheye, Freeze & Autohide Transitions
@@ -1095,7 +1138,12 @@
         self.messagesPillBodyPressed ||
         self.calendarPillPressed ||
         self.weatherPillPressed ||
+        self.scrubbingBezelHUD ||
         self.contextMenuOpen) {
+        return YES;
+    }
+    NSRect bezelRect = [self bezelHUDScreenRect];
+    if (!NSIsEmptyRect(bezelRect) && NSPointInRect(screenPt, bezelRect)) {
         return YES;
     }
     NSRect hitRect = [self dockInteractiveScreenRect];
