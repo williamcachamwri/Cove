@@ -186,6 +186,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
     case miniPlayer
     case messages
     case calendar
+    case weather
     case permissions
     case about
 
@@ -194,7 +195,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
     /// Unlabelled whitespace-separated sidebar groups (exact Snapzy `PreferencesTab.groups`).
     static let groups: [[CovePreferencesTab]] = [
         [.appearance, .behavior, .appGroups],
-        [.miniPlayer, .messages, .calendar],
+        [.miniPlayer, .messages, .calendar, .weather],
         [.permissions],
         [.about],
     ]
@@ -209,6 +210,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         case .miniPlayer:  return "Mini Player"
         case .messages:    return "Messages"
         case .calendar:    return "Calendar"
+        case .weather:     return "Weather"
         case .permissions: return "Permissions"
         case .about:       return "About"
         }
@@ -222,6 +224,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         case .miniPlayer:  return "music.note"
         case .messages:    return "message.fill"
         case .calendar:    return "calendar"
+        case .weather:     return "cloud.sun.fill"
         case .permissions: return "lock.shield.fill"
         case .about:       return "info.circle.fill"
         }
@@ -235,6 +238,7 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         case .miniPlayer:  return CovePreferencesIconTint(hue: 350, saturation: 0.62)
         case .messages:    return CovePreferencesIconTint(hue: 150, saturation: 0.60)
         case .calendar:    return CovePreferencesIconTint(hue: 4, saturation: 0.68)
+        case .weather:     return CovePreferencesIconTint(hue: 204, saturation: 0.66)
         case .permissions: return CovePreferencesIconTint(hue: 18, saturation: 0.64)
         case .about:       return .blue
         }
@@ -314,10 +318,17 @@ private enum CoveSearchCatalog {
         .init(tab: .calendar, section: "Display Details", title: "Show Lunar Date", keywords: ["lunar", "am lich", "chinese", "vietnamese"]),
         .init(tab: .calendar, section: "Display Details", title: "Preview Sample Events on Dock", keywords: ["sample", "preview", "test", "calendar"]),
 
+        .init(tab: .weather, section: "Weather Integration", title: "Enable Weather Widget", keywords: ["weather", "forecast", "temperature", "rain", "uv", "dock"]),
+        .init(tab: .weather, section: "Weather Integration", title: "Display Style", keywords: ["weather", "popover", "hover", "inline", "dock", "pill", "capsule"]),
+        .init(tab: .weather, section: "Forecast & Location", title: "Temperature Unit", keywords: ["celsius", "fahrenheit", "unit", "auto", "degrees"]),
+        .init(tab: .weather, section: "Forecast & Location", title: "Location", keywords: ["city", "automatic", "custom", "gps", "search"]),
+        .init(tab: .weather, section: "Forecast & Location", title: "Preview Sample Weather on Dock", keywords: ["sample", "preview", "weather", "test"]),
+
         .init(tab: .permissions, section: "Permissions", title: "Accessibility", keywords: ["event tap", "genie", "tcc", "like"]),
         .init(tab: .permissions, section: "Permissions", title: "Screen Recording", keywords: ["capture", "window", "snapshot", "genie"]),
         .init(tab: .permissions, section: "Permissions", title: "Full Disk Access", keywords: ["messages", "chat.db", "sqlite", "full disk"]),
         .init(tab: .permissions, section: "Permissions", title: "Calendar", keywords: ["calendar", "eventkit", "events", "schedule"]),
+        .init(tab: .permissions, section: "Permissions", title: "Location Services", keywords: ["weather", "location", "gps", "city", "corelocation"]),
         .init(tab: .permissions, section: "Permissions", title: "Contacts", keywords: ["photos", "avatars", "names"]),
 
         .init(tab: .about, section: "About", title: "Guided Setup", keywords: ["onboarding", "welcome", "tour"]),
@@ -442,12 +453,29 @@ final class CoveSettingsStore: ObservableObject {
     @Published var calendarShowLunarDate: Bool = false
     @Published var previewCalendarEvents: Bool = false
 
+    @Published var showWeatherWidget: Bool = true
+    @Published var weatherDisplayStyle: Int = Int(DKWeatherDisplayStyleInlineDock.rawValue)
+    @Published var weatherTempUnit: Int = Int(DKWeatherTempUnitAuto.rawValue)
+    @Published var weatherUseCustomCity: Bool = false
+    @Published var weatherCustomCity: String = ""
+    @Published var weatherCustomLatitude: Double = 0.0
+    @Published var weatherCustomLongitude: Double = 0.0
+    @Published var weatherCityQuery: String = ""
+    @Published var weatherCityResults: [DKWeatherCityResult] = []
+    @Published var weatherIsSearchingCity: Bool = false
+    @Published var weatherCityDidSearchEmpty: Bool = false
+    @Published var weatherLiveSummary: String = "Updating live forecast…"
+    @Published var previewWeather: Bool = false
+    private var weatherSearchWorkItem: DispatchWorkItem?
+
     // Live TCC status
     @Published var accessibilityGranted: Bool = false
     @Published var screenRecordingGranted: Bool = false
     @Published var fullDiskAccessGranted: Bool = false
     @Published var calendarGranted: Bool = false
     @Published var calendarAccessDenied: Bool = false
+    @Published var locationGranted: Bool = false
+    @Published var locationAccessDenied: Bool = false
     @Published var contactsGranted: Bool = false
     @Published var contactsAccessDenied: Bool = false
     @Published var isCheckingPermissions: Bool = false
@@ -533,6 +561,14 @@ final class CoveSettingsStore: ObservableObject {
             calendarDisplayStyle = Int(p.calendarDisplayStyle.rawValue)
             calendarShowCountdown = p.calendarShowCountdown
             calendarShowLunarDate = p.calendarShowLunarDate
+            showWeatherWidget = p.showWeatherWidget
+            weatherDisplayStyle = Int(p.weatherDisplayStyle.rawValue)
+            weatherTempUnit = Int(p.weatherTempUnit.rawValue)
+            weatherCustomCity = p.weatherCustomCity
+            weatherCustomLatitude = p.weatherCustomLatitude
+            weatherCustomLongitude = p.weatherCustomLongitude
+            weatherUseCustomCity = !p.weatherCustomCity.isEmpty
+            weatherCityQuery = p.weatherCustomCity
         }
         refreshLiveStatus()
         refreshAppGroups()
@@ -714,9 +750,19 @@ final class CoveSettingsStore: ObservableObject {
         fullDiskAccessGranted = controller?.messagesMonitor.probeFullDiskAccess() ?? false
         calendarGranted = DKCalendarPeekController.hasCalendarAccess()
         calendarAccessDenied = DKCalendarPeekController.isCalendarAccessDenied()
+        locationGranted = DKWeatherMonitor.hasLocationAccess()
+        locationAccessDenied = DKWeatherMonitor.isLocationAccessDenied()
         contactsGranted = controller?.messagesMonitor.hasContactsAccess ?? false
         let cnStatus = CNContactStore.authorizationStatus(for: .contacts)
         contactsAccessDenied = (cnStatus == .denied || cnStatus == .restricted)
+
+        if let wSnap = controller?.weatherMonitor.currentSnapshot {
+            let unit = DKWeatherTempUnit(rawValue: UInt32(weatherTempUnit))
+            let tempStr = DKWeatherMonitor.formattedTemperature(fromCelsius: wSnap.currentTempC, unit: unit)
+            weatherLiveSummary = "\(wSnap.cityName) · \(tempStr) \(wSnap.conditionName)"
+        } else {
+            weatherLiveSummary = "Automatic local forecast (Open-Meteo)"
+        }
 
         if let snap = controller?.nowPlayingMonitor.currentSnapshot, snap.hasVisibleMetadata {
             let right = !snap.artist.isEmpty ? snap.artist : (snap.preferredBundleIdentifier ?? "Now Playing")
@@ -760,6 +806,18 @@ final class CoveSettingsStore: ObservableObject {
         p.calendarDisplayStyle = DKCalendarDisplayStyle(rawValue: UInt32(calendarDisplayStyle))
         p.calendarShowCountdown = calendarShowCountdown
         p.calendarShowLunarDate = calendarShowLunarDate
+        p.showWeatherWidget = showWeatherWidget
+        p.weatherDisplayStyle = DKWeatherDisplayStyle(rawValue: UInt32(weatherDisplayStyle))
+        p.weatherTempUnit = DKWeatherTempUnit(rawValue: UInt32(weatherTempUnit))
+        if weatherUseCustomCity && !weatherCustomCity.isEmpty {
+            p.weatherCustomCity = weatherCustomCity
+            p.weatherCustomLatitude = weatherCustomLatitude
+            p.weatherCustomLongitude = weatherCustomLongitude
+        } else {
+            p.weatherCustomCity = ""
+            p.weatherCustomLatitude = 0.0
+            p.weatherCustomLongitude = 0.0
+        }
         p.save()
         ctrl.model.syncRunningApplications()
         ctrl.actionsDidChangeDockPreferences(ctrl.actions)
@@ -810,6 +868,100 @@ final class CoveSettingsStore: ObservableObject {
             ctrl.calendarPeekController.injectTestTodayEvents(nil)
             ctrl.calendarPeekController.dismiss(animated: true)
             ctrl.actionsDidChangeDockPreferences(ctrl.actions)
+        }
+    }
+
+    func toggleWeatherPreview(_ enabled: Bool) {
+        previewWeather = enabled
+        guard let ctrl = controller else { return }
+        if enabled {
+            if !showWeatherWidget {
+                showWeatherWidget = true
+                applyAndSave()
+            }
+            ctrl.weatherMonitor.injectTest(DKWeatherMonitor.samplePreviewSnapshot())
+            ctrl.actionsDidChangeDockPreferences(ctrl.actions)
+            if weatherDisplayStyle == Int(DKWeatherDisplayStylePopover.rawValue) {
+                ctrl.presentWeatherPeek(for: ctrl.model.tile(forBundleIdentifier: "com.apple.weather"))
+            }
+        } else {
+            ctrl.weatherMonitor.injectTest(nil)
+            ctrl.weatherPeekController.dismiss(animated: true)
+            ctrl.actionsDidChangeDockPreferences(ctrl.actions)
+        }
+        refreshLiveStatus()
+    }
+
+    func searchWeatherCity(_ query: String, immediate: Bool = false) {
+        weatherSearchWorkItem?.cancel()
+        weatherSearchWorkItem = nil
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else {
+            weatherCityResults = []
+            weatherIsSearchingCity = false
+            weatherCityDidSearchEmpty = false
+            return
+        }
+        weatherIsSearchingCity = true
+        weatherCityDidSearchEmpty = false
+        let work = DispatchWorkItem { [weak self] in
+            DKWeatherMonitor.searchCities(matchingQuery: trimmed) { [weak self] results in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if self.weatherCityQuery.trimmingCharacters(in: .whitespacesAndNewlines) != trimmed {
+                        return
+                    }
+                    self.weatherIsSearchingCity = false
+                    self.weatherCityResults = results
+                    self.weatherCityDidSearchEmpty = results.isEmpty
+                }
+            }
+        }
+        weatherSearchWorkItem = work
+        if immediate {
+            DispatchQueue.main.async(execute: work)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+        }
+    }
+
+    func selectWeatherCity(_ city: DKWeatherCityResult) {
+        weatherSearchWorkItem?.cancel()
+        weatherUseCustomCity = true
+        weatherCustomCity = city.name
+        weatherCustomLatitude = city.latitude
+        weatherCustomLongitude = city.longitude
+        weatherCityQuery = city.displayLabel
+        weatherCityResults = []
+        weatherIsSearchingCity = false
+        weatherCityDidSearchEmpty = false
+        applyAndSave()
+        refreshLiveStatus()
+    }
+
+    func selectPresetCity(name: String, label: String, latitude: Double, longitude: Double) {
+        weatherSearchWorkItem?.cancel()
+        weatherUseCustomCity = true
+        weatherCustomCity = name
+        weatherCustomLatitude = latitude
+        weatherCustomLongitude = longitude
+        weatherCityQuery = label
+        weatherCityResults = []
+        weatherIsSearchingCity = false
+        weatherCityDidSearchEmpty = false
+        applyAndSave()
+        refreshLiveStatus()
+    }
+
+    func requestLocation() {
+        DKWeatherMonitor.requestLocationAccess { [weak self] granted in
+            Task { @MainActor in
+                guard let self else { return }
+                self.refreshLiveStatus()
+                if granted {
+                    self.controller?.weatherMonitor.refreshNow()
+                }
+            }
         }
     }
 
@@ -1346,6 +1498,320 @@ private struct CoveMiniCalendarStyleThumbnail: View {
                 }
             }
         }
+    }
+}
+
+private struct CoveMiniWeatherStyleThumbnail: View {
+    let isInline: Bool
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.12, green: 0.24, blue: 0.54), Color(red: 0.08, green: 0.15, blue: 0.34)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            CoveMiniWave(crest: 0.48, trough: 0.76)
+                .fill(Color.white.opacity(0.11))
+
+            if isInline {
+                // Creative Liquid Glass Weather Dock Pill nestled inside the Dock
+                VStack {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 2.5) {
+                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                            .fill(Color(red: 0.24, green: 0.62, blue: 0.98))
+                            .frame(width: 6.5, height: 6.5)
+
+                        HStack(spacing: 2.8) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                                    .fill(LinearGradient(colors: [Color(red: 0.24, green: 0.56, blue: 0.94), Color(red: 0.14, green: 0.34, blue: 0.72)], startPoint: .top, endPoint: .bottom))
+                                Circle()
+                                    .fill(Color(red: 1.0, green: 0.82, blue: 0.24))
+                                    .frame(width: 3.2, height: 3.2)
+                                    .offset(x: 1, y: -1)
+                                Capsule()
+                                    .fill(Color.white.opacity(0.95))
+                                    .frame(width: 4.5, height: 2.4)
+                                    .offset(x: -0.6, y: 1)
+                            }
+                            .frame(width: 7.0, height: 7.0)
+
+                            RoundedRectangle(cornerRadius: 0.8)
+                                .fill(LinearGradient(colors: [Color(red: 0.98, green: 0.62, blue: 0.22), Color(red: 0.36, green: 0.84, blue: 0.72)], startPoint: .top, endPoint: .bottom))
+                                .frame(width: 1.5, height: 6.2)
+
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Capsule().fill(Color.white.opacity(0.92)).frame(width: 16, height: 1.6)
+                                Capsule().fill(Color.white.opacity(0.55)).frame(width: 12, height: 1.3)
+                            }
+                        }
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 3.2, style: .continuous)
+                                .fill(Color.white.opacity(0.24))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 3.2, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.5)
+                                )
+                        )
+
+                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                            .fill(Color(red: 0.32, green: 0.82, blue: 0.44))
+                            .frame(width: 6.5, height: 6.5)
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.white.opacity(0.22))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.5)
+                            )
+                    )
+                    .padding(.bottom, 5)
+                }
+            } else {
+                // Floating 2-column Liquid Glass Weather Popover above Dock
+                VStack(spacing: 4) {
+                    HStack(spacing: 4) {
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            HStack(spacing: 2) {
+                                Circle().fill(Color(red: 1.0, green: 0.84, blue: 0.28)).frame(width: 4.5, height: 4.5)
+                                Capsule().fill(Color.white.opacity(0.95)).frame(width: 10, height: 2.5)
+                            }
+                            HStack(spacing: 2.5) {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    Capsule().fill(Color.white.opacity(0.45)).frame(width: 4, height: 6)
+                                }
+                            }
+                        }
+                        .frame(width: 20)
+
+                        Rectangle()
+                            .fill(Color.white.opacity(0.22))
+                            .frame(width: 0.5, height: 16)
+
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            ForEach(0..<3, id: \.self) { idx in
+                                Capsule()
+                                    .fill(LinearGradient(colors: [Color(red: 0.36, green: 0.84, blue: 0.72), Color(red: 0.98, green: 0.60, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: idx == 1 ? 14 : 11, height: 1.8)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.white.opacity(0.20))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6)
+                            )
+                    )
+                    .padding(.top, 5)
+
+                    Spacer(minLength: 0)
+
+                    HStack(spacing: 3) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(Color(red: 0.24, green: 0.58, blue: 0.96))
+                            .frame(width: 5.5, height: 5.5)
+                        RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color.white.opacity(0.28))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.50), lineWidth: 0.5)
+                            )
+                    )
+                    .padding(.bottom, 3)
+                }
+            }
+        }
+    }
+}
+
+private struct CoveWeatherCitySearchCard: View {
+    @ObservedObject var store: CoveSettingsStore
+    @FocusState private var isFocused: Bool
+    @State private var hoveredID: String? = nil
+
+    private let quickCities: [(name: String, label: String, lat: Double, lon: Double)] = [
+        ("Ho Chi Minh City", "Ho Chi Minh City, Vietnam", 10.8231, 106.6297),
+        ("Hanoi", "Hanoi, Vietnam", 21.0285, 105.8542),
+        ("Tokyo", "Tokyo, Japan", 35.6762, 139.6503),
+        ("Cupertino", "Cupertino, United States", 37.3230, -122.0322),
+        ("London", "London, United Kingdom", 51.5072, -0.1276),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Native-style focusable search bar (labelsHidden fixes macOS Form(.grouped) label bug)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isFocused ? Color.accentColor : .secondary)
+
+                TextField("", text: $store.weatherCityQuery, prompt: Text("Search any city…"))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .focused($isFocused)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: store.weatherCityQuery) { _, val in
+                        store.searchWeatherCity(val, immediate: false)
+                    }
+                    .onSubmit {
+                        store.searchWeatherCity(store.weatherCityQuery, immediate: true)
+                    }
+
+                if store.weatherIsSearchingCity {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.78)
+                } else if !store.weatherCityQuery.isEmpty {
+                    Button {
+                        store.weatherCityQuery = ""
+                        store.weatherCityResults = []
+                        store.weatherCityDidSearchEmpty = false
+                        isFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isFocused ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.09),
+                        lineWidth: isFocused ? 1.2 : 0.75
+                    )
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                isFocused = true
+            }
+
+            if !store.weatherCityResults.isEmpty {
+                VStack(spacing: 2) {
+                    ForEach(store.weatherCityResults, id: \.displayLabel) { city in
+                        let rowID = "\(city.displayLabel):\(city.latitude):\(city.longitude)"
+                        let isCurrent = (!store.weatherCustomCity.isEmpty &&
+                                         store.weatherCustomCity == city.name &&
+                                         abs(store.weatherCustomLatitude - city.latitude) < 0.02)
+                        Button {
+                            store.selectWeatherCity(city)
+                            isFocused = false
+                        } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: "mappin.circle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(city.name)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    let sub = [city.admin1, city.country].compactMap { $0 }.filter { !$0.isEmpty && $0 != city.name }.joined(separator: ", ")
+                                    if !sub.isEmpty {
+                                        Text(sub)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+
+                                Spacer(minLength: 8)
+
+                                if isCurrent {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                } else {
+                                    Text(String(format: "%.1f°, %.1f°", city.latitude, city.longitude))
+                                        .font(.system(size: 10, weight: .regular).monospacedDigit())
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(hoveredID == rowID ? Color.primary.opacity(0.08) : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            hoveredID = hovering ? rowID : (hoveredID == rowID ? nil : hoveredID)
+                        }
+                    }
+                }
+                .padding(4)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.primary.opacity(0.035))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                        )
+                )
+            } else if store.weatherCityDidSearchEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                    Text("No matching cities found. Try another spelling.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 4)
+            } else {
+                // Quiet one-click quick city pills when no active search dropdown is open
+                HStack(spacing: 6) {
+                    ForEach(quickCities, id: \.name) { preset in
+                        let selected = (store.weatherCustomCity == preset.name)
+                        Button {
+                            store.selectPresetCity(name: preset.name, label: preset.label, latitude: preset.lat, longitude: preset.lon)
+                            isFocused = false
+                        } label: {
+                            Text(preset.name == "Ho Chi Minh City" ? "Ho Chi Minh" : preset.name)
+                                .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Color.white : .secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(selected ? Color.accentColor : Color.primary.opacity(0.06))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -2271,6 +2737,8 @@ struct CovePreferencesView: View {
                 messagesPage
             case .calendar:
                 calendarPage
+            case .weather:
+                weatherPage
             case .permissions:
                 permissionsPage
             case .about:
@@ -2805,6 +3273,132 @@ struct CovePreferencesView: View {
         }
     }
 
+    // MARK: - Weather Tab (Inline Liquid Glass Pill vs Hover Popover + Open-Meteo Forecast)
+
+    private var weatherPage: some View {
+        Form {
+            Section("Weather Integration") {
+                CoveSettingRow(
+                    title: "Enable Weather Widget",
+                    description: "Glance at live conditions, thermal range bar, hourly outlook, and 5-day forecast in 1:1 Liquid Glass."
+                ) {
+                    Toggle("", isOn: $store.showWeatherWidget)
+                        .labelsHidden()
+                        .onChange(of: store.showWeatherWidget) { _, _ in store.applyAndSave() }
+                }
+
+                if store.showWeatherWidget {
+                    CoveSettingRow(
+                        title: "Display Style",
+                        description: "Choose a creative Liquid Glass pill nestled right in the Dock or a floating popover when hovering Weather.app.",
+                        alignment: .top
+                    ) {
+                        HStack(spacing: 12) {
+                            CoveVisualOptionTile(
+                                title: "Hover Popover",
+                                isSelected: store.weatherDisplayStyle == Int(DKWeatherDisplayStylePopover.rawValue)
+                            ) {
+                                store.weatherDisplayStyle = Int(DKWeatherDisplayStylePopover.rawValue)
+                                store.applyAndSave()
+                            } thumbnail: {
+                                CoveMiniWeatherStyleThumbnail(isInline: false)
+                            }
+
+                            CoveVisualOptionTile(
+                                title: "Inline in Dock",
+                                isSelected: store.weatherDisplayStyle == Int(DKWeatherDisplayStyleInlineDock.rawValue)
+                            ) {
+                                store.weatherDisplayStyle = Int(DKWeatherDisplayStyleInlineDock.rawValue)
+                                store.applyAndSave()
+                            } thumbnail: {
+                                CoveMiniWeatherStyleThumbnail(isInline: true)
+                            }
+                        }
+                    }
+
+                    Text(store.weatherDisplayStyle == Int(DKWeatherDisplayStyleInlineDock.rawValue)
+                         ? "Inline in Dock pairs the native Weather.app icon and live thermal spectrum bar inside a 1:1 Liquid Glass capsule. Click the pill to expand the 2-column hourly and 5-day forecast."
+                         : "Hover Popover keeps your Dock compact and blooms the 1:1 Liquid Glass two-column Weather forecast when hovering or scrolling up on Weather.app.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if store.showWeatherWidget {
+                Section("Forecast & Location") {
+                    CoveSettingRow(
+                        title: "Temperature Unit",
+                        description: "Follows macOS regional settings on Auto, or lock explicitly to Celsius or Fahrenheit."
+                    ) {
+                        Picker("", selection: $store.weatherTempUnit) {
+                            Text("Auto").tag(Int(DKWeatherTempUnitAuto.rawValue))
+                            Text("°C").tag(Int(DKWeatherTempUnitCelsius.rawValue))
+                            Text("°F").tag(Int(DKWeatherTempUnitFahrenheit.rawValue))
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 170)
+                        .onChange(of: store.weatherTempUnit) { _, _ in
+                            store.applyAndSave()
+                            store.refreshLiveStatus()
+                        }
+                    }
+
+                    CoveSettingRow(
+                        title: "Location",
+                        description: store.weatherLiveSummary,
+                        descriptionStyle: .subtitle
+                    ) {
+                        Picker("", selection: $store.weatherUseCustomCity) {
+                            Text("Automatic").tag(false)
+                            Text("Custom City").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 190)
+                        .onChange(of: store.weatherUseCustomCity) { _, useCustom in
+                            if !useCustom {
+                                store.applyAndSave()
+                                store.refreshLiveStatus()
+                            }
+                        }
+                    }
+
+                    if store.weatherUseCustomCity {
+                        CoveWeatherCitySearchCard(store: store)
+                    }
+
+                    CoveSettingRow(
+                        title: "Preview Sample Weather on Dock",
+                        description: "Injects a sample forecast so you can inspect the Liquid Glass Dock Pill and Popover immediately."
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { store.previewWeather },
+                            set: { store.toggleWeatherPreview($0) }
+                        ))
+                        .labelsHidden()
+                    }
+                }
+            }
+
+            Section("Data Access") {
+                snapzyPermissionRow(
+                    icon: "location.fill",
+                    name: "Location Services",
+                    description: "Optional — enables exact GPS/Wi-Fi city detection. Without it, Cove detects your city automatically via IP.",
+                    granted: store.locationGranted,
+                    isRequired: false,
+                    actionTitle: (store.locationGranted || store.locationAccessDenied) ? "Open Settings" : "Grant",
+                    action: store.requestLocation
+                )
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            store.refreshLiveStatus()
+        }
+    }
+
     // MARK: - Permissions Tab (Exact Snapzy PermissionsSettingsView 1:1)
 
     private var permissionsPage: some View {
@@ -2852,6 +3446,16 @@ struct CovePreferencesView: View {
                     isRequired: false,
                     actionTitle: (store.calendarGranted || store.calendarAccessDenied) ? "Open Settings" : "Grant",
                     action: store.requestCalendar
+                )
+
+                snapzyPermissionRow(
+                    icon: "location.fill",
+                    name: "Location Services",
+                    description: "Optional — refines local city coordinates for Cove's Liquid Glass Weather Pill & Popover.",
+                    granted: store.locationGranted,
+                    isRequired: false,
+                    actionTitle: (store.locationGranted || store.locationAccessDenied) ? "Open Settings" : "Grant",
+                    action: store.requestLocation
                 )
 
                 snapzyPermissionRow(
@@ -3092,6 +3696,9 @@ public final class CoveSettingsBridge: NSObject, NSWindowDelegate {
         }
         if let store, store.previewCalendarEvents {
             store.toggleCalendarPreview(false)
+        }
+        if let store, store.previewWeather {
+            store.toggleWeatherPreview(false)
         }
         DispatchQueue.main.async { [weak self] in
             if !CoveOnboardingBridge.shared.isVisible {
