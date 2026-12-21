@@ -166,7 +166,7 @@ private struct CoveGlassWindowBackdrop: View {
     }
 }
 
-// MARK: - Snapzy 1:1 Electric Cobalt & Silk White Welcome Palette
+// MARK: - Cove Pure 2-Color Black & White Welcome Palette
 
 private struct CoveWelcomeRGB {
     var r: Double
@@ -185,18 +185,17 @@ private struct CoveWelcomeRGB {
 }
 
 private enum CoveWelcomePalette {
-    static let pureLight    = CoveWelcomeRGB(r: 0.980, g: 0.988, b: 1.000)
-    static let icePocket    = CoveWelcomeRGB(r: 0.875, g: 0.930, b: 1.000)
-    static let mistBlue     = CoveWelcomeRGB(r: 0.700, g: 0.822, b: 1.000)
-    static let skyAzure     = CoveWelcomeRGB(r: 0.460, g: 0.625, b: 1.000)
-    static let radiantAzure = CoveWelcomeRGB(r: 0.320, g: 0.490, b: 1.000)
-    static let brandAzure   = CoveWelcomeRGB(r: 0.235, g: 0.400, b: 1.000)
-    static let brandCobalt  = CoveWelcomeRGB(r: 0.165, g: 0.345, b: 1.000)
+    static let pureBlack       = CoveWelcomeRGB(r: 0.040, g: 0.040, b: 0.040)
+    static let obsidianBase    = CoveWelcomeRGB(r: 0.095, g: 0.095, b: 0.095)
+    static let charcoalMid     = CoveWelcomeRGB(r: 0.180, g: 0.180, b: 0.180)
+    static let silverMist      = CoveWelcomeRGB(r: 0.440, g: 0.440, b: 0.440)
+    static let frostSilver     = CoveWelcomeRGB(r: 0.800, g: 0.800, b: 0.800)
+    static let pureWhite       = CoveWelcomeRGB(r: 1.000, g: 1.000, b: 1.000)
 
-    static let voidDark        = Color(red: 0.014, green: 0.032, blue: 0.095)
-    static let cobaltShadow    = Color(red: 0.055, green: 0.155, blue: 0.560)
-    static let buttonHoverFill = Color(red: 0.115, green: 0.275, blue: 0.920)
-    static let buttonPressFill = Color(red: 0.088, green: 0.225, blue: 0.810)
+    static let voidDark        = Color(white: 0.04)
+    static let obsidianShadow  = Color(white: 0.02)
+    static let buttonHoverFill = Color(white: 0.16)
+    static let buttonPressFill = Color(white: 0.10)
 }
 
 // MARK: - Brand Icon Coordinate Preference Key
@@ -400,14 +399,7 @@ private struct CoveOnboardingWelcome: View {
         let opacity = 0.62 * Double(pow(1.0 - clamped, 1.5))
         return Circle()
             .strokeBorder(
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(opacity),
-                        CoveWelcomePalette.skyAzure.color.opacity(opacity * 0.85),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
+                Color.white.opacity(opacity),
                 lineWidth: 1.0
             )
             .frame(width: diameter, height: diameter)
@@ -433,7 +425,7 @@ private struct CoveOnboardingWelcome: View {
                 .foregroundStyle(Color.white.opacity(0.90))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
-                .shadow(color: CoveWelcomePalette.cobaltShadow.opacity(0.28), radius: 14, y: 3)
+                .shadow(color: CoveWelcomePalette.obsidianShadow.opacity(0.45), radius: 14, y: 3)
                 .padding(.top, 14)
                 .opacity(subtitleIn ? 1 : 0)
                 .blur(radius: reduceMotion ? 0 : (subtitleIn ? 0 : 12))
@@ -676,7 +668,7 @@ private struct CoveWelcomeHeroMarkFlightModifier: ViewModifier, Animatable {
             if markOpacity > 0.004 {
                 content
                     .frame(width: currentMarkSize, height: currentMarkSize)
-                    .shadow(color: CoveWelcomePalette.cobaltShadow.opacity(0.28 * markOpacity), radius: 16, y: 6)
+                    .shadow(color: CoveWelcomePalette.obsidianShadow.opacity(0.42 * markOpacity), radius: 16, y: 6)
                     .shadow(color: Color.white.opacity(0.24 * markOpacity), radius: 8, y: 0)
                     .blur(radius: revealBlur)
                     .scaleEffect(breatheScale)
@@ -835,8 +827,8 @@ private struct CoveWelcomeOrbAmbientAura: View, Animatable {
             Circle()
                 .fill(RadialGradient(
                     stops: [
-                        .init(color: CoveWelcomePalette.brandAzure.color.opacity(0.44 * opacity), location: 0.0),
-                        .init(color: CoveWelcomePalette.brandCobalt.color.opacity(0.20 * opacity), location: 0.46),
+                        .init(color: Color.white.opacity(0.28 * opacity), location: 0.0),
+                        .init(color: Color.white.opacity(0.10 * opacity), location: 0.48),
                         .init(color: .clear, location: 1.0),
                     ],
                     center: .center, startRadius: 0, endRadius: 320
@@ -847,8 +839,8 @@ private struct CoveWelcomeOrbAmbientAura: View, Animatable {
             Circle()
                 .fill(RadialGradient(
                     stops: [
-                        .init(color: Color(red: 0.40, green: 0.72, blue: 1.0).opacity(0.34 * opacity), location: 0.0),
-                        .init(color: CoveWelcomePalette.skyAzure.color.opacity(0.12 * opacity), location: 0.52),
+                        .init(color: Color.white.opacity(0.24 * opacity), location: 0.0),
+                        .init(color: Color.white.opacity(0.08 * opacity), location: 0.52),
                         .init(color: .clear, location: 1.0),
                     ],
                     center: .center, startRadius: 0, endRadius: 210
@@ -859,8 +851,8 @@ private struct CoveWelcomeOrbAmbientAura: View, Animatable {
             Circle()
                 .fill(RadialGradient(
                     stops: [
-                        .init(color: Color(red: 0.30, green: 0.40, blue: 1.0).opacity(0.32 * opacity), location: 0.0),
-                        .init(color: CoveWelcomePalette.radiantAzure.color.opacity(0.10 * opacity), location: 0.55),
+                        .init(color: Color.white.opacity(0.16 * opacity), location: 0.0),
+                        .init(color: Color.white.opacity(0.05 * opacity), location: 0.55),
                         .init(color: .clear, location: 1.0),
                     ],
                     center: .center, startRadius: 0, endRadius: 220
@@ -933,8 +925,11 @@ private struct CoveWelcomeOrbSwirlCore: View, Animatable {
             let p22x = 0.667 + sin(t * 1.24 + 3.1) * 0.052
             let p22y = 0.667 + cos(t * 1.38 + 2.5) * 0.052
 
-            let electricCyan = Color(red: 0.42, green: 0.78, blue: 1.00)
-            let vibrantIndigo = Color(red: 0.25, green: 0.36, blue: 1.00)
+            let white = CoveWelcomePalette.pureWhite.color
+            let frost = CoveWelcomePalette.frostSilver.color
+            let silver = CoveWelcomePalette.silverMist.color
+            let charcoal = CoveWelcomePalette.charcoalMid.color
+            let obsidian = CoveWelcomePalette.obsidianBase.color
 
             MeshGradient(
                 width: 4,
@@ -946,10 +941,10 @@ private struct CoveWelcomeOrbSwirlCore: View, Animatable {
                     [0.0, 1.0], [0.333, 1.0], [0.667, 1.0], [1.0, 1.0],
                 ],
                 colors: [
-                    CoveWelcomePalette.pureLight.color, electricCyan, CoveWelcomePalette.brandAzure.color, vibrantIndigo,
-                    CoveWelcomePalette.brandCobalt.color, CoveWelcomePalette.pureLight.color, electricCyan, CoveWelcomePalette.icePocket.color,
-                    vibrantIndigo, CoveWelcomePalette.brandAzure.color, CoveWelcomePalette.pureLight.color, CoveWelcomePalette.skyAzure.color,
-                    CoveWelcomePalette.brandCobalt.color, CoveWelcomePalette.icePocket.color, electricCyan, CoveWelcomePalette.pureLight.color,
+                    white, frost, silver, obsidian,
+                    charcoal, white, frost, silver,
+                    obsidian, silver, white, charcoal,
+                    obsidian, charcoal, frost, white,
                 ],
                 smoothsColors: true
             )
@@ -957,12 +952,11 @@ private struct CoveWelcomeOrbSwirlCore: View, Animatable {
         } else {
             AngularGradient(
                 colors: [
-                    CoveWelcomePalette.pureLight.color,
-                    Color(red: 0.42, green: 0.78, blue: 1.00),
-                    CoveWelcomePalette.brandCobalt.color,
-                    CoveWelcomePalette.icePocket.color,
-                    CoveWelcomePalette.brandAzure.color,
-                    CoveWelcomePalette.pureLight.color,
+                    CoveWelcomePalette.pureBlack.color,
+                    CoveWelcomePalette.silverMist.color,
+                    CoveWelcomePalette.pureWhite.color,
+                    CoveWelcomePalette.charcoalMid.color,
+                    CoveWelcomePalette.pureBlack.color,
                 ],
                 center: .center,
                 angle: .degrees(time * 34)
@@ -995,7 +989,7 @@ private struct CoveWelcomeOrbSwirlCore: View, Animatable {
                 control1: CGPoint(x: cx + cos(a2 - 1.1) * r * 0.82, y: cy + sin(a2 - 1.1) * r * 0.82),
                 control2: CGPoint(x: cx + cos(a2 + 1.2) * r * 0.64, y: cy + sin(a2 + 1.2) * r * 0.64)
             )
-            context.stroke(p2, with: .color(Color(red: 0.52, green: 0.86, blue: 1.0).opacity(0.62)), style: StrokeStyle(lineWidth: 22, lineCap: .round))
+            context.stroke(p2, with: .color(Color.white.opacity(0.45)), style: StrokeStyle(lineWidth: 22, lineCap: .round))
 
             let a3 = time * 1.85 + 3.4
             let highlightCenter = CGPoint(x: cx + cos(a3) * r * 0.56, y: cy + sin(a3) * r * 0.56)
@@ -1019,12 +1013,13 @@ private struct CoveWelcomeAuroraBackdrop: View {
         } else {
             LinearGradient(
                 colors: [
-                    CoveWelcomePalette.brandCobalt.color,
-                    CoveWelcomePalette.brandAzure.color,
-                    CoveWelcomePalette.skyAzure.color,
+                    Color(white: 0.96),
+                    Color(white: 0.54),
+                    Color(white: 0.14),
+                    Color(white: 0.05),
                 ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                startPoint: .top,
+                endPoint: .bottom
             )
         }
     }
@@ -1035,14 +1030,16 @@ private struct CoveWelcomeMesh5x5Backdrop: View {
     var drifts: Bool
     @State private var clock = CoveWelcomeAuroraClock()
 
-    private static let paletteRamp: [CoveWelcomeRGB] = [
-        CoveWelcomePalette.brandCobalt,
-        CoveWelcomePalette.brandAzure,
-        CoveWelcomePalette.radiantAzure,
-        CoveWelcomePalette.skyAzure,
-        CoveWelcomePalette.mistBlue,
-        CoveWelcomePalette.icePocket,
-        CoveWelcomePalette.pureLight,
+    // Pure 2-color Black & White monochrome silk gradient:
+    // luminous white skylight across the top melting smoothly into velvety obsidian black
+    // across the center and bottom so white typography & mark pop with editorial contrast.
+    private static let toneRamp: [CoveWelcomeRGB] = [
+        CoveWelcomePalette.pureWhite,
+        CoveWelcomePalette.frostSilver,
+        CoveWelcomePalette.silverMist,
+        CoveWelcomePalette.charcoalMid,
+        CoveWelcomePalette.obsidianBase,
+        CoveWelcomePalette.pureBlack,
     ]
 
     private static let bases: [SIMD2<Float>] = {
@@ -1066,8 +1063,8 @@ private struct CoveWelcomeMesh5x5Backdrop: View {
                 let isLR = (col == 0 || col == 4)
                 let isTB = (row == 0 || row == 4)
                 let phase = Float(row * 5 + col) * 0.73
-                let dx: Float = isLR ? 0 : sin(t * 0.85 + phase) * 0.030
-                let dy: Float = isTB ? 0 : cos(t * 0.74 + phase * 1.29) * 0.030
+                let dx: Float = isLR ? 0 : sin(t * 0.85 + phase) * 0.032
+                let dy: Float = isTB ? 0 : cos(t * 0.74 + phase * 1.29) * 0.032
                 result.append([base.x + dx, base.y + dy])
             }
         }
@@ -1076,34 +1073,36 @@ private struct CoveWelcomeMesh5x5Backdrop: View {
 
     static func colors(at time: TimeInterval, points: [SIMD2<Float>]) -> [Color] {
         let t = time
-        let cos1 = cos(t * 0.56), sin1 = sin(t * 0.56)
-        let cos2 = cos(-t * 0.40 + 1.4), sin2 = sin(-t * 0.40 + 1.4)
+        let cos1 = cos(t * 0.45), sin1 = sin(t * 0.45)
+        let cos2 = cos(-t * 0.33 + 1.3), sin2 = sin(-t * 0.33 + 1.3)
 
         var result: [Color] = []
         result.reserveCapacity(points.count)
         for pt in points {
-            let dx = Double(pt.x) - 0.5
-            let dy = Double(pt.y) - 0.5
-            let wave1 = sin((dx * cos1 + dy * sin1) * 2.55 + t * 1.15)
-            let wave2 = cos((dx * cos2 + dy * sin2) * 2.05 - t * 0.85 + 0.7)
-            var field = max(0.0, min(1.0, 0.46 + 0.46 * wave1 + 0.28 * wave2))
+            let x = Double(pt.x)
+            let y = Double(pt.y)
+            let dx = x - 0.5
+            let dy = y - 0.5
 
-            let nx = dx / 0.34, ny = dy / 0.24
-            let centerProximity = exp(-(nx * nx + ny * ny) * 1.25)
-            if field > 0.34 {
-                field -= (field - 0.34) * centerProximity * 0.90
-            }
-            result.append(sampleRamp(at: field))
+            // Crisp radiant white at top melting into deep pure black across the focal center & base
+            let baseY = pow(max(0.0, min(1.0, y)), 0.72)
+            let wave1 = sin((dx * cos1 + dy * sin1) * 2.4 + t * 0.80)
+            let wave2 = cos((dx * cos2 + dy * sin2) * 1.9 - t * 0.62 + 0.6)
+            let centerDarken = exp(-((dx / 0.46) * (dx / 0.46) + ((y - 0.56) / 0.30) * ((y - 0.56) / 0.30))) * 0.28
+            let radialEdge = (dx * dx) * 0.32
+            let tone = max(0.0, min(1.0, baseY * 0.94 + radialEdge + centerDarken + 0.05 * wave1 + 0.03 * wave2))
+
+            result.append(sampleTone(at: tone).color)
         }
         return result
     }
 
-    private static func sampleRamp(at t: Double) -> Color {
+    private static func sampleTone(at t: Double) -> CoveWelcomeRGB {
         let clamped = max(0.0, min(1.0, t))
-        let scaled = clamped * Double(paletteRamp.count - 1)
-        let index = min(Int(scaled), paletteRamp.count - 2)
+        let scaled = clamped * Double(toneRamp.count - 1)
+        let index = min(Int(scaled), toneRamp.count - 2)
         let frac = scaled - Double(index)
-        return CoveWelcomeRGB.mix(paletteRamp[index], paletteRamp[index + 1], frac).color
+        return CoveWelcomeRGB.mix(toneRamp[index], toneRamp[index + 1], frac)
     }
 
     var body: some View {
@@ -1138,7 +1137,7 @@ private struct CoveWelcomeFilmGrainOverlay: View {
             Image(decorative: cgImage, scale: 1.4)
                 .resizable(resizingMode: .tile)
                 .blendMode(.overlay)
-                .opacity(0.32)
+                .opacity(0.14)
         }
     }
 
@@ -1213,8 +1212,8 @@ private struct CoveWelcomeFocusWaveHeadline: View {
             }
         }
         .multilineTextAlignment(.center)
-        .shadow(color: CoveWelcomePalette.cobaltShadow.opacity(0.26), radius: 22, y: 5)
-        .shadow(color: CoveWelcomePalette.cobaltShadow.opacity(0.12), radius: 6, y: 1)
+        .shadow(color: CoveWelcomePalette.obsidianShadow.opacity(0.42), radius: 22, y: 5)
+        .shadow(color: CoveWelcomePalette.obsidianShadow.opacity(0.20), radius: 6, y: 1)
     }
 }
 
@@ -1262,7 +1261,7 @@ private struct CoveWelcomeArrowPillSurface: View {
     }
 
     private var arrowColor: Color {
-        isActive ? Color.white : CoveWelcomePalette.brandCobalt.color
+        isActive ? Color.white : CoveWelcomePalette.obsidianBase.color
     }
 
     var body: some View {
@@ -1280,7 +1279,7 @@ private struct CoveWelcomeArrowPillSurface: View {
         }
         .contentShape(shape)
         .shadow(
-            color: CoveWelcomePalette.cobaltShadow.opacity(isPressed ? 0.22 : (isHovered ? 0.30 : 0.18)),
+            color: CoveWelcomePalette.obsidianShadow.opacity(isPressed ? 0.32 : (isHovered ? 0.42 : 0.28)),
             radius: isPressed ? 5 : (isHovered ? 14 : 10),
             y: isPressed ? 2 : (isHovered ? 6 : 4)
         )
@@ -1324,7 +1323,7 @@ private struct CoveWelcomeCloseButton: View {
                     shape
                         .fill(
                             flooded
-                                ? CoveWelcomePalette.cobaltShadow.opacity(isHovered ? 0.44 : 0.22)
+                                ? CoveWelcomePalette.obsidianShadow.opacity(isHovered ? 0.56 : 0.34)
                                 : (isHovered ? CoveGlassInk.fillHover : CoveGlassInk.fillRaised)
                         )
                         .overlay(
