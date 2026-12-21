@@ -1,6 +1,7 @@
 import AppKit
 import Contacts
 import EventKit
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -656,7 +657,20 @@ final class CoveSettingsStore: ObservableObject {
         guard let model = controller?.model,
               let tile = model.tile(withIdentifier: id) else { return }
         if model.renameGroupTile(tile, toName: newName) {
-            refreshAppGroups()
+            // Update the matching snapshot in place so SwiftUI preserves group identity
+            // and TextField focus while typing, and immediately refresh the Dock tooltip.
+            if let idx = appGroups.firstIndex(where: { $0.id == id }) {
+                let old = appGroups[idx]
+                appGroups[idx] = CoveAppGroupSnapshot(
+                    id: old.id,
+                    name: tile.label.isEmpty ? newName : tile.label,
+                    styleRaw: old.styleRaw,
+                    icon: old.icon,
+                    members: old.members
+                )
+            } else {
+                refreshAppGroups()
+            }
             controller?.relayoutImmediate()
         }
     }
@@ -1106,7 +1120,7 @@ private struct CoveVisualOptionTile<Thumbnail: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
 
-    private static var thumbnailSize: CGSize { CGSize(width: 72, height: 52) }
+    private static var thumbnailSize: CGSize { CGSize(width: 86, height: 58) }
     private static var ringInset: CGFloat { 3.5 }
 
     var body: some View {
@@ -1146,22 +1160,314 @@ private struct CoveVisualOptionTile<Thumbnail: View>: View {
     }
 }
 
-private struct CoveMiniWave: Shape {
-    let crest: CGFloat
-    let trough: CGFloat
+// MARK: - 1:1 Realistic Cove Settings Mockups (Real Wallpaper + Liquid Glass)
 
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY + rect.height * trough))
-        path.addCurve(
-            to: CGPoint(x: rect.maxX, y: rect.minY + rect.height * crest),
-            control1: CGPoint(x: rect.width * 0.45, y: rect.minY + rect.height * (trough + 0.10)),
-            control2: CGPoint(x: rect.width * 0.55, y: rect.minY + rect.height * (crest - 0.12))
-        )
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.closeSubpath()
-        return path
+private final class CoveMiniDesktopWallpaperCache {
+    static let shared = CoveMiniDesktopWallpaperCache()
+    private var cachedImage: NSImage?
+    private var didAttemptLoad = false
+
+    func thumbnailImage() -> NSImage? {
+        if didAttemptLoad { return cachedImage }
+        didAttemptLoad = true
+
+        var candidateURLs: [URL] = []
+        if let screen = NSScreen.main ?? NSScreen.screens.first,
+           let url = NSWorkspace.shared.desktopImageURL(for: screen) {
+            candidateURLs.append(url)
+        }
+        candidateURLs.append(URL(fileURLWithPath: "/System/Library/Wallpapers/.default/DefaultAerial.jpg"))
+        candidateURLs.append(URL(fileURLWithPath: "/System/Library/Desktop Pictures/Sequoia.heic"))
+        candidateURLs.append(URL(fileURLWithPath: "/System/Library/Desktop Pictures/Sonoma.heic"))
+
+        for url in candidateURLs {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                continue
+            }
+            let ext = url.pathExtension.lowercased()
+            if ext == "mov" || ext == "mp4" || ext == "m4v" { continue }
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { continue }
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 220,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                cachedImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                return cachedImage
+            }
+        }
+        return nil
+    }
+}
+
+private struct CoveMiniDesktopBackdrop: View {
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                if let img = CoveMiniDesktopWallpaperCache.shared.thumbnailImage() {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else {
+                    // Atmospheric deep Tahoe twilight ocean fallback when no desktop image file is available
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.05, green: 0.14, blue: 0.24),
+                            Color(red: 0.04, green: 0.21, blue: 0.30),
+                            Color(red: 0.03, green: 0.12, blue: 0.20),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    RadialGradient(
+                        colors: [Color(red: 0.16, green: 0.44, blue: 0.56).opacity(0.45), Color.clear],
+                        center: UnitPoint(x: 0.28, y: 0.22),
+                        startRadius: 2,
+                        endRadius: 56
+                    )
+                }
+
+                // Subtle vignette so frosted Liquid Glass specular rims remain crisp on any wallpaper
+                LinearGradient(
+                    colors: [Color.black.opacity(0.06), Color.clear, Color.black.opacity(0.18)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+}
+
+private enum CoveMiniAppTheme {
+    case finder
+    case safari
+    case messages
+    case calendar
+    case weather
+    case notes
+    case mail
+    case music
+    case photos
+    case settings
+    case terminal
+    case group2x2
+    case trash
+}
+
+private struct CoveMiniAppSquircle: View {
+    let theme: CoveMiniAppTheme
+    var size: CGFloat = 7.5
+
+    var body: some View {
+        let r = max(1.4, size * 0.24)
+        let shape = RoundedRectangle(cornerRadius: r, style: .continuous)
+        ZStack {
+            iconBody(cornerRadius: r)
+            // Subtle macOS icon top sheen + hairline depth edge
+            shape
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.20), Color.clear],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                )
+            shape
+                .strokeBorder(Color.white.opacity(theme == .group2x2 ? 0.52 : 0.20), lineWidth: 0.4)
+        }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .shadow(color: Color.black.opacity(0.32), radius: 1.0, y: 0.6)
+    }
+
+    @ViewBuilder
+    private func iconBody(cornerRadius: CGFloat) -> some View {
+        switch theme {
+        case .finder:
+            HStack(spacing: 0) {
+                LinearGradient(
+                    colors: [Color(red: 0.20, green: 0.62, blue: 0.98), Color(red: 0.10, green: 0.44, blue: 0.88)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                Color(white: 0.94)
+            }
+        case .safari:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.24, green: 0.68, blue: 0.98), Color(red: 0.08, green: 0.40, blue: 0.86)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.82), lineWidth: max(0.55, size * 0.09))
+                    .padding(size * 0.18)
+            }
+        case .messages:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.34, green: 0.90, blue: 0.45), Color(red: 0.14, green: 0.72, blue: 0.28)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                Ellipse()
+                    .fill(Color.white.opacity(0.92))
+                    .frame(width: size * 0.56, height: size * 0.42)
+            }
+        case .calendar:
+            VStack(spacing: 0) {
+                Color(red: 0.95, green: 0.24, blue: 0.22)
+                    .frame(height: size * 0.30)
+                ZStack {
+                    Color(white: 0.97)
+                    RoundedRectangle(cornerRadius: 0.6)
+                        .fill(Color(white: 0.18))
+                        .frame(width: size * 0.42, height: size * 0.22)
+                }
+            }
+        case .weather:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.22, green: 0.56, blue: 0.94), Color(red: 0.12, green: 0.34, blue: 0.72)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                Circle()
+                    .fill(Color(red: 1.0, green: 0.82, blue: 0.22))
+                    .frame(width: size * 0.40, height: size * 0.40)
+                    .offset(x: size * 0.14, y: -size * 0.12)
+                Capsule()
+                    .fill(Color.white.opacity(0.94))
+                    .frame(width: size * 0.58, height: size * 0.30)
+                    .offset(x: -size * 0.08, y: size * 0.14)
+            }
+        case .notes:
+            VStack(spacing: 0) {
+                Color(red: 0.98, green: 0.78, blue: 0.16)
+                    .frame(height: size * 0.28)
+                ZStack {
+                    Color(white: 0.97)
+                    VStack(spacing: max(0.8, size * 0.14)) {
+                        Rectangle().fill(Color.black.opacity(0.14)).frame(height: 0.45)
+                        Rectangle().fill(Color.black.opacity(0.14)).frame(height: 0.45)
+                    }
+                    .padding(.horizontal, size * 0.16)
+                }
+            }
+        case .mail:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.16, green: 0.54, blue: 0.96), Color(red: 0.24, green: 0.72, blue: 0.98)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                RoundedRectangle(cornerRadius: 0.7)
+                    .fill(Color.white.opacity(0.92))
+                    .frame(width: size * 0.62, height: size * 0.42)
+            }
+        case .music:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.98, green: 0.34, blue: 0.44), Color(red: 0.90, green: 0.16, blue: 0.30)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                Circle()
+                    .fill(Color.white.opacity(0.92))
+                    .frame(width: size * 0.26, height: size * 0.26)
+                    .offset(x: -size * 0.06, y: size * 0.10)
+            }
+        case .photos:
+            ZStack {
+                Color(white: 0.97)
+                Circle()
+                    .strokeBorder(
+                        AngularGradient(
+                            colors: [
+                                Color(red: 0.98, green: 0.40, blue: 0.30),
+                                Color(red: 0.98, green: 0.78, blue: 0.22),
+                                Color(red: 0.34, green: 0.82, blue: 0.48),
+                                Color(red: 0.24, green: 0.62, blue: 0.96),
+                                Color(red: 0.70, green: 0.42, blue: 0.94),
+                                Color(red: 0.98, green: 0.40, blue: 0.30),
+                            ],
+                            center: .center
+                        ),
+                        lineWidth: max(1.1, size * 0.20)
+                    )
+                    .padding(size * 0.20)
+            }
+        case .settings:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(white: 0.64), Color(white: 0.42)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                Circle()
+                    .strokeBorder(Color(white: 0.92), lineWidth: max(0.8, size * 0.14))
+                    .padding(size * 0.24)
+            }
+        case .terminal:
+            ZStack {
+                Color(white: 0.14)
+                Capsule()
+                    .fill(Color.white.opacity(0.86))
+                    .frame(width: size * 0.36, height: max(0.7, size * 0.11))
+                    .offset(x: -size * 0.08, y: -size * 0.06)
+            }
+        case .group2x2:
+            ZStack {
+                Color(red: 0.10, green: 0.14, blue: 0.20).opacity(0.62)
+                VStack(spacing: max(0.8, size * 0.10)) {
+                    HStack(spacing: max(0.8, size * 0.10)) {
+                        RoundedRectangle(cornerRadius: 0.6).fill(Color(red: 0.22, green: 0.62, blue: 0.98)).frame(width: size * 0.30, height: size * 0.30)
+                        RoundedRectangle(cornerRadius: 0.6).fill(Color(red: 0.98, green: 0.78, blue: 0.18)).frame(width: size * 0.30, height: size * 0.30)
+                    }
+                    HStack(spacing: max(0.8, size * 0.10)) {
+                        RoundedRectangle(cornerRadius: 0.6).fill(Color(red: 0.96, green: 0.30, blue: 0.40)).frame(width: size * 0.30, height: size * 0.30)
+                        RoundedRectangle(cornerRadius: 0.6).fill(Color(red: 0.30, green: 0.84, blue: 0.44)).frame(width: size * 0.30, height: size * 0.30)
+                    }
+                }
+            }
+        case .trash:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(white: 0.82), Color(white: 0.56)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                Rectangle()
+                    .fill(Color(white: 0.38))
+                    .frame(width: size * 0.48, height: size * 0.10)
+                    .offset(y: -size * 0.22)
+            }
+        }
+    }
+}
+
+private struct CoveMiniGlassSurface: View {
+    let cornerRadius: CGFloat
+    var darkStrength: Double = 0.52
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            shape.fill(Color(red: 0.06, green: 0.10, blue: 0.16).opacity(darkStrength))
+            shape.fill(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.18), Color.white.opacity(0.05), Color.white.opacity(0.09)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.58), Color.white.opacity(0.18), Color.white.opacity(0.36)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.65
+            )
+        }
     }
 }
 
@@ -1171,77 +1477,63 @@ private struct CoveMiniDesktopPositionThumbnail: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            // Exact Snapzy PreferencesMiniWallpaper indigo wave backdrop
-            ZStack {
-                LinearGradient(
-                    colors: [Color(red: 0.17, green: 0.17, blue: 0.45), Color(red: 0.10, green: 0.12, blue: 0.55)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                CoveMiniWave(crest: 0.48, trough: 0.72)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(red: 0.36, green: 0.38, blue: 0.92), Color(red: 0.22, green: 0.26, blue: 0.85)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                CoveMiniWave(crest: 0.64, trough: 0.86)
-                    .fill(Color(red: 0.08, green: 0.12, blue: 0.70))
-                CoveMiniWave(crest: 0.64, trough: 0.86)
-                    .stroke(Color.white.opacity(0.25), lineWidth: 0.5)
-            }
+            CoveMiniDesktopBackdrop()
 
-            // Tiny macOS menu bar
+            // Subtle translucent macOS menu bar
             HStack(spacing: 3) {
-                Capsule().fill(Color.white.opacity(0.85)).frame(width: 4, height: 1.5)
-                Capsule().fill(Color.white.opacity(0.45)).frame(width: 6, height: 1.5)
+                Circle().fill(Color.white.opacity(0.88)).frame(width: 2.0, height: 2.0)
+                Capsule().fill(Color.white.opacity(0.58)).frame(width: 7, height: 1.4)
+                Capsule().fill(Color.white.opacity(0.38)).frame(width: 5, height: 1.4)
                 Spacer(minLength: 0)
-                Capsule().fill(Color.white.opacity(0.85)).frame(width: 7, height: 1.5)
+                Capsule().fill(Color.white.opacity(0.75)).frame(width: 8, height: 1.4)
             }
             .padding(.horizontal, 5)
-            .frame(height: 5)
-            .background(Color.black.opacity(0.28))
+            .frame(height: 5.5)
+            .background(Color.black.opacity(0.34))
 
-            // Frosted Dock glass pill anchored on Left / Bottom / Right
             dockOverlay
         }
     }
 
     @ViewBuilder
     private var dockOverlay: some View {
-        let barFill = Color.white.opacity(0.32)
-        let barStroke = Color.white.opacity(0.55)
-        if orientation == 1 {
+        let verticalApps: [CoveMiniAppTheme] = [.finder, .safari, .messages, .calendar]
+        let horizontalApps: [CoveMiniAppTheme] = [.finder, .safari, .messages, .calendar, .music]
+
+        if orientation == 1 || orientation == 2 {
             HStack {
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(barFill)
-                    .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(barStroke, lineWidth: 0.5))
-                    .frame(width: 7, height: 28)
-                    .padding(.leading, 3)
-                    .padding(.top, 5)
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if orientation == 2 {
-            HStack {
-                Spacer(minLength: 0)
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(barFill)
-                    .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(barStroke, lineWidth: 0.5))
-                    .frame(width: 7, height: 28)
-                    .padding(.trailing, 3)
-                    .padding(.top, 5)
+                if orientation == 2 { Spacer(minLength: 0) }
+                VStack(spacing: 2.0) {
+                    ForEach(0..<verticalApps.count, id: \.self) { idx in
+                        CoveMiniAppSquircle(theme: verticalApps[idx], size: 5.4)
+                    }
+                    Rectangle().fill(Color.white.opacity(0.28)).frame(width: 4.4, height: 0.5)
+                    CoveMiniAppSquircle(theme: .trash, size: 5.4)
+                }
+                .padding(.vertical, 2.5)
+                .padding(.horizontal, 2.2)
+                .background(CoveMiniGlassSurface(cornerRadius: 3.4, darkStrength: 0.56))
+                .shadow(color: .black.opacity(0.35), radius: 2.5, y: 1)
+                .padding(orientation == 1 ? .leading : .trailing, 3.5)
+                .padding(.top, 5)
+                if orientation == 1 { Spacer(minLength: 0) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack {
                 Spacer(minLength: 0)
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(barFill)
-                    .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(barStroke, lineWidth: 0.5))
-                    .frame(width: 44, height: 7)
-                    .padding(.bottom, 3)
+                HStack(spacing: 2.2) {
+                    ForEach(0..<horizontalApps.count, id: \.self) { idx in
+                        CoveMiniAppSquircle(theme: horizontalApps[idx], size: 5.8)
+                    }
+                    Rectangle().fill(Color.white.opacity(0.28)).frame(width: 0.5, height: 4.8)
+                    CoveMiniAppSquircle(theme: .trash, size: 5.8)
+                }
+                .padding(.horizontal, 3.2)
+                .padding(.vertical, 2.2)
+                .background(CoveMiniGlassSurface(cornerRadius: 3.6, darkStrength: 0.56))
+                .shadow(color: .black.opacity(0.35), radius: 2.5, y: 1)
+                .padding(.bottom, 3.5)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -1253,99 +1545,80 @@ private struct CoveMiniGroupStyleThumbnail: View {
 
     var body: some View {
         ZStack {
-            // Matching Snapzy indigo-cyan macOS wallpaper miniature
-            LinearGradient(
-                colors: isRadialArc
-                    ? [Color(red: 0.14, green: 0.24, blue: 0.78), Color(red: 0.22, green: 0.19, blue: 0.68)]
-                    : [Color(red: 0.18, green: 0.56, blue: 0.94), Color(red: 0.14, green: 0.32, blue: 0.80)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            CoveMiniWave(crest: 0.42, trough: 0.74)
-                .fill(Color.white.opacity(isRadialArc ? 0.08 : 0.18))
+            CoveMiniDesktopBackdrop()
 
             if isRadialArc {
-                // Curved radial fan with translucent beams + pill callout
+                // 1:1 Cove Radial Arc: razor-sharp floating squircles along a smooth circular arc (zero cartoon cone)
                 ZStack {
-                    Path { p in
-                        let origin = CGPoint(x: 34, y: 40)
-                        p.move(to: origin)
-                        p.addLine(to: CGPoint(x: 19, y: 12))
-                        p.addLine(to: CGPoint(x: 54, y: 24))
-                        p.closeSubpath()
-                    }
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.06), Color.white.opacity(0.24)],
-                            startPoint: .bottom,
-                            endPoint: .top
-                        )
+                    RadialGradient(
+                        colors: [Color.white.opacity(0.14), Color.clear],
+                        center: UnitPoint(x: 0.5, y: 0.62),
+                        startRadius: 2,
+                        endRadius: 32
                     )
 
-                    let arcSpecs: [(CGFloat, CGFloat, Double, Color)] = [
-                        (21, 13, -24, Color(red: 0.98, green: 0.84, blue: 0.26)),
-                        (31, 12, -8,  Color(red: 0.98, green: 0.56, blue: 0.14)),
-                        (41, 15, 10,  Color(red: 0.26, green: 0.84, blue: 0.36)),
-                        (49, 22, 28,  Color(red: 0.18, green: 0.68, blue: 0.98)),
-                        (53, 31, 44,  Color.white),
-                    ]
-                    ForEach(0..<arcSpecs.count, id: \.self) { idx in
-                        let s = arcSpecs[idx]
-                        RoundedRectangle(cornerRadius: 2.2, style: .continuous)
-                            .fill(s.3)
-                            .frame(width: 8, height: 8)
-                            .rotationEffect(.degrees(s.2))
-                            .position(x: s.0, y: s.1)
-                            .shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
+                    let arcThemes: [CoveMiniAppTheme] = [.safari, .notes, .music, .messages, .photos]
+                    let anglesDeg: [Double] = [-54, -27, 0, 27, 54]
+                    let cx: CGFloat = 43
+                    let cy: CGFloat = 44
+                    let radius: CGFloat = 26
+
+                    ForEach(0..<arcThemes.count, id: \.self) { idx in
+                        let rad = anglesDeg[idx] * .pi / 180.0
+                        let px = cx + CGFloat(sin(rad)) * radius
+                        let py = cy - CGFloat(cos(rad)) * radius
+                        CoveMiniAppSquircle(theme: arcThemes[idx], size: 8.6)
+                            .rotationEffect(.degrees(anglesDeg[idx] * 0.45))
+                            .position(x: px, y: py)
                     }
                 }
             } else {
-                // Compact iOS 3x3 Liquid Glass squircle with pure crisp floating icons (1:1 Image 2)
-                let iconColors: [Color] = [
-                    .white, Color(red: 0.96, green: 0.28, blue: 0.30), Color(red: 0.14, green: 0.58, blue: 0.86),
-                    Color(red: 0.22, green: 0.22, blue: 0.34), Color(red: 0.52, green: 0.24, blue: 0.86), Color(red: 0.42, green: 0.16, blue: 0.68),
-                    Color(white: 0.14), Color(red: 0.92, green: 0.44, blue: 0.24), Color(red: 0.98, green: 0.84, blue: 0.16),
+                // 1:1 Cove Glass Grid: neutral frosted Liquid Glass 3x3 container + 2-dot page indicator
+                let gridThemes: [CoveMiniAppTheme] = [
+                    .calendar, .mail, .safari,
+                    .notes, .music, .photos,
+                    .messages, .settings, .terminal,
                 ]
-                VStack(spacing: 2.5) {
-                    ForEach(0..<3, id: \.self) { row in
-                        HStack(spacing: 2.5) {
-                            ForEach(0..<3, id: \.self) { col in
-                                RoundedRectangle(cornerRadius: 2.2, style: .continuous)
-                                    .fill(iconColors[row * 3 + col])
-                                    .frame(width: 7.5, height: 7.5)
-                                    .shadow(color: .black.opacity(0.20), radius: 0.8, y: 0.5)
+                VStack(spacing: 2.4) {
+                    VStack(spacing: 2.2) {
+                        ForEach(0..<3, id: \.self) { row in
+                            HStack(spacing: 2.2) {
+                                ForEach(0..<3, id: \.self) { col in
+                                    CoveMiniAppSquircle(theme: gridThemes[row * 3 + col], size: 7.4)
+                                }
                             }
                         }
                     }
+
+                    HStack(spacing: 2.2) {
+                        Circle().fill(Color.white.opacity(0.92)).frame(width: 1.9, height: 1.9)
+                        Circle().fill(Color.white.opacity(0.35)).frame(width: 1.9, height: 1.9)
+                    }
                 }
-                .padding(3.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(red: 0.82, green: 0.46, blue: 0.94).opacity(0.45),
-                                         Color(red: 0.26, green: 0.84, blue: 0.68).opacity(0.42),
-                                         Color(red: 0.32, green: 0.52, blue: 0.98).opacity(0.45)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.75)
-                        )
-                )
-                .position(x: 36, y: 21)
+                .padding(.horizontal, 4.2)
+                .padding(.top, 3.8)
+                .padding(.bottom, 2.8)
+                .background(CoveMiniGlassSurface(cornerRadius: 7.0, darkStrength: 0.56))
+                .shadow(color: .black.opacity(0.38), radius: 4, y: 2)
+                .position(x: 43, y: 22.5)
             }
 
-            // Miniature Liquid Glass Dock bar at bottom
+            // 1:1 Miniature Cove Liquid Glass Dock bar with centered 2x2 App Group tile
             VStack {
                 Spacer(minLength: 0)
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(Color.white.opacity(0.32))
-                    .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(Color.white.opacity(0.55), lineWidth: 0.5))
-                    .frame(width: 44, height: 6.5)
-                    .padding(.bottom, 2.5)
+                HStack(spacing: 2.4) {
+                    CoveMiniAppSquircle(theme: .finder, size: 5.8)
+                    CoveMiniAppSquircle(theme: .safari, size: 5.8)
+                    CoveMiniAppSquircle(theme: .group2x2, size: 6.4)
+                    CoveMiniAppSquircle(theme: .messages, size: 5.8)
+                    Rectangle().fill(Color.white.opacity(0.28)).frame(width: 0.5, height: 4.8)
+                    CoveMiniAppSquircle(theme: .trash, size: 5.8)
+                }
+                .padding(.horizontal, 3.6)
+                .padding(.vertical, 2.2)
+                .background(CoveMiniGlassSurface(cornerRadius: 3.6, darkStrength: 0.56))
+                .shadow(color: .black.opacity(0.35), radius: 2.5, y: 1)
+                .padding(.bottom, 3.0)
             }
         }
     }
@@ -1356,146 +1629,111 @@ private struct CoveMiniCalendarStyleThumbnail: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.14, green: 0.22, blue: 0.56), Color(red: 0.08, green: 0.14, blue: 0.36)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            CoveMiniWave(crest: 0.50, trough: 0.78)
-                .fill(Color.white.opacity(0.10))
+            CoveMiniDesktopBackdrop()
 
             if isInline {
-                // Inline Liquid Glass Calendar capsule directly inside the Dock bar
+                // 1:1 Inline Liquid Glass Calendar capsule directly inside Cove's Dock bar
                 VStack {
                     Spacer(minLength: 0)
-                    HStack(spacing: 2.5) {
-                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
-                            .fill(Color(red: 0.24, green: 0.62, blue: 0.98))
-                            .frame(width: 6.5, height: 6.5)
-                        // Expanded inline Calendar capsule wrapping red-header Calendar icon + event text lines
-                        HStack(spacing: 3) {
-                            VStack(spacing: 0) {
-                                Rectangle().fill(Color(red: 1.0, green: 0.27, blue: 0.23)).frame(height: 2.2)
-                                Rectangle().fill(Color.white).frame(height: 4.3)
-                            }
-                            .frame(width: 6.5, height: 6.5)
-                            .clipShape(RoundedRectangle(cornerRadius: 1.6, style: .continuous))
+                    HStack(spacing: 2.8) {
+                        CoveMiniAppSquircle(theme: .finder, size: 7.4)
 
-                            RoundedRectangle(cornerRadius: 0.8)
-                                .fill(Color(red: 0.12, green: 0.60, blue: 1.0))
-                                .frame(width: 1.4, height: 6.0)
+                        // Nested 1:1 Liquid Glass Calendar capsule
+                        HStack(spacing: 3.2) {
+                            CoveMiniAppSquircle(theme: .calendar, size: 7.8)
 
-                            VStack(alignment: .leading, spacing: 1.5) {
-                                Capsule().fill(Color.white.opacity(0.92)).frame(width: 16, height: 1.6)
-                                Capsule().fill(Color(red: 1.0, green: 0.36, blue: 0.32)).frame(width: 11, height: 1.3)
+                            HStack(spacing: 2.4) {
+                                Capsule()
+                                    .fill(Color(red: 0.12, green: 0.58, blue: 1.0))
+                                    .frame(width: 1.5, height: 7.4)
+                                VStack(alignment: .leading, spacing: 1.8) {
+                                    Capsule().fill(Color.white.opacity(0.94)).frame(width: 19, height: 1.7)
+                                    Capsule().fill(Color.white.opacity(0.50)).frame(width: 13, height: 1.3)
+                                }
                             }
-                        }
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 3.2, style: .continuous)
-                                .fill(Color.white.opacity(0.24))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 3.2, style: .continuous)
-                                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.5)
-                                )
-                        )
-                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
-                            .fill(Color(red: 0.32, green: 0.82, blue: 0.44))
-                            .frame(width: 6.5, height: 6.5)
-                    }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.white.opacity(0.22))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.5)
+                            .padding(.horizontal, 3.2)
+                            .padding(.vertical, 1.8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 3.0, style: .continuous)
+                                    .fill(Color.white.opacity(0.08))
                             )
-                    )
-                    .padding(.bottom, 5)
+                        }
+                        .padding(.leading, 2.2)
+                        .padding(.trailing, 2.6)
+                        .padding(.vertical, 2.0)
+                        .background(CoveMiniGlassSurface(cornerRadius: 4.4, darkStrength: 0.44))
+
+                        CoveMiniAppSquircle(theme: .notes, size: 7.4)
+                    }
+                    .padding(.horizontal, 3.8)
+                    .padding(.vertical, 2.6)
+                    .background(CoveMiniGlassSurface(cornerRadius: 5.4, darkStrength: 0.56))
+                    .shadow(color: .black.opacity(0.38), radius: 3.5, y: 1.5)
+                    .padding(.bottom, 6.0)
                 }
             } else {
-                // Floating 2-zone Liquid Glass Calendar Quick-Peek popover above Dock Calendar icon
-                VStack(spacing: 4) {
-                    HStack(spacing: 4) {
+                // 1:1 Floating 2-column Liquid Glass Calendar Quick-Peek popover above Dock
+                VStack(spacing: 0) {
+                    HStack(spacing: 4.5) {
                         // Left mini month grid
-                        VStack(spacing: 2) {
-                            HStack(spacing: 1.5) {
-                                Capsule().fill(Color(red: 1.0, green: 0.32, blue: 0.28)).frame(width: 10, height: 1.8)
+                        VStack(spacing: 2.2) {
+                            HStack(spacing: 0) {
+                                Capsule().fill(Color(red: 0.98, green: 0.30, blue: 0.26)).frame(width: 11, height: 1.8)
                                 Spacer(minLength: 0)
                             }
                             ForEach(0..<3, id: \.self) { row in
-                                HStack(spacing: 2) {
+                                HStack(spacing: 2.4) {
                                     ForEach(0..<4, id: \.self) { col in
                                         Circle()
-                                            .fill((row == 1 && col == 2) ? Color(red: 1.0, green: 0.27, blue: 0.23) : Color.white.opacity(0.55))
+                                            .fill((row == 1 && col == 2) ? Color(red: 0.98, green: 0.28, blue: 0.24) : Color.white.opacity(0.54))
                                             .frame(width: 2.5, height: 2.5)
                                     }
                                 }
                             }
                         }
-                        .frame(width: 19)
+                        .frame(width: 21)
 
                         Rectangle()
-                            .fill(Color.white.opacity(0.22))
-                            .frame(width: 0.5, height: 16)
+                            .fill(Color.white.opacity(0.20))
+                            .frame(width: 0.5, height: 19)
 
-                        // Right agenda bars
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 2) {
-                                Capsule().fill(Color(red: 0.16, green: 0.62, blue: 1.0)).frame(width: 1.5, height: 5)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Capsule().fill(Color.white.opacity(0.90)).frame(width: 12, height: 1.5)
-                                    Capsule().fill(Color.white.opacity(0.45)).frame(width: 8, height: 1.2)
+                        // Right upcoming agenda rows
+                        VStack(alignment: .leading, spacing: 3.5) {
+                            HStack(spacing: 2.4) {
+                                Capsule().fill(Color(red: 0.16, green: 0.60, blue: 1.0)).frame(width: 1.5, height: 6.2)
+                                VStack(alignment: .leading, spacing: 1.4) {
+                                    Capsule().fill(Color.white.opacity(0.92)).frame(width: 17, height: 1.6)
+                                    Capsule().fill(Color.white.opacity(0.46)).frame(width: 11, height: 1.2)
                                 }
                             }
-                            HStack(spacing: 2) {
-                                Capsule().fill(Color(red: 0.24, green: 0.82, blue: 0.44)).frame(width: 1.5, height: 5)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Capsule().fill(Color.white.opacity(0.85)).frame(width: 10, height: 1.5)
-                                    Capsule().fill(Color.white.opacity(0.45)).frame(width: 7, height: 1.2)
+                            HStack(spacing: 2.4) {
+                                Capsule().fill(Color(red: 0.24, green: 0.82, blue: 0.44)).frame(width: 1.5, height: 6.2)
+                                VStack(alignment: .leading, spacing: 1.4) {
+                                    Capsule().fill(Color.white.opacity(0.86)).frame(width: 14, height: 1.6)
+                                    Capsule().fill(Color.white.opacity(0.42)).frame(width: 9, height: 1.2)
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.white.opacity(0.20))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6)
-                            )
-                    )
-                    .padding(.top, 5)
+                    .padding(.horizontal, 6.0)
+                    .padding(.vertical, 5.0)
+                    .background(CoveMiniGlassSurface(cornerRadius: 6.8, darkStrength: 0.58))
+                    .shadow(color: .black.opacity(0.40), radius: 4, y: 2)
+                    .padding(.top, 6.0)
 
                     Spacer(minLength: 0)
 
-                    // Bottom Dock strip with highlighted Calendar icon
-                    HStack(spacing: 3) {
-                        RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
-                        VStack(spacing: 0) {
-                            Rectangle().fill(Color(red: 1.0, green: 0.27, blue: 0.23)).frame(height: 1.8)
-                            Rectangle().fill(Color.white).frame(height: 3.4)
-                        }
-                        .frame(width: 5.5, height: 5.2)
-                        .clipShape(RoundedRectangle(cornerRadius: 1.4, style: .continuous))
-                        RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
+                    HStack(spacing: 2.6) {
+                        CoveMiniAppSquircle(theme: .finder, size: 5.8)
+                        CoveMiniAppSquircle(theme: .calendar, size: 6.4)
+                        CoveMiniAppSquircle(theme: .messages, size: 5.8)
+                        Rectangle().fill(Color.white.opacity(0.28)).frame(width: 0.5, height: 4.8)
+                        CoveMiniAppSquircle(theme: .trash, size: 5.8)
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(Color.white.opacity(0.28))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.50), lineWidth: 0.5)
-                            )
-                    )
-                    .padding(.bottom, 3)
+                    .padding(.horizontal, 3.8)
+                    .padding(.vertical, 2.2)
+                    .background(CoveMiniGlassSurface(cornerRadius: 3.6, darkStrength: 0.56))
+                    .padding(.bottom, 3.0)
                 }
             }
         }
@@ -1507,135 +1745,116 @@ private struct CoveMiniWeatherStyleThumbnail: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.12, green: 0.24, blue: 0.54), Color(red: 0.08, green: 0.15, blue: 0.34)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            CoveMiniWave(crest: 0.48, trough: 0.76)
-                .fill(Color.white.opacity(0.11))
+            CoveMiniDesktopBackdrop()
 
             if isInline {
-                // Creative Liquid Glass Weather Dock Pill nestled inside the Dock
+                // 1:1 Inline Liquid Glass Weather capsule with Weather.app icon + thermal spectrum bar
                 VStack {
                     Spacer(minLength: 0)
-                    HStack(spacing: 2.5) {
-                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
-                            .fill(Color(red: 0.24, green: 0.62, blue: 0.98))
-                            .frame(width: 6.5, height: 6.5)
+                    HStack(spacing: 2.8) {
+                        CoveMiniAppSquircle(theme: .finder, size: 7.4)
 
-                        HStack(spacing: 2.8) {
+                        HStack(spacing: 3.0) {
+                            CoveMiniAppSquircle(theme: .weather, size: 7.8)
+
                             ZStack {
-                                RoundedRectangle(cornerRadius: 1.8, style: .continuous)
-                                    .fill(LinearGradient(colors: [Color(red: 0.24, green: 0.56, blue: 0.94), Color(red: 0.14, green: 0.34, blue: 0.72)], startPoint: .top, endPoint: .bottom))
-                                Circle()
-                                    .fill(Color(red: 1.0, green: 0.82, blue: 0.24))
-                                    .frame(width: 3.2, height: 3.2)
-                                    .offset(x: 1, y: -1)
                                 Capsule()
-                                    .fill(Color.white.opacity(0.95))
-                                    .frame(width: 4.5, height: 2.4)
-                                    .offset(x: -0.6, y: 1)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color(red: 0.98, green: 0.58, blue: 0.18), Color(red: 0.34, green: 0.84, blue: 0.72)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                    .frame(width: 1.8, height: 7.6)
+                                Circle()
+                                    .fill(Color.white)
+                                    .frame(width: 2.5, height: 2.5)
+                                    .offset(y: -1.4)
                             }
-                            .frame(width: 7.0, height: 7.0)
 
-                            RoundedRectangle(cornerRadius: 0.8)
-                                .fill(LinearGradient(colors: [Color(red: 0.98, green: 0.62, blue: 0.22), Color(red: 0.36, green: 0.84, blue: 0.72)], startPoint: .top, endPoint: .bottom))
-                                .frame(width: 1.5, height: 6.2)
-
-                            VStack(alignment: .leading, spacing: 1.5) {
-                                Capsule().fill(Color.white.opacity(0.92)).frame(width: 16, height: 1.6)
-                                Capsule().fill(Color.white.opacity(0.55)).frame(width: 12, height: 1.3)
+                            VStack(alignment: .leading, spacing: 1.8) {
+                                Capsule().fill(Color.white.opacity(0.94)).frame(width: 19, height: 1.7)
+                                Capsule().fill(Color.white.opacity(0.52)).frame(width: 14, height: 1.3)
                             }
                         }
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 3.2, style: .continuous)
-                                .fill(Color.white.opacity(0.24))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 3.2, style: .continuous)
-                                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.5)
-                                )
-                        )
+                        .padding(.horizontal, 3.0)
+                        .padding(.vertical, 2.0)
+                        .background(CoveMiniGlassSurface(cornerRadius: 4.4, darkStrength: 0.44))
 
-                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
-                            .fill(Color(red: 0.32, green: 0.82, blue: 0.44))
-                            .frame(width: 6.5, height: 6.5)
+                        CoveMiniAppSquircle(theme: .messages, size: 7.4)
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.white.opacity(0.22))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.5)
-                            )
-                    )
-                    .padding(.bottom, 5)
+                    .padding(.horizontal, 3.8)
+                    .padding(.vertical, 2.6)
+                    .background(CoveMiniGlassSurface(cornerRadius: 5.4, darkStrength: 0.56))
+                    .shadow(color: .black.opacity(0.38), radius: 3.5, y: 1.5)
+                    .padding(.bottom, 6.0)
                 }
             } else {
-                // Floating 2-column Liquid Glass Weather Popover above Dock
-                VStack(spacing: 4) {
-                    HStack(spacing: 4) {
-                        VStack(alignment: .leading, spacing: 2.5) {
-                            HStack(spacing: 2) {
-                                Circle().fill(Color(red: 1.0, green: 0.84, blue: 0.28)).frame(width: 4.5, height: 4.5)
-                                Capsule().fill(Color.white.opacity(0.95)).frame(width: 10, height: 2.5)
-                            }
+                // 1:1 Floating 2-column Liquid Glass Weather popover above Dock
+                VStack(spacing: 0) {
+                    HStack(spacing: 4.5) {
+                        VStack(alignment: .leading, spacing: 3.0) {
                             HStack(spacing: 2.5) {
+                                Circle()
+                                    .fill(Color(red: 1.0, green: 0.82, blue: 0.24))
+                                    .frame(width: 4.8, height: 4.8)
+                                Capsule().fill(Color.white.opacity(0.94)).frame(width: 12, height: 2.5)
+                            }
+                            HStack(spacing: 2.4) {
                                 ForEach(0..<3, id: \.self) { _ in
-                                    Capsule().fill(Color.white.opacity(0.45)).frame(width: 4, height: 6)
+                                    RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                                        .fill(Color.white.opacity(0.16))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                                                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.4)
+                                        )
+                                        .frame(width: 5.5, height: 8.5)
                                 }
                             }
                         }
-                        .frame(width: 20)
+                        .frame(width: 22)
 
                         Rectangle()
-                            .fill(Color.white.opacity(0.22))
-                            .frame(width: 0.5, height: 16)
+                            .fill(Color.white.opacity(0.20))
+                            .frame(width: 0.5, height: 19)
 
-                        VStack(alignment: .leading, spacing: 2.5) {
+                        VStack(alignment: .leading, spacing: 3.6) {
                             ForEach(0..<3, id: \.self) { idx in
-                                Capsule()
-                                    .fill(LinearGradient(colors: [Color(red: 0.36, green: 0.84, blue: 0.72), Color(red: 0.98, green: 0.60, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
-                                    .frame(width: idx == 1 ? 14 : 11, height: 1.8)
+                                HStack(spacing: 2.2) {
+                                    Circle().fill(Color.white.opacity(0.55)).frame(width: 2.0, height: 2.0)
+                                    Capsule()
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [Color(red: 0.34, green: 0.84, blue: 0.72), Color(red: 0.98, green: 0.58, blue: 0.22)],
+                                                startPoint: .leading,
+                                                endPoint: .trailing
+                                            )
+                                        )
+                                        .frame(width: idx == 1 ? 16 : 13, height: 2.0)
+                                }
                             }
                         }
                     }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.white.opacity(0.20))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6)
-                            )
-                    )
-                    .padding(.top, 5)
+                    .padding(.horizontal, 6.0)
+                    .padding(.vertical, 5.0)
+                    .background(CoveMiniGlassSurface(cornerRadius: 6.8, darkStrength: 0.58))
+                    .shadow(color: .black.opacity(0.40), radius: 4, y: 2)
+                    .padding(.top, 6.0)
 
                     Spacer(minLength: 0)
 
-                    HStack(spacing: 3) {
-                        RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(Color(red: 0.24, green: 0.58, blue: 0.96))
-                            .frame(width: 5.5, height: 5.5)
-                        RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
+                    HStack(spacing: 2.6) {
+                        CoveMiniAppSquircle(theme: .finder, size: 5.8)
+                        CoveMiniAppSquircle(theme: .weather, size: 6.4)
+                        CoveMiniAppSquircle(theme: .messages, size: 5.8)
+                        Rectangle().fill(Color.white.opacity(0.28)).frame(width: 0.5, height: 4.8)
+                        CoveMiniAppSquircle(theme: .trash, size: 5.8)
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(Color.white.opacity(0.28))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.50), lineWidth: 0.5)
-                            )
-                    )
-                    .padding(.bottom, 3)
+                    .padding(.horizontal, 3.8)
+                    .padding(.vertical, 2.2)
+                    .background(CoveMiniGlassSurface(cornerRadius: 3.6, darkStrength: 0.56))
+                    .padding(.bottom, 3.0)
                 }
             }
         }
@@ -1816,11 +2035,109 @@ private struct CoveWeatherCitySearchCard: View {
     }
 }
 
+private struct CoveAppGroupMemberRow: View {
+    let member: CoveAppGroupMemberSnapshot
+    let totalCount: Int
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onMoveToDock: () -> Void
+    let onRemove: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            let appImg = member.path.isEmpty ? nil : NSWorkspace.shared.icon(forFile: member.path)
+            if let appImg {
+                Image(nsImage: appImg)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 22, height: 22)
+            } else {
+                Image(systemName: "app.fill")
+                    .font(.system(size: 16))
+                    .frame(width: 22, height: 22)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(member.label)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 2) {
+                rowIconButton(
+                    systemName: "chevron.up",
+                    help: "Move Up",
+                    disabled: member.index == 0,
+                    action: onMoveUp
+                )
+                rowIconButton(
+                    systemName: "chevron.down",
+                    help: "Move Down",
+                    disabled: member.index + 1 >= totalCount,
+                    action: onMoveDown
+                )
+                rowIconButton(
+                    systemName: "arrow.up.right",
+                    help: "Move Out to Dock",
+                    disabled: false,
+                    action: onMoveToDock
+                )
+                rowIconButton(
+                    systemName: "xmark",
+                    help: "Remove from Group",
+                    disabled: false,
+                    destructive: true,
+                    action: onRemove
+                )
+            }
+            .opacity(isHovering ? 1.0 : 0.42)
+            .animation(.easeOut(duration: 0.12), value: isHovering)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovering ? Color.primary.opacity(0.055) : Color.clear)
+                .padding(.horizontal, 4)
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+    }
+
+    private func rowIconButton(
+        systemName: String,
+        help: String,
+        disabled: Bool,
+        destructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(destructive && isHovering ? Color.red.opacity(0.85) : Color.secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.28 : 1.0)
+        .help(help)
+    }
+}
+
 private struct CoveAppGroupEditorCard: View {
     let group: CoveAppGroupSnapshot
     @ObservedObject var store: CoveSettingsStore
     @State private var draftName: String
     @State private var isExpanded: Bool = true
+    @State private var isHeaderHovering: Bool = false
+    @FocusState private var isNameFocused: Bool
 
     init(group: CoveAppGroupSnapshot, store: CoveSettingsStore) {
         self.group = group
@@ -1828,34 +2145,93 @@ private struct CoveAppGroupEditorCard: View {
         _draftName = State(initialValue: group.name)
     }
 
+    private var memberPages: [[CoveAppGroupMemberSnapshot]] {
+        let pageSize = max(1, Int(DK_APP_GROUP_PAGE_SIZE))
+        guard !group.members.isEmpty else { return [] }
+        return stride(from: 0, to: group.members.count, by: pageSize).map { start in
+            let end = min(start + pageSize, group.members.count)
+            return Array(group.members[start..<end])
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
+            // Clean native header with inline editable group name pill (labelsHidden fixes Form label split)
+            HStack(spacing: 12) {
                 if let img = group.icon {
                     Image(nsImage: img)
                         .resizable()
                         .interpolation(.high)
                         .scaledToFit()
-                        .frame(width: 36, height: 36)
+                        .frame(width: 40, height: 40)
+                        .shadow(color: Color.black.opacity(0.18), radius: 3, y: 1)
                 } else {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(Color.primary.opacity(0.08))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 40, height: 40)
                         .overlay(Image(systemName: "square.grid.2x2").foregroundStyle(.secondary))
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    TextField("Group Name", text: $draftName)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .onSubmit { commitRename() }
-                        .onChange(of: group.name) { _, newVal in
-                            if draftName != newVal { draftName = newVal }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        TextField("", text: $draftName, prompt: Text("Group Name"))
+                            .labelsHidden()
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .focused($isNameFocused)
+                            .onChange(of: draftName) { _, newValue in
+                                commitRenameLive(newValue)
+                            }
+                            .onSubmit {
+                                commitRenameFinal()
+                                isNameFocused = false
+                            }
+                            .onChange(of: isNameFocused) { _, focused in
+                                if !focused { commitRenameFinal() }
+                            }
+                            .onChange(of: group.name) { _, newVal in
+                                if !isNameFocused && draftName != newVal {
+                                    draftName = newVal
+                                }
+                            }
+
+                        if !isNameFocused {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                                .opacity(isHeaderHovering ? 0.92 : 0.45)
                         }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(
+                                isNameFocused
+                                    ? Color.primary.opacity(0.085)
+                                    : (isHeaderHovering ? Color.primary.opacity(0.055) : Color.primary.opacity(0.03))
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(
+                                isNameFocused
+                                    ? Color.accentColor.opacity(0.75)
+                                    : (isHeaderHovering ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06)),
+                                lineWidth: isNameFocused ? 1.2 : 0.5
+                            )
+                    )
+                    .frame(maxWidth: 196, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        isNameFocused = true
+                    }
+                    .help("Click to rename this App Group. Shown in the Dock hover tooltip.")
 
                     Text("\(group.members.count) \(group.members.count == 1 ? "app" : "apps") · \(group.pageCount) \(group.pageCount == 1 ? "page" : "pages")")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .padding(.leading, 8)
                 }
 
                 Spacer(minLength: 8)
@@ -1870,7 +2246,7 @@ private struct CoveAppGroupEditorCard: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .frame(width: 108)
+                .frame(width: 106)
                 .controlSize(.small)
 
                 Button {
@@ -1910,98 +2286,94 @@ private struct CoveAppGroupEditorCard: View {
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) { isExpanded.toggle() }
                 } label: {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-            .onDisappear { commitRename() }
+            .onHover { isHeaderHovering = $0 }
+            .onDisappear { commitRenameFinal() }
 
             if isExpanded {
-                VStack(spacing: 4) {
-                    ForEach(group.members) { member in
-                        HStack(spacing: 8) {
-                            let appImg = member.path.isEmpty ? nil : NSWorkspace.shared.icon(forFile: member.path)
-                            if let appImg {
-                                Image(nsImage: appImg)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .frame(width: 20, height: 20)
-                            } else {
-                                Image(systemName: "app.fill")
-                                    .frame(width: 20, height: 20)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Text(member.label)
-                                .font(.system(size: 12.5))
-                                .lineLimit(1)
-
-                            if group.pageCount > 1 {
-                                let pg = (member.index / Int(DK_APP_GROUP_PAGE_SIZE)) + 1
-                                Text("Page \(pg)")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Capsule().fill(Color.primary.opacity(0.06)))
-                            }
-
-                            Spacer(minLength: 6)
-
-                            Button {
-                                store.moveApp(inGroupID: group.id, fromIndex: member.index, toIndex: max(0, member.index - 1))
-                            } label: {
-                                Image(systemName: "chevron.up")
-                                    .font(.system(size: 10))
-                            }
-                            .buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 10) {
+                    if memberPages.isEmpty {
+                        Text("No apps in this group yet. Add an app below or drag icons onto this group on the Dock.")
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                            .disabled(member.index == 0)
-                            .help("Move Up")
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color.primary.opacity(0.03))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                                    )
+                            )
+                    } else {
+                        ForEach(Array(memberPages.enumerated()), id: \.offset) { pageIdx, pageMembers in
+                            VStack(alignment: .leading, spacing: 5) {
+                                if memberPages.count > 1 {
+                                    HStack {
+                                        Text("PAGE \(pageIdx + 1)")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .tracking(0.4)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(pageMembers.count) / \(Int(DK_APP_GROUP_PAGE_SIZE))")
+                                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .padding(.horizontal, 4)
+                                }
 
-                            Button {
-                                store.moveApp(inGroupID: group.id, fromIndex: member.index, toIndex: min(group.members.count - 1, member.index + 1))
-                            } label: {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 10))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .disabled(member.index + 1 >= group.members.count)
-                            .help("Move Down")
+                                VStack(spacing: 0) {
+                                    ForEach(Array(pageMembers.enumerated()), id: \.element.id) { rowIdx, member in
+                                        CoveAppGroupMemberRow(
+                                            member: member,
+                                            totalCount: group.members.count,
+                                            onMoveUp: {
+                                                store.moveApp(inGroupID: group.id, fromIndex: member.index, toIndex: max(0, member.index - 1))
+                                            },
+                                            onMoveDown: {
+                                                store.moveApp(inGroupID: group.id, fromIndex: member.index, toIndex: min(group.members.count - 1, member.index + 1))
+                                            },
+                                            onMoveToDock: {
+                                                store.removeApp(atIndex: member.index, fromGroupID: group.id, pinBackToDock: true)
+                                            },
+                                            onRemove: {
+                                                store.removeApp(atIndex: member.index, fromGroupID: group.id, pinBackToDock: false)
+                                            }
+                                        )
 
-                            Button {
-                                store.removeApp(atIndex: member.index, fromGroupID: group.id, pinBackToDock: true)
-                            } label: {
-                                Image(systemName: "arrow.up.right.square")
-                                    .font(.system(size: 11))
+                                        if rowIdx + 1 < pageMembers.count {
+                                            Rectangle()
+                                                .fill(Color.primary.opacity(0.065))
+                                                .frame(height: 0.5)
+                                                .padding(.leading, 42)
+                                                .padding(.trailing, 10)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(Color.primary.opacity(0.032))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.5)
+                                        )
+                                )
                             }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .help("Move Out to Dock")
-
-                            Button {
-                                store.removeApp(atIndex: member.index, fromGroupID: group.id, pinBackToDock: false)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .help("Remove from Group")
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.primary.opacity(0.03))
-                        )
                     }
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         Menu {
                             ForEach(availableApps) { app in
                                 Button(app.name) {
@@ -2013,11 +2385,17 @@ private struct CoveAppGroupEditorCard: View {
                                 store.pickAppFromDiskAndAdd(toGroupID: group.id)
                             }
                         } label: {
-                            Label("Add App", systemImage: "plus.circle")
+                            Label("Add App", systemImage: "plus")
                                 .font(.system(size: 11.5, weight: .medium))
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.055))
+                        )
 
                         Spacer()
 
@@ -2025,15 +2403,14 @@ private struct CoveAppGroupEditorCard: View {
                             store.ungroupApps(groupID: group.id)
                         }
                         .buttonStyle(.borderless)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.secondary)
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 2)
                 }
-                .padding(.leading, 4)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
     }
 
     private var availableApps: [CoveInstalledAppOption] {
@@ -2041,9 +2418,18 @@ private struct CoveAppGroupEditorCard: View {
         return store.installedApps.filter { !existing.contains($0.path.lowercased()) }
     }
 
-    private func commitRename() {
-        let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func commitRenameLive(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty && trimmed != group.name {
+            store.renameAppGroup(id: group.id, to: trimmed)
+        }
+    }
+
+    private func commitRenameFinal() {
+        let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            draftName = group.name
+        } else if trimmed != group.name {
             store.renameAppGroup(id: group.id, to: trimmed)
         }
     }
@@ -3655,7 +4041,9 @@ public final class CoveSettingsBridge: NSObject, NSWindowDelegate {
         win.level = .normal
         win.collectionBehavior = [.managed, .participatesInCycle, .fullScreenAuxiliary]
         win.contentMinSize = Self.minimumContentSize
-        win.titlebarAppearsTransparent = true
+        win.titlebarAppearsTransparent = false
+        win.toolbarStyle = .unified
+        win.titlebarSeparatorStyle = .automatic
         win.contentView = NSHostingView(rootView: CovePreferencesView(store: store))
         return win
     }
