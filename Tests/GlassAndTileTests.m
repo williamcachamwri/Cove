@@ -2176,6 +2176,170 @@ int main(int argc, const char *argv[]) {
                     printf("  Anti-ping-pong drag reorder, Calendar/Messages cross-separator move & live Recents toggle tests passed\n");
                 }
 
+                // 31. Dock-Anchored Liquid Glass Bezel HUD (Unified Path, Rolling Digits, Sun/Speaker Motion, Click-Through & Auto-Dismiss)
+                {
+                    // 31a. Unified Dock + Inverted-Notch Ear CGPath geometry & standalone bottom-bezel path
+                    CGPathRef fusedPath = [DKGlassFloorView createUnifiedDockPathForSize:CGSizeMake(600.0, 96.0)
+                                                                              dockHeight:60.0
+                                                                        dockCornerRadius:22.0
+                                                                              earCenterX:300.0
+                                                                                earWidth:292.0
+                                                                               earHeight:36.0
+                                                                         earCornerRadius:13.0
+                                                                         earFilletRadius:13.0];
+                    assert(fusedPath != NULL);
+                    CGRect fusedBox = CGPathGetBoundingBox(fusedPath);
+                    assert(fabs(fusedBox.size.width - 600.0) < 0.5);
+                    assert(fabs(fusedBox.size.height - 96.0) < 0.5);
+                    CGPathRelease(fusedPath);
+
+                    CGPathRef flatPath = [DKGlassFloorView createUnifiedDockPathForSize:CGSizeMake(600.0, 60.0)
+                                                                             dockHeight:60.0
+                                                                       dockCornerRadius:22.0
+                                                                             earCenterX:300.0
+                                                                               earWidth:292.0
+                                                                              earHeight:0.0
+                                                                        earCornerRadius:13.0
+                                                                        earFilletRadius:13.0];
+                    assert(flatPath != NULL);
+                    CGRect flatBox = CGPathGetBoundingBox(flatPath);
+                    assert(fabs(flatBox.size.height - 60.0) < 0.5);
+                    CGPathRelease(flatPath);
+
+                    CGPathRef standalonePath = [DKGlassFloorView createStandaloneBezelNotchPathForSize:CGSizeMake(316.0, 36.0)
+                                                                                       topCornerRadius:13.0
+                                                                                          filletRadius:12.0];
+                    assert(standalonePath != NULL);
+                    CGRect sbBox = CGPathGetBoundingBox(standalonePath);
+                    assert(fabs(sbBox.size.width - 316.0) < 0.5);
+                    assert(fabs(sbBox.size.height - 36.0) < 0.5);
+                    CGPathRelease(standalonePath);
+
+                    // 31b. DKBezelHUDLayer rolling digits, muted transition, sun rotation, and scrub bar hit math
+                    DKBezelHUDLayer *hudLayer = [[DKBezelHUDLayer alloc] init];
+                    hudLayer.revealProgress = 1.0;
+                    [hudLayer layoutForEarRect:CGRectMake(0.0, 0.0, 292.0, 36.0) darkAppearance:YES scale:2.0];
+
+                    DKSystemHUDEvent *v84 = [[DKSystemHUDEvent alloc] init];
+                    v84.kind = DKSystemHUDKindVolume;
+                    v84.value = 0.84f;
+                    v84.direction = 1;
+                    [hudLayer applyEvent:v84 animated:NO];
+                    assert([hudLayer.displayedTitle isEqualToString:@"Volume"]);
+                    assert([hudLayer.displayedNumericString isEqualToString:@"84"]);
+                    assert(hudLayer.displayedPercent == 84);
+
+                    DKSystemHUDEvent *v85 = [[DKSystemHUDEvent alloc] init];
+                    v85.kind = DKSystemHUDKindVolume;
+                    v85.value = 0.85f;
+                    v85.direction = 1;
+                    [hudLayer applyEvent:v85 animated:YES];
+                    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+                        assert(hudLayer.isRollingDigits == YES);
+                    }
+                    for (int t = 0; t < 40; ++t) {
+                        [hudLayer tickVisualsWithDeltaSeconds:1.0 / 60.0];
+                    }
+                    assert(hudLayer.isRollingDigits == NO);
+                    assert([hudLayer.displayedNumericString isEqualToString:@"85"]);
+
+                    DKSystemHUDEvent *mutedEv = [[DKSystemHUDEvent alloc] init];
+                    mutedEv.kind = DKSystemHUDKindVolume;
+                    mutedEv.value = 0.0f;
+                    mutedEv.muted = YES;
+                    mutedEv.direction = -1;
+                    [hudLayer applyEvent:mutedEv animated:YES];
+                    assert([hudLayer.displayedTitle isEqualToString:@"Muted"]);
+                    assert([hudLayer.displayedNumericString isEqualToString:@"0"]);
+
+                    DKSystemHUDEvent *b35 = [[DKSystemHUDEvent alloc] init];
+                    b35.kind = DKSystemHUDKindBrightness;
+                    b35.value = 0.35f;
+                    b35.direction = 1;
+                    [hudLayer applyEvent:b35 animated:NO];
+                    assert([hudLayer.displayedTitle isEqualToString:@"Brightness"]);
+                    assert([hudLayer.displayedNumericString isEqualToString:@"35"]);
+                    CGFloat sunRot35 = hudLayer.sunRotationRadians;
+
+                    DKSystemHUDEvent *b75 = [[DKSystemHUDEvent alloc] init];
+                    b75.kind = DKSystemHUDKindBrightness;
+                    b75.value = 0.75f;
+                    b75.direction = 1;
+                    [hudLayer applyEvent:b75 animated:YES];
+                    for (int t = 0; t < 60; ++t) {
+                        [hudLayer tickVisualsWithDeltaSeconds:1.0 / 60.0];
+                    }
+                    assert([hudLayer.displayedNumericString isEqualToString:@"75"]);
+                    assert(fabs(hudLayer.sunRotationRadians) > fabs(sunRot35) + 0.35);
+
+                    CGRect barFrame = hudLayer.progressTrackFrame;
+                    assert(barFrame.size.width >= 40.0);
+                    CGPoint barLeft = CGPointMake(CGRectGetMinX(barFrame), CGRectGetMidY(barFrame));
+                    CGPoint barMid = CGPointMake(CGRectGetMidX(barFrame), CGRectGetMidY(barFrame));
+                    CGPoint barRight = CGPointMake(CGRectGetMaxX(barFrame), CGRectGetMidY(barFrame));
+                    assert([hudLayer containsProgressBarLocalPoint:barMid] == YES);
+                    assert(fabsf([hudLayer progressFractionAtLocalPoint:barLeft] - 0.0f) < 0.02f);
+                    assert(fabsf([hudLayer progressFractionAtLocalPoint:barMid] - 0.5f) < 0.02f);
+                    assert(fabsf([hudLayer progressFractionAtLocalPoint:barRight] - 1.0f) < 0.02f);
+
+                    // 31c. Full DKDockBarController fused Liquid Glass ear expand -> precision click-through -> auto-dismiss
+                    prefs.orientation = DKOrientationBottom;
+                    prefs.autohide = NO;
+                    prefs.showBezelHUD = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    ctrl.bezelHUDDismissDelay = 0.55;
+                    [ctrl relayoutImmediate];
+                    CGFloat baseFloorH = ctrl.floorView.frame.size.height;
+                    assert(ctrl.floorView.bezelEarHeight < 0.5);
+
+                    [ctrl previewBezelHUDKind:DKSystemHUDKindVolume value:0.85f muted:NO direction:1];
+                    for (int f = 0; f < 30; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.008]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert(ctrl.bezelHUDRevealProgress > 0.85);
+                    assert(ctrl.floorView.bezelEarHeight > 28.0);
+                    assert(ctrl.floorView.frame.size.height > baseFloorH + 28.0);
+                    assert(!ctrl.bezelHUDLayer.hidden);
+                    assert([ctrl.bezelHUDLayer.displayedNumericString isEqualToString:@"85"]);
+                    assert(!CGRectIsEmpty(ctrl.bezelHUDCurrentFrame));
+
+                    // Precision click-through: empty transparent air left of the 292pt ear must NEVER capture mouse!
+                    NSPoint emptyAirLocal = NSMakePoint(ctrl.floorView.frame.origin.x + 12.0,
+                                                        CGRectGetMidY(ctrl.bezelHUDCurrentFrame));
+                    if (emptyAirLocal.x < CGRectGetMinX(ctrl.bezelHUDCurrentFrame) - 8.0) {
+                        NSPoint emptyAirScreen = [ctrl.dockWindow convertPointToScreen:emptyAirLocal];
+                        assert([ctrl shouldDockWindowCaptureMouseAtScreenPoint:emptyAirScreen] == NO);
+                    }
+                    NSPoint earCenterLocal = NSMakePoint(CGRectGetMidX(ctrl.bezelHUDCurrentFrame),
+                                                         CGRectGetMidY(ctrl.bezelHUDCurrentFrame));
+                    NSPoint earCenterScreen = [ctrl.dockWindow convertPointToScreen:earCenterLocal];
+                    assert([ctrl shouldDockWindowCaptureMouseAtScreenPoint:earCenterScreen] == YES);
+
+                    // Wait for auto-dismiss timer + collapse spring to return Dock floor seamlessly back to flat height
+                    for (int f = 0; f < 65; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert(ctrl.bezelHUDRevealProgress < 0.05);
+                    assert(ctrl.floorView.bezelEarHeight < 0.5);
+                    assert(ctrl.bezelHUDLayer.hidden == YES);
+                    assert(fabs(ctrl.floorView.frame.size.height - baseFloorH) < 1.5);
+
+                    // Disabling showBezelHUD must suppress incoming events cleanly
+                    prefs.showBezelHUD = NO;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    [ctrl.systemHUDMonitor injectTestEventOfKind:DKSystemHUDKindBrightness value:0.50f muted:NO direction:1];
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+                    [ctrl relayoutImmediate];
+                    assert(ctrl.bezelHUDRevealProgress < 0.05);
+                    assert(ctrl.floorView.bezelEarHeight < 0.5);
+
+                    prefs.showBezelHUD = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    printf("  Dock-anchored Liquid Glass Bezel HUD (path, roll digits, sun/speaker motion, click-through & lifecycle) tests passed\n");
+                }
+
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");
             }
         }
