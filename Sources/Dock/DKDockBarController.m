@@ -825,13 +825,13 @@
     self.model.darkAppearance = dark;
     self.floorView.darkAppearance = floorDark;
     [self.floorView refreshOptics];
-    self.messagesGlassView.darkAppearance = dark;
+    self.messagesGlassView.darkAppearance = floorDark;
     [self.messagesGlassView refreshOptics];
-    self.calendarGlassView.darkAppearance = dark;
+    self.calendarGlassView.darkAppearance = floorDark;
     [self.calendarGlassView refreshOptics];
-    self.weatherGlassView.darkAppearance = dark;
+    self.weatherGlassView.darkAppearance = floorDark;
     [self.weatherGlassView refreshOptics];
-    self.miniPlayerGlassView.darkAppearance = dark;
+    self.miniPlayerGlassView.darkAppearance = floorDark;
     [self.miniPlayerGlassView refreshOptics];
     DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     for (DKGlassFloorView *gv in self.appGroupGlassViews.allValues) {

@@ -128,6 +128,21 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
                                         outMsgScale:(float *)outMsgScale
                                         outCalScale:(float *)outCalScale
                                     outWeatherScale:(float * _Nullable)outWeatherScale;
+
+// Exact Dock.app separator drag-resize & interactive bounds:
+// - Minimum interactive size: 28pt for standard Dock, 40pt when inline pills are active.
+// - Maximum interactive size: min(128pt, screen-fit ceiling for current total tile units).
+// - Option-drag snaps to 16pt multiples (Dock 15.8/26.7/27.2 @ 0x1000833a4).
++ (float)minimumInteractiveTileSizeWithInlinePills:(BOOL)hasInlinePills;
++ (float)maximumFitTileSizeForScreenPrimary:(CGFloat)screenPrimary
+                                 totalUnits:(float)totalUnits
+                                modernGlass:(BOOL)modernGlass;
++ (float)clampedInteractiveResizeTileSizeForRawSize:(float)rawSize
+                                     hasInlinePills:(BOOL)hasInlinePills
+                                      screenPrimary:(CGFloat)screenPrimary
+                                         totalUnits:(float)totalUnits
+                                        modernGlass:(BOOL)modernGlass
+                                         optionHeld:(BOOL)optionHeld;
 @end
 
 @interface DKDockBarController (Interaction)

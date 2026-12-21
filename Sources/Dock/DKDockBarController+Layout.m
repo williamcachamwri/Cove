@@ -239,7 +239,7 @@
             float baseTile = fmaxf(12.0f, estEffTileF - 2.0f * estInsets.tileInset);
             estInsets = DKComputeInsetsAndTileSize(baseTile, useNativeGlass);
         }
-        CGFloat estEffTile = MAX(32.0, (CGFloat)estEffTileF);
+        CGFloat estEffTile = MAX(20.0, (CGFloat)estEffTileF);
         if (includeCalendarPill) {
             CGFloat calW = [self.calendarPillLayer preferredHorizontalWidthForTileSize:estEffTile
                                                                            tileInset:estInsets.tileInset
@@ -549,7 +549,7 @@
                                         calendarTileFrame:CGRectZero
                                                 tileInset:outputs[outIdx].tileInset
                                               orientation:prefs.orientation
-                                           darkAppearance:dark
+                                           darkAppearance:floorDark
                                                     scale:scale];
                 if (self.draggedWidgetPill == DKDraggedWidgetPillCalendar) {
                     self.calendarPillLayer.opacity *= 0.24f;
@@ -563,7 +563,7 @@
                                         weatherTileFrame:CGRectZero
                                                tileInset:outputs[outIdx].tileInset
                                              orientation:prefs.orientation
-                                          darkAppearance:dark
+                                          darkAppearance:floorDark
                                                    scale:scale];
                 if (self.draggedWidgetPill == DKDraggedWidgetPillWeather) {
                     self.weatherPillLayer.opacity *= 0.24f;
@@ -575,7 +575,7 @@
                 [self.miniPlayerLayer layoutForCardRect:localSlotRect
                                               tileInset:outputs[outIdx].tileInset
                                             orientation:prefs.orientation
-                                         darkAppearance:dark
+                                         darkAppearance:floorDark
                                                   scale:scale];
                 if (self.draggedWidgetPill == DKDraggedWidgetPillMiniPlayer) {
                     self.miniPlayerLayer.opacity *= 0.24f;
@@ -715,7 +715,7 @@
                                     messagesTileFrame:localTileRect
                                             tileInset:outputs[outIdx].tileInset
                                           orientation:prefs.orientation
-                                       darkAppearance:dark
+                                       darkAppearance:floorDark
                                                 scale:scale];
             laidOutMessagesPill = YES;
             outIdx++;
@@ -737,7 +737,7 @@
                                     calendarTileFrame:localTileRect
                                             tileInset:outputs[outIdx].tileInset
                                           orientation:prefs.orientation
-                                       darkAppearance:dark
+                                       darkAppearance:floorDark
                                                 scale:scale];
             laidOutCalendarPill = YES;
             outIdx++;
@@ -759,7 +759,7 @@
                                     weatherTileFrame:localTileRect
                                            tileInset:outputs[outIdx].tileInset
                                          orientation:prefs.orientation
-                                      darkAppearance:dark
+                                      darkAppearance:floorDark
                                                scale:scale];
             laidOutWeatherPill = YES;
             outIdx++;
@@ -785,7 +785,7 @@
                                     calendarTileFrame:CGRectZero
                                             tileInset:outputs[outIdx].tileInset
                                           orientation:prefs.orientation
-                                       darkAppearance:dark
+                                       darkAppearance:floorDark
                                                 scale:scale];
             if (self.draggedWidgetPill == DKDraggedWidgetPillCalendar) self.calendarPillLayer.opacity *= 0.24f;
             laidOutCalendarPill = YES;
@@ -797,7 +797,7 @@
                                     weatherTileFrame:CGRectZero
                                            tileInset:outputs[outIdx].tileInset
                                          orientation:prefs.orientation
-                                      darkAppearance:dark
+                                      darkAppearance:floorDark
                                                scale:scale];
             if (self.draggedWidgetPill == DKDraggedWidgetPillWeather) self.weatherPillLayer.opacity *= 0.24f;
             laidOutWeatherPill = YES;
@@ -807,7 +807,7 @@
             [self.miniPlayerLayer layoutForCardRect:localSlotRect
                                           tileInset:outputs[outIdx].tileInset
                                         orientation:prefs.orientation
-                                     darkAppearance:dark
+                                     darkAppearance:floorDark
                                               scale:scale];
             if (self.draggedWidgetPill == DKDraggedWidgetPillMiniPlayer) self.miniPlayerLayer.opacity *= 0.24f;
             laidOutMiniPlayer = YES;
@@ -843,7 +843,7 @@
                             msgBox.size.width >= 6.0 && msgBox.size.height >= 6.0;
         self.messagesGlassView.hidden = !showMsgGlass;
         if (showMsgGlass) {
-            self.messagesGlassView.darkAppearance = dark;
+            self.messagesGlassView.darkAppearance = floorDark;
             self.messagesGlassView.cornerRadius = self.messagesPillLayer.capsuleCornerRadius;
             self.messagesGlassView.frame = NSRectFromCGRect(msgBox);
             self.messagesGlassView.alphaValue = self.messagesPillLayer.opacity;
@@ -855,7 +855,7 @@
                             calBox.size.width >= 6.0 && calBox.size.height >= 6.0;
         self.calendarGlassView.hidden = !showCalGlass;
         if (showCalGlass) {
-            self.calendarGlassView.darkAppearance = dark;
+            self.calendarGlassView.darkAppearance = floorDark;
             self.calendarGlassView.cornerRadius = self.calendarPillLayer.capsuleCornerRadius;
             self.calendarGlassView.frame = NSRectFromCGRect(calBox);
             self.calendarGlassView.alphaValue = self.calendarPillLayer.opacity;
@@ -867,7 +867,7 @@
                                 wBox.size.width >= 6.0 && wBox.size.height >= 6.0;
         self.weatherGlassView.hidden = !showWeatherGlass;
         if (showWeatherGlass) {
-            self.weatherGlassView.darkAppearance = dark;
+            self.weatherGlassView.darkAppearance = floorDark;
             self.weatherGlassView.cornerRadius = self.weatherPillLayer.capsuleCornerRadius;
             self.weatherGlassView.frame = NSRectFromCGRect(wBox);
             self.weatherGlassView.alphaValue = self.weatherPillLayer.opacity;
@@ -879,7 +879,7 @@
                            mpBox.size.width >= 6.0 && mpBox.size.height >= 6.0;
         self.miniPlayerGlassView.hidden = !showMpGlass;
         if (showMpGlass) {
-            self.miniPlayerGlassView.darkAppearance = dark;
+            self.miniPlayerGlassView.darkAppearance = floorDark;
             self.miniPlayerGlassView.cornerRadius = self.miniPlayerLayer.cardCornerRadius;
             self.miniPlayerGlassView.frame = NSRectFromCGRect(mpBox);
             self.miniPlayerGlassView.alphaValue = self.miniPlayerLayer.opacity;
@@ -1131,6 +1131,53 @@
     if (outMsgScale) *outMsgScale = msgScale;
     if (outCalScale) *outCalScale = calScale;
     if (outWeatherScale) *outWeatherScale = weatherScale;
+}
+
+#pragma mark - Exact Dock.app Separator Drag-Resize & Interactive Bounds
+
++ (float)minimumInteractiveTileSizeWithInlinePills:(BOOL)hasInlinePills {
+    // Stock Dock.app allows 16pt for plain icons, while Cove enforces a crisp minimum floor
+    // (28pt standard, 40pt when rich inline pills are active) so avatars, text & controls never crush.
+    return hasInlinePills ? 40.0f : 28.0f;
+}
+
++ (float)maximumFitTileSizeForScreenPrimary:(CGFloat)screenPrimary
+                                 totalUnits:(float)totalUnits
+                                modernGlass:(BOOL)modernGlass {
+    if (screenPrimary <= 100.0 || totalUnits <= 0.1f) {
+        return DK_TILE_SIZE_MAX;
+    }
+    // Mirrors Dock.app DKLayoutSolve (0x100011638..0x100011690): maxSpan = stageSpan + 12, paddedUnits = totalUnits + 2
+    float paddedUnits = totalUnits + 2.0f;
+    float maxSpan = (float)screenPrimary + 12.0f;
+    float maxEff = fminf(DK_TILE_SIZE_MAX, maxSpan / paddedUnits);
+    DKFloorInsets approx = DKComputeInsetsAndTileSize(fmaxf(12.0f, maxEff - 2.0f), modernGlass);
+    float maxDesired = floorf(maxEff - 2.0f * approx.tileInset);
+    return fminf(DK_TILE_SIZE_MAX, fmaxf(DK_TILE_SIZE_MIN, maxDesired));
+}
+
++ (float)clampedInteractiveResizeTileSizeForRawSize:(float)rawSize
+                                     hasInlinePills:(BOOL)hasInlinePills
+                                      screenPrimary:(CGFloat)screenPrimary
+                                         totalUnits:(float)totalUnits
+                                        modernGlass:(BOOL)modernGlass
+                                         optionHeld:(BOOL)optionHeld {
+    float minDesired = [self minimumInteractiveTileSizeWithInlinePills:hasInlinePills];
+    float maxFit = [self maximumFitTileSizeForScreenPrimary:screenPrimary
+                                                 totalUnits:totalUnits
+                                                modernGlass:modernGlass];
+    // Never force minDesired above what physically fits on a narrow screen with many apps.
+    float effMin = fminf(minDesired, maxFit);
+    float effMax = fmaxf(effMin, fminf(DK_TILE_SIZE_MAX, maxFit));
+
+    // Exact Dock 15.8 / 26.7 / 27.2 -[DockBarMouseEventHandler _handleResizeDockEvent:type:] (0x100083374):
+    // floorf(clamp(rawSize, min, max)), and Option-drag snaps to 16pt increments (floor(s / 16) * 16).
+    float clamped = floorf(fminf(effMax, fmaxf(effMin, rawSize)));
+    if (optionHeld) {
+        float snapped = floorf(clamped / 16.0f) * 16.0f;
+        clamped = fminf(effMax, fmaxf(effMin, snapped));
+    }
+    return clamped;
 }
 
 @end

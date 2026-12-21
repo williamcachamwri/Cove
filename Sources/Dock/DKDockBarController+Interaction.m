@@ -413,7 +413,12 @@
 
     if (hit.kind == DKTileKindSeparator || hit.kind == DKTileKindRecentSeparator) {
         self.draggingSeparatorResize = YES;
-        self.resizeStartTileSize = self.model.preferences.tileSize;
+        // Exact Dock 15/26/27 _handleResizeDockEvent:type: (0x1000831d8): seed drag from
+        // actual currently-rendered tile size (NOT stale desiredTileSize when screen-squeezed),
+        // stop magnification fishing, and hide tooltips.
+        float renderedBase = self.lastLayout.tileSize - 2.0f * self.lastLayout.insets.tileInset;
+        self.resizeStartTileSize = (renderedBase >= DK_TILE_SIZE_MIN) ? renderedBase : self.model.preferences.tileSize;
+        [self stopFishing];
         [self.labelWindow hideTooltip];
         return;
     }
@@ -1125,7 +1130,7 @@
         }
     }
 
-    // 1. Live separator drag-to-resize (exact Dock behavior)
+    // 1. Live separator drag-to-resize (exact Dock 15/26/27 _handleResizeDockEvent:type: + safe inline pill bounds)
     if (self.draggingSeparatorResize) {
         DKOrientation o = self.model.preferences.orientation;
         CGFloat delta = 0.0;
@@ -1133,7 +1138,29 @@
         else if (o == DKOrientationLeft) delta = screenPt.x - self.mouseDownScreenPt.x;
         else delta = self.mouseDownScreenPt.x - screenPt.x;
 
-        float nextSize = roundf(fminf(DK_TILE_SIZE_MAX, fmaxf(DK_TILE_SIZE_MIN, self.resizeStartTileSize + (float)delta)));
+        BOOL hasInlinePills = (self.miniPlayerSpringPos > 0.1 ||
+                               self.messagesPillSpringPos > 0.1 ||
+                               self.calendarPillSpringPos > 0.1 ||
+                               self.weatherPillSpringPos > 0.1);
+        NSScreen *screen = [self targetScreen];
+        CGFloat screenPrimary = screen
+            ? ((o == DKOrientationBottom) ? screen.frame.size.width : screen.frame.size.height)
+            : 0.0;
+        float totalUnits = (self.lastLayout.tileSize > 1.0f && self.lastLayout.barWidth > 1.0f)
+            ? (self.lastLayout.barWidth / self.lastLayout.tileSize)
+            : (float)self.model.allTiles.count;
+        BOOL optionHeld = ((event.modifierFlags & NSEventModifierFlagOption) != 0);
+        float nextSize = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:(self.resizeStartTileSize + (float)delta)
+                                                                          hasInlinePills:hasInlinePills
+                                                                           screenPrimary:screenPrimary
+                                                                              totalUnits:totalUnits
+                                                                             modernGlass:self.floorView.usesNativeGlassEffectView
+                                                                              optionHeld:optionHeld];
+        if (o == DKOrientationBottom) {
+            [NSCursor.resizeUpDownCursor set];
+        } else {
+            [NSCursor.resizeLeftRightCursor set];
+        }
         if (fabsf(nextSize - self.model.preferences.tileSize) >= 0.5f) {
             self.model.preferences.tileSize = nextSize;
             [self relayoutImmediate];
@@ -1352,6 +1379,7 @@
         [self.model.preferences save];
         [NSCursor.arrowCursor set];
         [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
+        [self reconcilePointerAtScreenPoint:screenPt];
         return;
     }
 
