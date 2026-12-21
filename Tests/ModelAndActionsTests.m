@@ -685,14 +685,15 @@ static void testImportedRecentsAndLauncher(void) {
     NSString *source = [fm fileExistsAtPath:apps] ? launchpad : apps;
     NSString *alternate = [source isEqualToString:apps] ? launchpad : apps;
     NSString *expected = (![fm fileExistsAtPath:source] && [fm fileExistsAtPath:alternate]) ? alternate : source;
-    assert([prefs importDockDictionary:@{
+    NSDictionary *dockFixture = @{
         @"persistent-apps": @[@{@"tile-type": @"file-tile", @"tile-data": @{
             @"file-data": @{@"_CFURLString": source}
         }}],
         @"persistent-others": @[@{@"tile-type": @"recents-tile", @"tile-data": @{
             @"list-type": @2, @"showas": @2
         }}]
-    } replacingLayout:YES]);
+    };
+    assert([prefs importDockDictionary:dockFixture replacingLayout:YES]);
     assert([prefs.persistentApps.firstObject.path isEqualToString:expected]);
     DKTileRecord *record = prefs.persistentOthers.firstObject;
     assert(record.recentsListType == 2);
