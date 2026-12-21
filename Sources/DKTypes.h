@@ -53,6 +53,19 @@ typedef enum DKCalendarDisplayStyle {
     DKCalendarDisplayStyleInlineDock = 1, // Inline Liquid Glass capsule right inside the Dock (like Messages & Mini Player)
 } DKCalendarDisplayStyle;
 
+// Weather Dock integration presentation styles
+typedef enum DKWeatherDisplayStyle {
+    DKWeatherDisplayStylePopover    = 0, // Floating 1:1 Liquid Glass Weather popover on Weather.app hover / scroll
+    DKWeatherDisplayStyleInlineDock = 1, // Creative inline Liquid Glass Weather pill right inside the Dock
+} DKWeatherDisplayStyle;
+
+// Weather temperature unit preference
+typedef enum DKWeatherTempUnit {
+    DKWeatherTempUnitAuto       = 0, // Follow macOS system measurement locale
+    DKWeatherTempUnitCelsius    = 1,
+    DKWeatherTempUnitFahrenheit = 2,
+} DKWeatherTempUnit;
+
 // Exact DockMenus.plist showas / displayas / arrangement values
 typedef enum DKStackShowAs {
     DKStackShowAsAutomatic = 0, // 6001
@@ -184,10 +197,12 @@ typedef enum DKBounceMode {
 #define DK_FISH_SPEED_MS             42.0f   // -[DockBar fishSpeed] @ 0x1001b5684
 #define DK_FISHEYE_RADIUS_TILES      3.0f    // -[DockBar fSize] @ 0x1001b5690
 #define DK_SEPARATOR_SCALE           0.45f   // -[DOCKSeparatorTile initWithDock:] @ 0x1000989fc
-#define DK_MINI_PLAYER_SCALE_H       3.45f   // Compact native macOS 27 horizontal Mini Player width in tile units
+#define DK_MINI_PLAYER_SCALE_H       3.58f   // Compact native macOS 27 horizontal Mini Player width in tile units
 #define DK_MINI_PLAYER_SCALE_V       2.25f   // Compact vertical Mini Player card height in tile units
 #define DK_CALENDAR_PILL_SCALE_H     2.35f   // Compact inline Dock Calendar capsule width beside Calendar icon (tile units)
 #define DK_CALENDAR_PILL_SCALE_V     1.65f   // Compact vertical Dock Calendar capsule height (tile units)
+#define DK_WEATHER_PILL_SCALE_H      2.55f   // Compact inline Dock Weather capsule width beside Weather icon (tile units)
+#define DK_WEATHER_PILL_SCALE_V      1.65f   // Compact vertical Dock Weather capsule height (tile units)
 #define DK_PRESS_SCALE_TARGET        1.20f   // -[Tile beginPressScale] @ 0x10002e56c
 #define DK_PRESS_SCALE_DURATION_MS   250.0   // -[Tile beginPressScale] @ 0x10002e5d0
 #define DK_LAUNCH_BOUNCE_HALF_MS     350.0f  // -[DockBar handleDockEventAppLaunch:...] @ 0x10008e140

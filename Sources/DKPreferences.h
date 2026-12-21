@@ -47,6 +47,16 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) DKCalendarDisplayStyle calendarDisplayStyle; // Popover (hover) vs Inline in Dock
 @property (nonatomic, assign) BOOL calendarShowCountdown; // Show "Next · in Xm" upcoming event countdown
 @property (nonatomic, assign) BOOL calendarShowLunarDate; // Show subtle lunar date (defaults YES on vi locale)
+@property (nonatomic, assign) BOOL showWeatherWidget;     // Enable Weather Liquid Glass popover or Inline Dock pill
+@property (nonatomic, assign) DKWeatherDisplayStyle weatherDisplayStyle; // Inline in Dock vs Hover Popover on Weather.app
+@property (nonatomic, assign) DKWeatherTempUnit weatherTempUnit; // Auto (locale), Celsius, or Fahrenheit
+@property (nonatomic, copy) NSString *weatherCustomCity;  // Empty = Automatic location (CoreLocation / IP fallback)
+@property (nonatomic, assign) double weatherCustomLatitude;
+@property (nonatomic, assign) double weatherCustomLongitude;
+@property (nonatomic, assign) NSInteger miniPlayerDockIndex;   // -1 = default before separator; >= 1 = user-reordered Dock slot
+@property (nonatomic, assign) NSInteger weatherPillDockIndex;  // -1 = default before separator; >= 1 = user-reordered Dock slot
+@property (nonatomic, assign) NSInteger calendarPillDockIndex; // -1 = default before separator; >= 1 = user-reordered Dock slot
+@property (nonatomic, copy) NSArray<NSString *> *widgetPillOrder; // Tie-break order for co-located standalone pills
 @property (nonatomic, assign) BOOL showWindowPreviews;    // Hover live Exposé window thumbnail strip above running apps
 @property (nonatomic, assign) BOOL showDropShelf;         // Transient Liquid Glass drag-and-drop shelf near Dock
 @property (nonatomic, assign) BOOL stackHoverToOpen;      // Open folder Smart Stacks on hover dwell in addition to click

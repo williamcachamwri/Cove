@@ -40,6 +40,8 @@
 	<string>Cove optionally reads your Calendar events to show a compact schedule inside the Calendar Quick-Peek popover on the Dock.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Cove optionally reads Contacts photos to show real portraits in the inline Messages unread avatars pill.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Cove optionally reads your current location to show live local weather on the Dock without configuring a city manually.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>SUAutomaticallyUpdate</key>

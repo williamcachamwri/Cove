@@ -27,7 +27,7 @@ sdk_path=$(xcrun --show-sdk-path)
 common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror -ISources "-I$out/obj" -Fbuild/Sparkle "${flags[@]}")
 c_flags=(-std=c11 "${common_flags[@]}")
 objc_flags=(-fobjc-arc "${common_flags[@]}")
-link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework CoreImage -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -framework EventKit -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift -Wl,-rpath,@executable_path/../Frameworks)
+link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework CoreImage -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -framework EventKit -framework CoreLocation -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift -Wl,-rpath,@executable_path/../Frameworks)
 
 objects=()
 
@@ -154,7 +154,7 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKMessagesMonitor.o" "$out/obj/DKMessagesPillLayer.o" \
     "$out/obj/DKGenieOverlayController.o" "$out/obj/DKMinimizeStage.o" "$out/obj/DKWindowMinimizeManager.o" \
     "$out/obj/DKDockModel.o" "$out/obj/DKAppMenuProvider.o" "$out/obj/DKActions.o" \
-    "$out/obj/DKStackController.o" "$out/obj/DKAppGroupController.o" "$out/obj/DKWindowPreviewController.o" "$out/obj/DKCalendarPeekController.o" "$out/obj/DKCalendarPillLayer.o" "$out/obj/DKDropShelfController.o" "$out/obj/DKSystemObserver.o" \
+    "$out/obj/DKStackController.o" "$out/obj/DKAppGroupController.o" "$out/obj/DKWindowPreviewController.o" "$out/obj/DKCalendarPeekController.o" "$out/obj/DKCalendarPillLayer.o" "$out/obj/DKWeatherMonitor.o" "$out/obj/DKWeatherPeekController.o" "$out/obj/DKWeatherPillLayer.o" "$out/obj/DKDropShelfController.o" "$out/obj/DKSystemObserver.o" \
     "$out/obj/DKSparkleUpdater.o" "$out/obj/DKDockBarController.o" \
     "${link_flags[@]}" "$test_rpath" -o "$out/GlassAndTileTests"
   "$out/GlassAndTileTests"

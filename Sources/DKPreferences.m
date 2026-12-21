@@ -162,6 +162,16 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
         _calendarShowCountdown = YES;
         NSString *langCode = [NSLocale.currentLocale objectForKey:NSLocaleLanguageCode];
         _calendarShowLunarDate = [langCode.lowercaseString isEqualToString:@"vi"];
+        _showWeatherWidget = YES;
+        _weatherDisplayStyle = DKWeatherDisplayStyleInlineDock;
+        _weatherTempUnit = DKWeatherTempUnitAuto;
+        _weatherCustomCity = @"";
+        _weatherCustomLatitude = 0.0;
+        _weatherCustomLongitude = 0.0;
+        _miniPlayerDockIndex = -1;
+        _weatherPillDockIndex = -1;
+        _calendarPillDockIndex = -1;
+        _widgetPillOrder = @[@"calendar", @"weather", @"miniplayer"];
         _showWindowPreviews = YES;
         _showDropShelf = YES;
         _stackHoverToOpen = YES;
@@ -251,6 +261,41 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     }
     if ([d objectForKey:@"calendar-show-countdown"]) self.calendarShowCountdown = [d boolForKey:@"calendar-show-countdown"];
     if ([d objectForKey:@"calendar-show-lunar-date"]) self.calendarShowLunarDate = [d boolForKey:@"calendar-show-lunar-date"];
+    if ([d objectForKey:@"show-weather-widget"]) self.showWeatherWidget = [d boolForKey:@"show-weather-widget"];
+    if ([d objectForKey:@"weather-display-style"]) {
+        NSInteger ws = [d integerForKey:@"weather-display-style"];
+        self.weatherDisplayStyle = (ws == DKWeatherDisplayStylePopover)
+            ? DKWeatherDisplayStylePopover
+            : DKWeatherDisplayStyleInlineDock;
+    }
+    if ([d objectForKey:@"weather-temp-unit"]) {
+        NSInteger wu = [d integerForKey:@"weather-temp-unit"];
+        if (wu >= DKWeatherTempUnitAuto && wu <= DKWeatherTempUnitFahrenheit) {
+            self.weatherTempUnit = (DKWeatherTempUnit)wu;
+        }
+    }
+    NSString *customCity = [d stringForKey:@"weather-custom-city"];
+    if ([customCity isKindOfClass:[NSString class]]) {
+        self.weatherCustomCity = customCity;
+    }
+    if ([d objectForKey:@"weather-custom-lat"]) self.weatherCustomLatitude = [d doubleForKey:@"weather-custom-lat"];
+    if ([d objectForKey:@"weather-custom-lon"]) self.weatherCustomLongitude = [d doubleForKey:@"weather-custom-lon"];
+    if ([d objectForKey:@"mini-player-dock-index"]) self.miniPlayerDockIndex = [d integerForKey:@"mini-player-dock-index"];
+    if ([d objectForKey:@"weather-pill-dock-index"]) self.weatherPillDockIndex = [d integerForKey:@"weather-pill-dock-index"];
+    if ([d objectForKey:@"calendar-pill-dock-index"]) self.calendarPillDockIndex = [d integerForKey:@"calendar-pill-dock-index"];
+    NSArray *rawOrder = [d arrayForKey:@"widget-pill-order"];
+    if ([rawOrder isKindOfClass:[NSArray class]] && rawOrder.count > 0) {
+        NSMutableArray<NSString *> *clean = [NSMutableArray array];
+        for (id item in rawOrder) {
+            if ([item isKindOfClass:[NSString class]] && ![clean containsObject:item]) {
+                [clean addObject:item];
+            }
+        }
+        for (NSString *fallback in @[@"calendar", @"weather", @"miniplayer"]) {
+            if (![clean containsObject:fallback]) [clean addObject:fallback];
+        }
+        self.widgetPillOrder = clean;
+    }
     if ([d objectForKey:@"show-window-previews"]) self.showWindowPreviews = [d boolForKey:@"show-window-previews"];
     if ([d objectForKey:@"show-drop-shelf"]) self.showDropShelf = [d boolForKey:@"show-drop-shelf"];
     if ([d objectForKey:@"stack-hover-to-open"]) self.stackHoverToOpen = [d boolForKey:@"stack-hover-to-open"];
@@ -324,6 +369,16 @@ static NSString *DKPathFromDockFileData(NSDictionary *fileData) {
     [d setInteger:self.calendarDisplayStyle forKey:@"calendar-display-style"];
     [d setBool:self.calendarShowCountdown forKey:@"calendar-show-countdown"];
     [d setBool:self.calendarShowLunarDate forKey:@"calendar-show-lunar-date"];
+    [d setBool:self.showWeatherWidget forKey:@"show-weather-widget"];
+    [d setInteger:self.weatherDisplayStyle forKey:@"weather-display-style"];
+    [d setInteger:self.weatherTempUnit forKey:@"weather-temp-unit"];
+    [d setObject:(self.weatherCustomCity ?: @"") forKey:@"weather-custom-city"];
+    [d setDouble:self.weatherCustomLatitude forKey:@"weather-custom-lat"];
+    [d setDouble:self.weatherCustomLongitude forKey:@"weather-custom-lon"];
+    [d setInteger:self.miniPlayerDockIndex forKey:@"mini-player-dock-index"];
+    [d setInteger:self.weatherPillDockIndex forKey:@"weather-pill-dock-index"];
+    [d setInteger:self.calendarPillDockIndex forKey:@"calendar-pill-dock-index"];
+    [d setObject:(self.widgetPillOrder ?: @[@"calendar", @"weather", @"miniplayer"]) forKey:@"widget-pill-order"];
     [d setBool:self.showWindowPreviews forKey:@"show-window-previews"];
     [d setBool:self.showDropShelf forKey:@"show-drop-shelf"];
     [d setBool:self.stackHoverToOpen forKey:@"stack-hover-to-open"];
