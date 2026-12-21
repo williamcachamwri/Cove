@@ -158,6 +158,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign) DKFloatAnim autoHideAnim;  // 0 visible .. 1 hidden
 @property (nonatomic, assign) DKLayoutResult lastLayout;
 @property (nonatomic, assign) BOOL pointerInsideDock;
+@property (nonatomic, assign) BOOL handlingMouseMove;
 @property (nonatomic, assign) NSPoint lastScreenMouse;
 @property (nonatomic, assign) NSPoint frozenMouseScreenPt;
 @property (nonatomic, assign) BOOL contextMenuOpen;

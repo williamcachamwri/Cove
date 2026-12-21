@@ -942,7 +942,11 @@
         }
     } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && !self.appGroupController.isExpanded && !self.windowPreviewController.isVisible && !self.calendarPeekController.isVisible && !self.weatherPeekController.isVisible && self.autoHideAnim.now < 0.2f) {
         NSRect screenTile = NSOffsetRect(self.hoveredTile.currentFrame, winRect.origin.x, winRect.origin.y);
-        [self.labelWindow showLabel:self.hoveredTile.label
+        NSString *tooltipLabel = self.hoveredTile.label;
+        if (self.hoveredTile.kind == DKTileKindAppGroup && tooltipLabel.length == 0) {
+            tooltipLabel = NSLocalizedString(@"App Group", nil);
+        }
+        [self.labelWindow showLabel:tooltipLabel
                      secondaryLabel:self.hoveredTile.secondaryLabel
                         forTileRect:screenTile
                         orientation:prefs.orientation

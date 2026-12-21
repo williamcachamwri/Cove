@@ -16,6 +16,7 @@
     if (self.isMagnificationFrozen) {
         return;
     }
+    self.handlingMouseMove = YES;
     self.lastScreenMouse = screenPt;
     NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
 
@@ -192,6 +193,29 @@
                     [self scheduleWeatherPeekDismiss];
                 }
                 [self scheduleHoverStackForTile:labelTile];
+            } else if (labelTile && labelTile.kind == DKTileKindAppGroup) {
+                // Immediately dismiss lingering hover overlays from adjacent tiles so the
+                // App Group's custom name appears right away in Cove's Liquid Glass tooltip.
+                [self.hoverPreviewDismissTimer invalidate];
+                self.hoverPreviewDismissTimer = nil;
+                [self.calendarPeekDismissTimer invalidate];
+                self.calendarPeekDismissTimer = nil;
+                [self.weatherPeekDismissTimer invalidate];
+                self.weatherPeekDismissTimer = nil;
+                [self.stackHoverDismissTimer invalidate];
+                self.stackHoverDismissTimer = nil;
+                if (self.windowPreviewController.isVisible) {
+                    [self.windowPreviewController dismissAnimated:NO];
+                }
+                if (self.calendarPeekController.isVisible) {
+                    [self.calendarPeekController dismissAnimated:NO];
+                }
+                if (self.weatherPeekController.isVisible) {
+                    [self.weatherPeekController dismissAnimated:NO];
+                }
+                if (self.stackController.isExpanded && self.stackController.openedByHover) {
+                    [self.stackController dismissAnimated:NO];
+                }
             } else {
                 if (self.windowPreviewController.isVisible) {
                     [self scheduleHoverPreviewDismiss];
@@ -211,6 +235,7 @@
     } else if (self.pointerInsideDock) {
         [self dockViewMouseExited];
     }
+    self.handlingMouseMove = NO;
 }
 
 - (void)dockViewMouseExited {

@@ -333,6 +333,9 @@
             return;
         }
         [s.calendarPeekController dismissAnimated:YES];
+        if (s.pointerInsideDock && s.hoveredTile) {
+            [s relayoutImmediate];
+        }
     }];
 }
 
@@ -486,6 +489,9 @@
             return;
         }
         [s.weatherPeekController dismissAnimated:YES];
+        if (s.pointerInsideDock && s.hoveredTile) {
+            [s relayoutImmediate];
+        }
     }];
 }
 
@@ -551,6 +557,9 @@
             return;
         }
         [s.windowPreviewController dismissAnimated:YES];
+        if (s.pointerInsideDock && s.hoveredTile) {
+            [s relayoutImmediate];
+        }
     }];
 }
 
@@ -608,6 +617,9 @@
             return;
         }
         [s.stackController dismissAnimated:YES];
+        if (s.pointerInsideDock && s.hoveredTile) {
+            [s relayoutImmediate];
+        }
     }];
 }
 

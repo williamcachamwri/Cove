@@ -28,7 +28,7 @@
             s.stackHoverDismissTimer = nil;
             if (s.stackOpenFreeze) {
                 s.stackOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 }
             } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
@@ -57,7 +57,7 @@
             if (!s) return;
             if (s.appGroupOpenFreeze) {
                 s.appGroupOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 }
             } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
@@ -159,7 +159,7 @@
                 s.autoHideGraceTimer = nil;
             } else {
                 s.previewOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 }
             }
@@ -198,7 +198,7 @@
                 s.autoHideGraceTimer = nil;
             } else {
                 s.calendarPeekOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
                     [s scheduleAutoHideIfNeeded];
@@ -250,7 +250,7 @@
                 s.autoHideGraceTimer = nil;
             } else {
                 s.weatherPeekOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
                     [s scheduleAutoHideIfNeeded];
