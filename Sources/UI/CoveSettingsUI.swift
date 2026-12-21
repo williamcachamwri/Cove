@@ -294,6 +294,7 @@ private enum CoveSearchCatalog {
         .init(tab: .appGroups, section: "Opening Style", title: "Default Group Style", keywords: ["group", "folder", "glass", "grid", "radial", "arc", "fan", "ios", "pages"]),
         .init(tab: .appGroups, section: "Dock Groups", title: "Dock Groups", keywords: ["group", "bundle", "folder", "apps", "add", "delete", "rename", "ungroup"]),
 
+        .init(tab: .behavior, section: "Dock Tools", title: "Dock-Anchored System HUD", keywords: ["volume", "brightness", "backlight", "osd", "bezel", "hud", "notch", "speaker", "sun"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Hover Window Previews", keywords: ["expose", "thumbnails", "windows", "preview", "close", "hover"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Drop Shelf on File Drag", keywords: ["yoink", "dropover", "shelf", "drag", "drop", "files", "hold"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Open Folder Stacks on Hover", keywords: ["downloads", "stack", "fan", "grid", "quicklook", "hover"]),
@@ -438,6 +439,9 @@ final class CoveSettingsStore: ObservableObject {
     @Published var showWindowPreviews: Bool = true
     @Published var showDropShelf: Bool = true
     @Published var stackHoverToOpen: Bool = true
+    @Published var showBezelHUD: Bool = true
+    private var previewVolumeStep: Int = 78
+    private var previewBrightnessStep: Int = 35
 
     @Published var showMiniPlayer: Bool = true
     @Published var nowPlayingSummary: String = "Idle — play audio in any app to reveal the Mini Player"
@@ -567,6 +571,7 @@ final class CoveSettingsStore: ObservableObject {
             showWindowPreviews = p.showWindowPreviews
             showDropShelf = p.showDropShelf
             stackHoverToOpen = p.stackHoverToOpen
+            showBezelHUD = p.showBezelHUD
             showMiniPlayer = p.showMiniPlayer
             showMessagesPill = p.showMessagesPill
             maxMessagesAvatars = max(1, min(3, p.maxMessagesAvatars))
@@ -825,6 +830,7 @@ final class CoveSettingsStore: ObservableObject {
         p.showWindowPreviews = showWindowPreviews
         p.showDropShelf = showDropShelf
         p.stackHoverToOpen = stackHoverToOpen
+        p.showBezelHUD = showBezelHUD
         p.showMiniPlayer = showMiniPlayer
         p.showMessagesPill = showMessagesPill
         p.maxMessagesAvatars = max(1, min(3, maxMessagesAvatars))
@@ -848,6 +854,30 @@ final class CoveSettingsStore: ObservableObject {
         ctrl.model.syncRunningApplications()
         ctrl.actionsDidChangeDockPreferences(ctrl.actions)
         ctrl.relayoutImmediate()
+    }
+
+    func triggerBezelHUDVolumePreview() {
+        guard let ctrl = controller else { return }
+        if !showBezelHUD {
+            showBezelHUD = true
+            applyAndSave()
+        }
+        let next = (previewVolumeStep >= 88) ? 72 : (previewVolumeStep + 7)
+        let dir = (next >= previewVolumeStep) ? 1 : -1
+        previewVolumeStep = next
+        ctrl.previewBezelHUDKind(.volume, value: Float(next) / 100.0, muted: false, direction: dir)
+    }
+
+    func triggerBezelHUDBrightnessPreview() {
+        guard let ctrl = controller else { return }
+        if !showBezelHUD {
+            showBezelHUD = true
+            applyAndSave()
+        }
+        let next = (previewBrightnessStep >= 75) ? 35 : (previewBrightnessStep + 10)
+        let dir = (next >= previewBrightnessStep) ? 1 : -1
+        previewBrightnessStep = next
+        ctrl.previewBezelHUDKind(.brightness, value: Float(next) / 100.0, muted: false, direction: dir)
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -3558,6 +3588,33 @@ struct CovePreferencesView: View {
     private var behaviorPage: some View {
         Form {
             Section("Dock Tools") {
+                CoveSettingRow(
+                    title: "Dock-Anchored System HUD",
+                    description: "Replaces the macOS Volume, Brightness, and Keyboard Backlight overlay with a seamless Liquid Glass notch fused to the center of the Dock."
+                ) {
+                    Toggle("", isOn: $store.showBezelHUD)
+                        .labelsHidden()
+                        .onChange(of: store.showBezelHUD) { _, _ in store.applyAndSave() }
+                }
+
+                if store.showBezelHUD {
+                    CoveSettingRow(
+                        title: "Preview System HUD",
+                        description: "Step Volume or Brightness to test the Liquid Glass merge, speaker/sun motion, and rolling digits."
+                    ) {
+                        HStack(spacing: 8) {
+                            Button("Volume") {
+                                store.triggerBezelHUDVolumePreview()
+                            }
+                            .controlSize(.small)
+                            Button("Brightness") {
+                                store.triggerBezelHUDBrightnessPreview()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
                 CoveSettingRow(
                     title: "Hover Window Previews",
                     description: "Show a live Exposé thumbnail strip above open apps on hover. Click to jump to a window or press × to close it."
