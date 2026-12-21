@@ -306,6 +306,7 @@ static DKWeatherSnapshot * _Nullable DKWeatherDeserializeSnapshot(NSDictionary *
 @property (nonatomic, strong, nullable) DKWeatherSnapshot *injectedSnapshot;
 @property (nonatomic, assign, readwrite, getter=isFetching) BOOL fetching;
 @property (nonatomic, assign) BOOL started;
+@property (nonatomic, strong, nullable) NSURLSessionDataTask *activeFetch;
 @property (nonatomic, assign) uint64_t fetchGeneration;
 @property (nonatomic, strong) NSURLSession *urlSession;
 @property (nonatomic, strong, nullable) dispatch_source_t refreshTimer;
@@ -873,6 +874,9 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
 - (void)stop {
     self.started = NO;
     self.fetchGeneration++;
+    [self.activeFetch cancel];
+    self.activeFetch = nil;
+    self.fetching = NO;
     [self stopRefreshTimer];
 }
 
@@ -964,9 +968,11 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
         [self notifyDelegate];
         return;
     }
-    if (self.paused) return;
+    if (!self.started || self.paused) return;
 
     uint64_t gen = ++self.fetchGeneration;
+    [self.activeFetch cancel];
+    self.activeFetch = nil;
     self.fetching = YES;
 
     if (self.customCity.length > 0 && (fabs(self.customLatitude) > 1e-5 || fabs(self.customLongitude) > 1e-5)) {
@@ -1038,6 +1044,7 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
             [s fetchOpenMeteoForLatitude:lat longitude:lon cityName:finalCity regionName:region usingCustomCity:NO generation:gen];
         });
     }];
+    self.activeFetch = task;
     [task resume];
 }
 
@@ -1083,6 +1090,7 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
             }
         });
     }];
+    self.activeFetch = task;
     [task resume];
 }
 
@@ -1126,6 +1134,7 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
             }
         });
     }];
+    self.activeFetch = task;
     [task resume];
 }
 
@@ -1180,6 +1189,7 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
             }
         });
     }];
+    self.activeFetch = task;
     [task resume];
 }
 

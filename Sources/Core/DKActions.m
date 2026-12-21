@@ -721,6 +721,30 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }
 
     if (tile.kind == DKTileKindFolder) {
+        if (tile.recentsListType > 0) {
+            for (NSInteger type = 1; type <= 5; ++type) {
+                DKMenuCommand cmd = (DKMenuCommand)(DKMenuCommandRecentsApplications + type - 1);
+                NSMenuItem *choice = [self itemWithTitle:[DKPreferences labelForRecentsListType:type]
+                    tag:cmd keyEquivalent:@"" alternate:NO];
+                choice.state = type == tile.recentsListType ? NSControlStateValueOn : NSControlStateValueOff;
+                [menu addItem:choice];
+            }
+            [menu addItem:NSMenuItem.separatorItem];
+            NSArray<NSString *> *viewNames = @[NSLocalizedString(@"Automatic", nil), NSLocalizedString(@"Fan", nil),
+                NSLocalizedString(@"Grid", nil), NSLocalizedString(@"List", nil)];
+            const DKMenuCommand commands[] = {DKMenuCommandShowAsAutomatic, DKMenuCommandShowAsFan,
+                DKMenuCommandShowAsGrid, DKMenuCommandShowAsList};
+            const DKStackShowAs modes[] = {DKStackShowAsAutomatic, DKStackShowAsFan, DKStackShowAsGrid, DKStackShowAsList};
+            for (NSUInteger i = 0; i < viewNames.count; ++i) {
+                NSMenuItem *choice = [self itemWithTitle:viewNames[i] tag:commands[i] keyEquivalent:@"" alternate:NO];
+                choice.state = tile.showAs == modes[i] ? NSControlStateValueOn : NSControlStateValueOff;
+                [menu addItem:choice];
+            }
+            [menu addItem:NSMenuItem.separatorItem];
+            [menu addItem:[self itemWithTitle:NSLocalizedString(@"Remove from Dock", nil)
+                tag:DKMenuCommandRemoveFromDock keyEquivalent:@"" alternate:NO]];
+            return menu;
+        }
         // Exact DockMenus.plist "volume" template when folder points to a removable/ejectable volume:
         // 10000 OPTIONS (1004 REMOVE_FROM_DOCK, 1005 SHOW_IN_FINDER), 1033 EJECT, 2000 sep, 1000 OPEN
         if (tile.path.length > 0 && [DKActions isRemovableVolumeURL:[NSURL fileURLWithPath:tile.path]]) {
@@ -1714,6 +1738,22 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
             [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Desktop-Settings.extension"]];
             return YES;
 
+        case DKMenuCommandRecentsApplications:
+        case DKMenuCommandRecentsDocuments:
+        case DKMenuCommandRecentsServers:
+        case DKMenuCommandRecentsVolumes:
+        case DKMenuCommandRecentsItems: {
+            if (!tile || tile.kind != DKTileKindFolder || tile.recentsListType == 0) return NO;
+            tile.recentsListType = command - DKMenuCommandRecentsApplications + 1;
+            tile.label = [DKPreferences labelForRecentsListType:tile.recentsListType];
+            [self.model persistLayout];
+            [tile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:self.model.trashMonitor.isTrashFull];
+            if ([self.model.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+                [self.model.delegate dockModelDidUpdateIcons:self.model];
+            }
+            return YES;
+        }
+
         case DKMenuCommandSortName:
         case DKMenuCommandSortDateAdded:
         case DKMenuCommandSortDateCreated:
@@ -1725,15 +1765,22 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
             else if (command == DKMenuCommandSortDateCreated) tile.sortBy = DKStackSortByDateCreated;
             else if (command == DKMenuCommandSortDateModified) tile.sortBy = DKStackSortByDateModified;
             else if (command == DKMenuCommandSortKind) tile.sortBy = DKStackSortByKind;
+            [self.model persistLayout];
             [tile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:self.model.trashMonitor.isTrashFull];
-            [self.model rebuildFromPreferences];
+            if ([self.model.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+                [self.model.delegate dockModelDidUpdateIcons:self.model];
+            }
             return YES;
 
         case DKMenuCommandDisplayAsFolder:
         case DKMenuCommandDisplayAsStack:
             if (!tile || tile.kind != DKTileKindFolder) return NO;
             tile.displayAs = (command == DKMenuCommandDisplayAsFolder) ? DKStackDisplayAsFolder : DKStackDisplayAsStack;
+            [self.model persistLayout];
             [tile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:self.model.trashMonitor.isTrashFull];
+            if ([self.model.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+                [self.model.delegate dockModelDidUpdateIcons:self.model];
+            }
             return YES;
 
         case DKMenuCommandShowAsAutomatic:
@@ -1745,6 +1792,11 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
             else if (command == DKMenuCommandShowAsFan) tile.showAs = DKStackShowAsFan;
             else if (command == DKMenuCommandShowAsGrid) tile.showAs = DKStackShowAsGrid;
             else if (command == DKMenuCommandShowAsList) tile.showAs = DKStackShowAsList;
+            [self.model persistLayout];
+            [tile refreshIconForDarkAppearance:self.model.darkAppearance trashFull:self.model.trashMonitor.isTrashFull];
+            if ([self.model.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+                [self.model.delegate dockModelDidUpdateIcons:self.model];
+            }
             return YES;
 
         case DKMenuCommandToggleIndicators:
@@ -1761,7 +1813,10 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
         case DKMenuCommandToggleRecents:
             p.showRecents = !p.showRecents;
             [p save];
-            [self.model syncRunningApplications];
+            if (self.model.observeSystem) {
+                [self.model syncRunningApplications];
+            }
+            [self.model refreshRecentsVisibilityAnimated:YES];
             return YES;
 
         case DKMenuCommandToggleMiniPlayer:
@@ -2133,7 +2188,51 @@ static void DKUnmountDoneCallback(DKDADiskRef disk, DKDADissenterRef dissenter, 
     return NO;
 }
 
-#pragma mark - Folder Sorting
+#pragma mark - Stack Contents
+
++ (NSArray<NSURL *> *)resolvedItemsForStackTile:(DKTile *)tile {
+    NSInteger type = tile.recentsListType;
+    if (type == 0) return [self sortedContentsOfFolderAtPath:tile.path ?: @"" sortBy:tile.sortBy];
+    if (type == 4) {
+        return [NSFileManager.defaultManager mountedVolumeURLsIncludingResourceValuesForKeys:nil
+            options:NSVolumeEnumerationSkipHiddenVolumes] ?: @[];
+    }
+
+    const char *key = NULL;
+    switch (type) {
+        case 1: key = "kLSSharedFileListRecentApplicationItems"; break;
+        case 2: key = "kLSSharedFileListRecentDocumentItems"; break;
+        case 3: key = "kLSSharedFileListRecentServerItems"; break;
+        case 5: key = "kLSSharedFileListFavoriteItems"; break;
+        default: return @[];
+    }
+    DKLSSharedFileListCreateFn create = (DKLSSharedFileListCreateFn)dlsym(RTLD_DEFAULT, "LSSharedFileListCreate");
+    DKLSSharedFileListCopySnapshotFn snapshot = (DKLSSharedFileListCopySnapshotFn)dlsym(RTLD_DEFAULT, "LSSharedFileListCopySnapshot");
+    DKLSSharedFileListItemCopyResolvedURLFn resolve = (DKLSSharedFileListItemCopyResolvedURLFn)dlsym(RTLD_DEFAULT, "LSSharedFileListItemCopyResolvedURL");
+    const CFStringRef *listKey = (const CFStringRef *)dlsym(RTLD_DEFAULT, key);
+    if (create && snapshot && resolve && listKey && *listKey) {
+        CFTypeRef list = create(kCFAllocatorDefault, *listKey, NULL);
+        if (list) {
+            CFArrayRef items = snapshot(list, NULL);
+            CFRelease(list);
+            if (items) {
+                NSMutableOrderedSet<NSURL *> *urls = [NSMutableOrderedSet orderedSet];
+                const UInt32 noInteractionOrMount = 0x3u; // Same resolve flags as per-app recent documents.
+                for (CFIndex i = 0; i < CFArrayGetCount(items) && urls.count < 60; ++i) {
+                    CFURLRef resolved = resolve(CFArrayGetValueAtIndex(items, i), noInteractionOrMount, NULL);
+                    if (resolved) [urls addObject:CFBridgingRelease(resolved)];
+                }
+                CFRelease(items);
+                if (urls.count > 0) return urls.array;
+            }
+        }
+    }
+
+    if (type == 2) return NSDocumentController.sharedDocumentController.recentDocumentURLs ?: @[];
+    if (type == 1 && tile.recentApplicationURLsProvider) return tile.recentApplicationURLsProvider();
+    return @[];
+}
+
 
 + (NSArray<NSURL *> *)sortedContentsOfFolderAtPath:(NSString *)path sortBy:(DKStackSortBy)sortBy {
     if (path.length == 0) return @[];

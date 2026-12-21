@@ -16,6 +16,7 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) DKStackShowAs showAs;
 @property (nonatomic, assign) DKStackDisplayAs displayAs;
 @property (nonatomic, assign) DKStackSortBy sortBy;
+@property (nonatomic, assign) NSInteger recentsListType; // 0 for a folder; imported list types 1–5.
 @property (nonatomic, assign) BOOL smallSpacer;
 @property (nonatomic, assign) BOOL pinned;
 @property (nonatomic, copy) NSArray<DKTileRecord *> *groupItems;
@@ -56,10 +57,12 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) NSInteger miniPlayerDockIndex;   // -1 = default before separator; >= 1 = user-reordered Dock slot
 @property (nonatomic, assign) NSInteger weatherPillDockIndex;  // -1 = default before separator; >= 1 = user-reordered Dock slot
 @property (nonatomic, assign) NSInteger calendarPillDockIndex; // -1 = default before separator; >= 1 = user-reordered Dock slot
+@property (nonatomic, assign) NSInteger messagesPillDockIndex; // -1 = attached to Messages tile; >= 1 = user-reordered Dock slot
 @property (nonatomic, copy) NSArray<NSString *> *widgetPillOrder; // Tie-break order for co-located standalone pills
 @property (nonatomic, assign) BOOL showWindowPreviews;    // Hover live Exposé window thumbnail strip above running apps
 @property (nonatomic, assign) BOOL showDropShelf;         // Transient Liquid Glass drag-and-drop shelf near Dock
 @property (nonatomic, assign) BOOL stackHoverToOpen;      // Open folder Smart Stacks on hover dwell in addition to click
+@property (nonatomic, assign) BOOL showBezelHUD;          // Dock-anchored Liquid Glass Volume / Brightness / Backlight HUD
 @property (nonatomic, assign) DKAppGroupOpenStyle appGroupStyle; // Default open style for App Groups (Glass Grid vs Radial Arc)
 @property (nonatomic, assign) BOOL festiveFinderIcon;     // Christmas Santa hat & knit scarf overlay on Finder Dock icon
 @property (nonatomic, assign) BOOL hasCompletedOnboarding; // Guided first-launch tour completed
@@ -76,6 +79,8 @@ extern NSString * const DKPreferencesDidChangeNotification;
 
 // Imports current pinned layout & settings from com.apple.dock (read-only; never writes com.apple.dock)
 - (BOOL)importFromSystemDockReplacingLayout:(BOOL)replaceLayout;
+- (BOOL)importDockDictionary:(NSDictionary<NSString *, id> *)sys replacingLayout:(BOOL)replaceLayout;
++ (NSString *)labelForRecentsListType:(NSInteger)type;
 
 // Helper to compute effective autoHideSpeed in ms from autohideTimeModifier
 - (float)effectiveAutoHideSpeedMs;

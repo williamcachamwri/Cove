@@ -54,6 +54,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)isTileNotResponding:(DKTile *)tile;
 
 // Folder enumeration sorted by DKStackSortBy (shared by Stack Fan/Grid/List & tests)
++ (NSArray<NSURL *> *)resolvedItemsForStackTile:(DKTile *)tile;
 + (NSArray<NSURL *> *)sortedContentsOfFolderAtPath:(NSString *)path sortBy:(DKStackSortBy)sortBy;
 
 // Removable volume detection & exact Dock.app DiskArbitration unmount+eject pipeline

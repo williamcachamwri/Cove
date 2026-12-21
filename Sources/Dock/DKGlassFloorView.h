@@ -24,6 +24,30 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
 @property (nonatomic, readonly) BOOL usesNativeGlassEffectView;
 @property (nonatomic, readonly) BOOL opticsTuned;
 
+@property (nonatomic, assign) BOOL appIconPressed;
+
+// Seamless top-center bezel-anchored ear (inverted NotchShape fused monolithically into Dock glass)
+@property (nonatomic, assign) CGFloat bezelEarWidth;
+@property (nonatomic, assign) CGFloat bezelEarHeight;
+@property (nonatomic, assign) CGFloat bezelEarCenterX;
+@property (nonatomic, assign) CGFloat bezelEarCornerRadius;
+@property (nonatomic, assign) CGFloat bezelEarFilletRadius;
+// When YES, renders a standalone inverted-Notch ear anchored flush to the bottom screen bezel (y = 0)
+@property (nonatomic, assign) BOOL bezelEarStandaloneMode;
+
++ (CGPathRef)createUnifiedDockPathForSize:(CGSize)totalSize
+                               dockHeight:(CGFloat)dockHeight
+                         dockCornerRadius:(CGFloat)dockCornerRadius
+                               earCenterX:(CGFloat)earCenterX
+                                 earWidth:(CGFloat)earWidth
+                                earHeight:(CGFloat)earHeight
+                          earCornerRadius:(CGFloat)earCornerRadius
+                          earFilletRadius:(CGFloat)earFilletRadius CF_RETURNS_RETAINED;
+
++ (CGPathRef)createStandaloneBezelNotchPathForSize:(CGSize)size
+                                   topCornerRadius:(CGFloat)topRadius
+                                      filletRadius:(CGFloat)filletRadius CF_RETURNS_RETAINED;
+
 - (void)setAppIconForegroundImage:(nullable CGImageRef)cgImage
                 compositingFilter:(nullable NSString *)filterName
               allowsColorMatching:(BOOL)allowsColorMatching
@@ -43,6 +67,14 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
 
 @property (nonatomic, readonly) NSTextField *titleField;
 @property (nonatomic, readonly) NSTextField *subtitleField;
+
+// Exact era-calibrated tooltip metrics:
+// - macOS 26/27 (ECCartoucheGlassLayerController): minHeight 26pt, cornerRadius 13pt capsule
+// - macOS 14/15 (ECCartoucheBackdropLayerController @ 0x10007a3bc): minHeight 24pt, cornerRadius 4pt cartouche
++ (CGFloat)minimumHeightForNativeGlass:(BOOL)nativeGlass;
++ (CGFloat)preferredCornerRadiusForHeight:(CGFloat)height
+                              hasSubtitle:(BOOL)hasSubtitle
+                              nativeGlass:(BOOL)nativeGlass;
 
 - (void)showLabel:(NSString *)title
    secondaryLabel:(nullable NSString *)subtitle

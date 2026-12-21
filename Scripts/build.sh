@@ -2,6 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ $(uname -s) != Darwin ]] || ! command -v xcrun >/dev/null; then
+  echo "Cove builds require macOS and an installed Xcode toolchain." >&2
+  exit 1
+fi
+DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 mode=${1:-Release}
 case "$mode" in
   Release) flags=(-O2); swift_flags=(-O) ;;
@@ -13,7 +18,13 @@ esac
 
 # Compile Liquid Glass AppIcon if Assets.car is missing or stale
 if [[ -d Icon/AppIcon.icon ]] && [[ ! -f Resources/Assets.car || Icon/AppIcon.icon/icon.json -nt Resources/Assets.car ]]; then
-  ./Scripts/make_icon.sh >/dev/null
+  if ! ./Scripts/make_icon.sh >/dev/null; then
+    if [[ ! -s Resources/AppIcon.icns ]]; then
+      echo "error: failed to compile the app icon and no fallback exists." >&2
+      exit 1
+    fi
+    echo "warning: Icon Composer compilation failed; keeping existing app icon resources." >&2
+  fi
 fi
 
 # Fetch and SHA-256 verify pinned Sparkle 2 framework
@@ -29,10 +40,10 @@ while IFS= read -r dir; do
   include_flags+=("-I$dir")
 done < <(find Sources -type d | LC_ALL=C sort)
 
-common_flags=(-mmacosx-version-min=26.0 -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror "${include_flags[@]}" "-I$out/obj" -Fbuild/Sparkle "${flags[@]}")
+common_flags=("-mmacosx-version-min=${DEPLOYMENT_TARGET}" -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror "${include_flags[@]}" "-I$out/obj" -Fbuild/Sparkle "${flags[@]}")
 c_flags=(-std=c11 "${common_flags[@]}")
 objc_flags=(-fobjc-arc "${common_flags[@]}")
-link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework CoreImage -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework Contacts -framework EventKit -framework CoreLocation -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift -Wl,-rpath,@executable_path/../Frameworks)
+link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework CoreImage -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework CoreAudio -framework AudioToolbox -framework IOKit -framework Contacts -framework EventKit -framework CoreLocation -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift -Wl,-rpath,@executable_path/../Frameworks)
 
 objects=()
 
@@ -44,9 +55,9 @@ done < <(find Sources/UI -name '*.swift' | LC_ALL=C sort)
 
 swift_obj="$out/obj/CoveSwiftUI.o"
 xcrun swiftc -parse-as-library -whole-module-optimization \
-  -target arm64-apple-macosx26.0 \
+  -target "arm64-apple-macosx${DEPLOYMENT_TARGET}" \
   -sdk "$sdk_path" \
-  -g "${swift_flags[@]}" \
+  -g -warnings-as-errors "${swift_flags[@]}" \
   "${include_flags[@]}" \
   -F build/Sparkle \
   -import-objc-header Sources/App/CoveSwiftBridge.h \
@@ -73,6 +84,7 @@ done < <(find Sources -name '*.m' | LC_ALL=C sort)
 # Validate and copy English-only resources + compiled Liquid Glass AppIcon assets
 plutil -lint Info.plist Resources/en.lproj/Localizable.strings >/dev/null
 cp Info.plist "$app/Contents/"
+/usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
 rm -rf "$app/Contents/Resources"/*.lproj
 cp -R Resources/en.lproj "$app/Contents/Resources/"
 if [[ -f Resources/Assets.car ]]; then
@@ -162,6 +174,7 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKTile.o" "$out/obj/DKGlassFloorView.o" \
     "$out/obj/DKNowPlayingMonitor.o" "$out/obj/DKMiniPlayerLayer.o" \
     "$out/obj/DKMessagesMonitor.o" "$out/obj/DKMessagesPillLayer.o" \
+    "$out/obj/DKSystemHUDMonitor.o" "$out/obj/DKBezelHUDLayer.o" \
     "$out/obj/DKGenieOverlayController.o" "$out/obj/DKMinimizeStage.o" "$out/obj/DKWindowMinimizeManager.o" \
     "$out/obj/DKDockModel.o" "$out/obj/DKAppMenuProvider.o" "$out/obj/DKActions.o" \
     "$out/obj/DKStackController.o" "$out/obj/DKAppGroupController.o" "$out/obj/DKWindowPreviewController.o" "$out/obj/DKCalendarPeekController.o" "$out/obj/DKCalendarPillLayer.o" "$out/obj/DKWeatherMonitor.o" "$out/obj/DKWeatherPeekController.o" "$out/obj/DKWeatherPillLayer.o" "$out/obj/DKDropShelfController.o" "$out/obj/DKSystemObserver.o" \
@@ -170,4 +183,13 @@ if [[ ${2:-} == test ]]; then
     "$out/obj/DKDockBarController+Layout.o" "$out/obj/DKDockBarController+Interaction.o" "$out/obj/DKDockBarController+SystemDelegates.o" \
     "${link_flags[@]}" "$test_rpath" -o "$out/GlassAndTileTests"
   "$out/GlassAndTileTests"
+
+  # 4. Recovery, input handling, media stream and database regressions.
+  test_objects=()
+  for obj in "${objects[@]}"; do
+    [[ "$obj" == "$out/obj/main.o" ]] || test_objects+=("$obj")
+  done
+  xcrun clang "${objc_flags[@]}" Tests/HardeningRegressionTests.m \
+    "${test_objects[@]}" "${link_flags[@]}" "$test_rpath" -o "$out/HardeningRegressionTests"
+  "$out/HardeningRegressionTests"
 fi

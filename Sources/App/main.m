@@ -3,6 +3,7 @@
 #import "DKPreferences.h"
 #import "DKDockModel.h"
 #import "DKDockBarController.h"
+#import "DKSystemHUDMonitor.h"
 #import "DKSparkleUpdater.h"
 #import "CoveSwiftUI-Swift.h"
 
@@ -104,12 +105,15 @@
     BOOL allowSecondary = [args containsObject:@"--open-settings"] ||
                           [args containsObject:@"--open-onboarding"] ||
                           [args containsObject:@"--preview-messages"] ||
+                          [args containsObject:@"--preview-miniplayer"] ||
                           [args containsObject:@"--preview-window-strip"] ||
                           [args containsObject:@"--preview-drop-shelf"] ||
                           [args containsObject:@"--preview-downloads-fan"] ||
                           [args containsObject:@"--preview-downloads-grid"] ||
                           [args containsObject:@"--preview-app-group-grid"] ||
-                          [args containsObject:@"--preview-app-group-arc"];
+                          [args containsObject:@"--preview-app-group-arc"] ||
+                          [args containsObject:@"--preview-bezel-volume"] ||
+                          [args containsObject:@"--preview-bezel-brightness"];
 
     NSString *bid = NSBundle.mainBundle.bundleIdentifier;
     if (bid.length > 0 && !allowSecondary) {
@@ -293,6 +297,21 @@
         });
     }
 
+    if ([args containsObject:@"--preview-bezel-volume"]) {
+        self.preferences.showBezelHUD = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            weakSelf.controller.bezelHUDDismissDelay = 30.0;
+            [weakSelf.controller previewBezelHUDKind:DKSystemHUDKindVolume value:0.85f muted:NO direction:1];
+        });
+    }
+    if ([args containsObject:@"--preview-bezel-brightness"]) {
+        self.preferences.showBezelHUD = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(280 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            weakSelf.controller.bezelHUDDismissDelay = 30.0;
+            [weakSelf.controller previewBezelHUDKind:DKSystemHUDKindBrightness value:0.35f muted:NO direction:1];
+        });
+    }
+
     if ([args containsObject:@"--open-settings"]) {
         [self showSettingsWindow];
         for (NSString *a in args) {
@@ -318,6 +337,7 @@
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification;
     [self.controller stop];
+    [DKSystemHUDMonitor restoreSystemOSDOnTermination];
 }
 
 @end

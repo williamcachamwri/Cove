@@ -13,11 +13,57 @@
 #import "DKWindowMinimizeManager.h"
 #import "CoveSwiftUI-Swift.h"
 
+@interface DKWeatherPillLayer (TestInspection)
+@property (nonatomic, strong, readonly) CALayer *standaloneIconLayer;
+@property (nonatomic, strong, readonly) CATextLayer *titleLayer;
+@property (nonatomic, strong, readonly) CATextLayer *subtitleLayer;
+@end
+
+@interface DKCalendarPillLayer (TestInspection)
+@property (nonatomic, strong, readonly) CATextLayer *titleLayer;
+@property (nonatomic, strong, readonly) CATextLayer *subtitleLayer;
+@property (nonatomic, strong, readonly) CALayer *accentBarLayer;
+@end
+
+@interface DKMessagesPillLayer (TestInspection)
+@property (nonatomic, strong, readonly) NSArray *slots;
+@end
+
+@interface DKMiniPlayerLayer (TestInspection)
+@property (nonatomic, strong, readonly) CALayer *artworkContainer;
+@property (nonatomic, strong, readonly) CALayer *marqueeClipLayer;
+@property (nonatomic, strong, readonly) CATextLayer *timeLabelLayer;
+@property (nonatomic, strong, readonly) CALayer *prevBgLayer;
+@property (nonatomic, strong, readonly) CALayer *playBgLayer;
+@property (nonatomic, strong, readonly) CALayer *nextBgLayer;
+@property (nonatomic, strong, readonly) CALayer *likeBgLayer;
+@end
+
+@interface DKDockBarController (TooltipTestInspection)
+@property (nonatomic, strong, readonly) DKLabelWindow *labelWindow;
+- (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt;
+@end
+
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+
+        const CGRect notchedScreen = CGRectMake(0, 0, 1512, 982);
+        const CGRect externalScreen = CGRectMake(1512, -98, 1920, 1080);
+        assert([DKDockBarController windowBounds:CGRectMake(0, 37, 1512, 945)
+                          coversFullscreenStageOnScreenQuartz:notchedScreen topSafeInset:37 menuBarHeight:24
+                              isAXFullScreen:1 hasVisibleDesktopLayerOnScreen:NO]);
+        assert([DKDockBarController windowBounds:externalScreen
+                          coversFullscreenStageOnScreenQuartz:externalScreen topSafeInset:0 menuBarHeight:0
+                              isAXFullScreen:1 hasVisibleDesktopLayerOnScreen:NO]);
+        assert(![DKDockBarController windowBounds:externalScreen
+                           coversFullscreenStageOnScreenQuartz:externalScreen topSafeInset:0 menuBarHeight:0
+                               isAXFullScreen:0 hasVisibleDesktopLayerOnScreen:NO]);
+        assert(![DKDockBarController windowBounds:CGRectMake(0, 37, 1512, 945)
+                           coversFullscreenStageOnScreenQuartz:notchedScreen topSafeInset:37 menuBarHeight:24
+                               isAXFullScreen:-1 hasVisibleDesktopLayerOnScreen:YES]);
 
         // 1. Verify native NSGlassEffectView in pure Objective-C DKGlassFloorView
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -33,13 +79,50 @@ int main(int argc, const char *argv[]) {
         [win orderFrontRegardless];
         [win displayIfNeeded];
         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
-        assert(glass.usesNativeGlassEffectView);
+        BOOL expectedNativeGlass = NSClassFromString(@"NSGlassEffectView") != Nil;
+        assert(glass.usesNativeGlassEffectView == expectedNativeGlass);
         assert(fabs(glass.cornerRadius - 22.0) < 0.01);
         [glass refreshOptics];
-        if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27 &&
+        if (expectedNativeGlass &&
             !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency &&
             !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
             assert(glass.opticsTuned);
+        }
+        if (expectedNativeGlass) {
+            NSView *nativeGlass = glass.subviews.firstObject;
+            assert([nativeGlass respondsToSelector:NSSelectorFromString(@"style")]);
+            assert([[nativeGlass valueForKey:@"style"] integerValue] == 1);
+        }
+        {
+            DKLabelWindow *shadowProbe = [[DKLabelWindow alloc] init];
+            assert(shadowProbe.hasShadow == (!expectedNativeGlass ||
+                NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency));
+        }
+        if (!expectedNativeGlass) {
+            NSUInteger materialIndex = NSNotFound;
+            NSUInteger rimIndex = NSNotFound;
+            NSUInteger visibleBorderRims = 0;
+            for (NSUInteger i = 0; i < glass.subviews.count; ++i) {
+                NSView *subview = glass.subviews[i];
+                if ([subview isKindOfClass:NSVisualEffectView.class]) materialIndex = i;
+                for (CALayer *layer in subview.layer.sublayers) {
+                    if (!layer.hidden && layer.borderWidth >= 0.5) {
+                        assert([subview hitTest:NSMakePoint(12.0, 12.0)] == nil);
+                        rimIndex = i;
+                        visibleBorderRims++;
+                    }
+                }
+            }
+            assert(materialIndex != NSNotFound && rimIndex != NSNotFound && rimIndex > materialIndex);
+            assert(visibleBorderRims >= 2); // Exact macOS 14/15 FloorLayer _outerRimLayer + _innerRimLayer
+            // Classic macOS 14/15 floor has exact FloorLayer shadow (opacity=0.25, radius=20.0); tooltip pill does not.
+            assert(fabs(glass.layer.shadowOpacity - 0.25f) < 0.01f);
+            assert(fabs(glass.layer.shadowRadius - 20.0) < 0.01);
+            assert(glass.layer.shadowPath != NULL);
+            glass.glassStyle = DKGlassStyleTooltipPill;
+            assert(glass.layer.shadowOpacity == 0.0f && glass.layer.shadowPath == NULL);
+            glass.glassStyle = DKGlassStyleDockFloor;
+            assert(fabs(glass.layer.shadowOpacity - 0.25f) < 0.01f && glass.layer.shadowPath != NULL);
         }
         printf("  DKGlassFloorView nativeGlass=%d opticsTuned=%d\n", glass.usesNativeGlassEffectView, glass.opticsTuned);
 
@@ -426,9 +509,11 @@ int main(int argc, const char *argv[]) {
             [ctrl.messagesMonitor injectTestThreads:@[]];
             printf("  Multi-rigid hover lock test passed: MP unmag=%.1fpt vs mag=%.1fpt\n", mpWidthUnmag, mpWidthMag);
 
-            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 8 tabs & steps
+            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 9 tabs & steps
             NSWindow *sWin = [CoveSettingsBridge.shared createForTestingWithDockController:ctrl];
             assert(sWin != nil);
+            assert(sWin.titlebarAppearsTransparent == NO);
+            assert(sWin.toolbarStyle == NSWindowToolbarStyleUnified);
             for (NSInteger tab = 0; tab < 9; ++tab) {
                 [CoveSettingsBridge.shared selectTabIndex:tab];
             }
@@ -644,6 +729,27 @@ int main(int argc, const char *argv[]) {
             assert(grpTile != nil && grpTile.icon != nil && grpTile.icon.size.width > 10.0);
             [ctrl relayoutImmediate];
             NSRect grpScr = NSOffsetRect(grpTile.currentFrame, ctrl.dockWindow.frame.origin.x, ctrl.dockWindow.frame.origin.y);
+
+            // Hovering an App Group tile must immediately dismiss lingering hover previews and display
+            // the group's custom name in Cove's Liquid Glass tooltip, updating live when renamed.
+            [ctrl.windowPreviewController showPreviewForTile:appTile
+                                            anchorScreenRect:tileScr
+                                                 orientation:DKOrientationBottom
+                                                      screen:sc
+                                                     windows:@[w1]];
+            assert(ctrl.windowPreviewController.isVisible == YES);
+            NSPoint grpCenter = NSMakePoint(NSMidX(grpScr), NSMidY(grpScr));
+            [ctrl dockViewMouseMovedAtScreenPoint:grpCenter];
+            assert(ctrl.windowPreviewController.isVisible == NO);
+            assert(ctrl.labelWindow.isVisible == YES);
+            assert([ctrl.labelWindow.titleField.stringValue isEqualToString:@"Productivity"]);
+
+            assert([model renameGroupTile:grpTile toName:@"Creative Studio"] == YES);
+            assert([grpTile.label isEqualToString:@"Creative Studio"]);
+            assert([ctrl.labelWindow.titleField.stringValue isEqualToString:@"Creative Studio"]);
+            DKTileRecord *renamedRec = [grpTile toRecord];
+            assert([renamedRec.label isEqualToString:@"Creative Studio"]);
+            [ctrl.labelWindow hideTooltip];
 
             // Style 1: Glass Grid (11 apps -> 2 pages of 9 + 2, ALWAYS fixed iOS 3x3 Liquid Glass squircle!)
             [ctrl.appGroupController openGroupTile:grpTile
@@ -885,16 +991,21 @@ int main(int argc, const char *argv[]) {
                 [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.15]];
                 CGRect probeQ = [DKGenieOverlayController quartzRectFromAppKitRect:probe.frame];
                 __block DKMinimizeStage *captured = nil;
-                dispatch_semaphore_t done = dispatch_semaphore_create(0);
-                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                    captured = [DKMinimizeStage captureExcludingWindowID:(CGWindowID)probe.windowNumber
-                                                            excludedRect:probeQ
-                                                            dockWindowID:kCGNullWindowID
-                                                           dockPatchRect:CGRectZero];
-                    dispatch_semaphore_signal(done);
-                });
-                while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0) {
-                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                for (int attempt = 0; attempt < 3 && captured == nil; ++attempt) {
+                    if (attempt > 0) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+                    }
+                    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                        captured = [DKMinimizeStage captureExcludingWindowID:(CGWindowID)probe.windowNumber
+                                                                excludedRect:probeQ
+                                                                dockWindowID:kCGNullWindowID
+                                                               dockPatchRect:CGRectZero];
+                        dispatch_semaphore_signal(done);
+                    });
+                    while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                    }
                 }
                 assert(captured != nil);
                 assert(captured.presented == NO);
@@ -1134,7 +1245,7 @@ int main(int argc, const char *argv[]) {
                         break;
                     }
                 }
-                assert(sawGlassForeground == YES);
+                if (ctrl.floorView.usesNativeGlassEffectView) assert(sawGlassForeground == YES);
 
                 // Switch back to Default Light -> glass views pruned & normal imageLayer restored
                 [iconMon applyIconAppearanceTheme:1 tintColorName:9 otherTintColor:NULL appearanceTheme:1];
@@ -1257,7 +1368,7 @@ int main(int argc, const char *argv[]) {
                     NSColor *blueTint = [NSColor colorWithSRGBRed:0.0 green:0.533 blue:1.0 alpha:1.0];
                     igv.glassTintColor = blueTint;
                     [igv setAppIconForegroundImage:sampleIconCG
-                                 compositingFilter:@"clearIconBlendMode"
+                                 compositingFilter:(expectedNativeGlass ? @"clearIconBlendMode" : nil)
                                allowsColorMatching:NO
                                 prefersHighDynamic:NO
                                        iconPadding:5.0];
@@ -1284,7 +1395,7 @@ int main(int argc, const char *argv[]) {
                     assert(NSEqualRects(fgSub.frame, NSMakeRect(-5.0, -5.0, 58.0, 58.0)));
                     assert([fgSub hitTest:NSMakePoint(12.0, 12.0)] == nil);
 
-                    if (igv.usesNativeGlassEffectView && [glassSub respondsToSelector:@selector(tintColor)]) {
+                    if (igv.usesNativeGlassEffectView && [glassSub respondsToSelector:NSSelectorFromString(@"tintColor")]) {
                         NSColor *tLit = [glassSub valueForKey:@"tintColor"];
                         assert(tLit != nil);
                         // ClearDark -> automatic obsidian tint when glassTintColor is nil
@@ -1503,6 +1614,31 @@ int main(int argc, const char *argv[]) {
                                              scale:2.0];
                     assert([measurePill.displayedSecondaryLine isEqualToString:@"Chongqing · H:-10° L:-17°"]);
 
+                    // Standalone Weather pill icon follows DKIconAppearanceMonitor style changes (not permanently cached)
+                    [iconMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0];
+                    [measurePill layoutForPillRect:CGRectMake(0, 0, chongqingW, 60.0)
+                                  weatherTileFrame:CGRectZero
+                                         tileInset:2.0
+                                       orientation:DKOrientationBottom
+                                    darkAppearance:NO
+                                             scale:2.0];
+                    id weatherIconLight = measurePill.standaloneIconLayer.contents;
+                    assert(weatherIconLight != nil);
+                    [iconMon applyIconAppearanceTheme:2 tintColorName:0 otherTintColor:NULL appearanceTheme:1];
+                    [measurePill layoutForPillRect:CGRectMake(0, 0, chongqingW, 60.0)
+                                  weatherTileFrame:CGRectZero
+                                         tileInset:2.0
+                                       orientation:DKOrientationBottom
+                                    darkAppearance:YES
+                                             scale:2.0];
+                    id weatherIconDark = measurePill.standaloneIconLayer.contents;
+                    assert(weatherIconDark != nil);
+                    if (iconMon.supportsSystemIconAppearance &&
+                        [NSFileManager.defaultManager fileExistsAtPath:@"/System/Applications/Weather.app"]) {
+                        assert(weatherIconLight != weatherIconDark);
+                    }
+                    [iconMon refreshNow];
+
                     // Reposition Mini Player to index 1 (left of Weather at index 3) -> verify actual screen X ordering
                     assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:1] == YES);
                     assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:3] == YES);
@@ -1511,6 +1647,20 @@ int main(int argc, const char *argv[]) {
                     assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:1] == YES);
                     assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:3] == YES);
                     assert(CGRectGetMinX(ctrl.weatherPillCurrentFrame) < CGRectGetMinX(ctrl.miniPlayerCurrentFrame));
+                    // A solitary trailing slot, then two contiguous trailing standalone slots.
+                    NSInteger trailingIndex = (NSInteger)model.allTiles.count;
+                    assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:trailingIndex] == YES);
+                    assert(!CGRectIsEmpty(ctrl.miniPlayerCurrentFrame));
+                    assert(CGRectGetMinX(ctrl.miniPlayerCurrentFrame) > CGRectGetMaxX(model.allTiles.lastObject.currentFrame) - 1.0);
+                    assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:trailingIndex] == YES);
+                    CGRect trailingMP = ctrl.miniPlayerCurrentFrame;
+                    CGRect trailingWeather = ctrl.weatherPillCurrentFrame;
+                    assert(!CGRectIsEmpty(trailingMP) && !CGRectIsEmpty(trailingWeather));
+                    CGFloat lastTileRight = CGRectGetMaxX(model.allTiles.lastObject.currentFrame);
+                    assert(CGRectGetMinX(trailingMP) > lastTileRight - 1.0);
+                    assert(CGRectGetMinX(trailingWeather) > lastTileRight - 1.0);
+                    assert(!CGRectIntersectsRect(trailingMP, trailingWeather));
+
                     // Reset pill indices and clear test Now Playing snapshot
                     assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:-1] == YES);
                     assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:-1] == YES);
@@ -1566,6 +1716,628 @@ int main(int argc, const char *argv[]) {
                     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
                     [ctrl.weatherMonitor injectTestSnapshot:nil];
                     printf("  Weather engine (Open-Meteo/WMO/thermal), Liquid Glass Pill, 2-column Popover & 4-pill compression tests passed\n");
+                }
+
+                // 28. Verify macOS 14-27 parity: forced Dark Glass Floor, era-calibrated tooltip & Stack Grid,
+                //     CAFilter multiplyColor press-darken (regular + live glass), & exact separator span
+                {
+                    // 28a. Era-calibrated DKLabelWindow tooltip dimensions & corner radius
+                    assert(fabs([DKLabelWindow minimumHeightForNativeGlass:YES] - 26.0) < 1e-4);
+                    assert(fabs([DKLabelWindow minimumHeightForNativeGlass:NO] - 24.0) < 1e-4);
+                    assert(fabs([DKLabelWindow preferredCornerRadiusForHeight:26.0 hasSubtitle:NO nativeGlass:YES] - 13.0) < 1e-4);
+                    assert(fabs([DKLabelWindow preferredCornerRadiusForHeight:24.0 hasSubtitle:NO nativeGlass:NO] - 4.0) < 1e-4);
+
+                    // 28b. CAFilter kCAFilterMultiplyColor(0.4) press-darken on DKTileLayer (zero opacity fade)
+                    DKTileLayer *pressProbe = [[DKTileLayer alloc] init];
+                    [pressProbe setPressedDimmed:YES animated:NO];
+                    assert(pressProbe.pressed == YES);
+                    if (NSClassFromString(@"CAFilter") != Nil) {
+                        assert(pressProbe.imageLayer.filters.count == 1);
+                        assert([[pressProbe.imageLayer.filters.firstObject valueForKey:@"name"] isEqualToString:@"darken"]);
+                        assert(fabs(pressProbe.imageLayer.opacity - 1.0f) < 1e-4);
+                    }
+                    [pressProbe setPressedDimmed:NO animated:NO];
+                    assert(pressProbe.pressed == NO);
+                    assert(pressProbe.imageLayer.filters.count == 0);
+
+                    // 28c. Live glass icon appIconPressed applies CAFilter even if set before foreground image
+                    DKGlassFloorView *pressGlass = [[DKGlassFloorView alloc] initWithFrame:NSMakeRect(0, 0, 48, 48)];
+                    pressGlass.glassStyle = DKGlassStyleAppIcon;
+                    pressGlass.appIconPressed = YES;
+                    CGColorSpaceRef pcs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                    CGContextRef pctx = CGBitmapContextCreate(NULL, 32, 32, 8, 32 * 4, pcs,
+                                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                    CGContextSetRGBFillColor(pctx, 1.0, 1.0, 1.0, 1.0);
+                    CGContextFillRect(pctx, CGRectMake(0, 0, 32, 32));
+                    CGImageRef pImg = CGBitmapContextCreateImage(pctx);
+                    CGContextRelease(pctx);
+                    CGColorSpaceRelease(pcs);
+                    [pressGlass setAppIconForegroundImage:pImg compositingFilter:nil allowsColorMatching:YES prefersHighDynamic:NO iconPadding:4.0];
+                    NSView *pressFg = nil;
+                    for (NSView *sv in pressGlass.subviews) {
+                        if (sv.layer.contents != nil) { pressFg = sv; break; }
+                    }
+                    assert(pressFg != nil);
+                    if (NSClassFromString(@"CAFilter") != Nil) {
+                        assert(pressFg.layer.filters.count == 1);
+                        assert([[pressFg.layer.filters.firstObject valueForKey:@"name"] isEqualToString:@"darken"]);
+                    }
+                    pressGlass.appIconPressed = NO;
+                    assert(pressFg.layer.filters.count == 0);
+                    CGImageRelease(pImg);
+
+                    // 28d. Exact Dock.app separator length: floorThickness - 2 * ceil(floorThickness * 0.125)
+                    DKTileLayer *sepLayer = [[DKTileLayer alloc] init];
+                    sepLayer.isSeparator = YES;
+                    sepLayer.floorThickness = 72.0;
+                    [sepLayer layoutForTileRect:CGRectMake(0, 0, 16, 60)
+                                      tileInset:2.0
+                                   baseTileSize:56.0f
+                                    orientation:DKOrientationBottom
+                                 darkAppearance:YES
+                                          scale:2.0];
+                    CGFloat expectedSepH = 72.0 - 2.0 * ceil(72.0 * 0.125); // 72 - 18 = 54pt
+                    assert(fabs(CGRectGetHeight(sepLayer.separatorLineLayer.frame) - expectedSepH) < 0.5);
+
+                    // 28e. Forced Dark Glass Floor when ClearLight / TintedLight is active under Light Mode
+                    if (expectedNativeGlass) {
+                        DKIconAppearanceMonitor *iMon = DKIconAppearanceMonitor.sharedMonitor;
+                        NSAppearance *savedWinApp = ctrl.dockWindow.appearance;
+                        BOOL savedDark = model.darkAppearance;
+                        ctrl.dockWindow.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+                        model.darkAppearance = NO;
+                        [iMon applyIconAppearanceTheme:4 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // ClearLight
+                        [ctrl relayoutImmediate];
+                        assert(ctrl.floorView.darkAppearance == YES);
+                        [iMon applyIconAppearanceTheme:7 tintColorName:6 otherTintColor:NULL appearanceTheme:0]; // TintedLight
+                        [ctrl relayoutImmediate];
+                        assert(ctrl.floorView.darkAppearance == YES);
+                        [iMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // DefaultLight
+                        [ctrl relayoutImmediate];
+                        assert(ctrl.floorView.darkAppearance == NO);
+                        ctrl.dockWindow.appearance = savedWinApp;
+                        model.darkAppearance = savedDark;
+                        [iMon refreshNow];
+                        [ctrl relayoutImmediate];
+                    }
+
+                    // 28f. Stack Grid panel uses DKGlassFloorView (r=26pt) on macOS 26/27 & NSVisualEffectView (r=16pt) on 14/15
+                    NSString *gridTmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cove-grid-glass-%@", NSUUID.UUID.UUIDString]];
+                    [NSFileManager.defaultManager createDirectoryAtPath:gridTmp withIntermediateDirectories:YES attributes:nil error:nil];
+                    [@"sample" writeToFile:[gridTmp stringByAppendingPathComponent:@"doc.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                    DKTileRecord *gRec = [[DKTileRecord alloc] init];
+                    gRec.kind = DKTileKindFolder;
+                    gRec.path = gridTmp;
+                    gRec.label = @"GridGlass";
+                    gRec.showAs = DKStackShowAsGrid;
+                    DKTile *gTile = [DKTile tileFromRecord:gRec];
+                    [ctrl.stackController openStackForTile:gTile
+                                          anchorScreenRect:NSMakeRect(NSMaxX(sc.visibleFrame) - 120.0, sc.visibleFrame.origin.y + 8.0, 56.0, 56.0)
+                                               orientation:DKOrientationBottom
+                                                    screen:sc
+                                             pinnedByClick:YES];
+                    assert(ctrl.stackController.isExpanded == YES);
+                    NSWindow *gridWin = nil;
+                    NSRect gpFrame = ctrl.stackController.panelFrame;
+                    for (NSWindow *w in NSApp.windows) {
+                        if (fabs(NSMinX(w.frame) - NSMinX(gpFrame)) < 1.0 &&
+                            fabs(NSWidth(w.frame) - NSWidth(gpFrame)) < 1.0 &&
+                            fabs(NSHeight(w.frame) - NSHeight(gpFrame)) < 1.0) {
+                            gridWin = w;
+                            break;
+                        }
+                    }
+                    assert(gridWin != nil);
+                    BOOL foundExpectedGridBg = NO;
+                    for (NSView *sv in gridWin.contentView.subviews) {
+                        if (expectedNativeGlass && [sv isKindOfClass:DKGlassFloorView.class]) {
+                            DKGlassFloorView *gv = (DKGlassFloorView *)sv;
+                            assert(gv.glassStyle == DKGlassStyleLiquidSquircle);
+                            assert(fabs(gv.cornerRadius - 26.0) < 0.1);
+                            foundExpectedGridBg = YES;
+                        } else if (!expectedNativeGlass && [sv isKindOfClass:NSVisualEffectView.class]) {
+                            assert(fabs(sv.layer.cornerRadius - 16.0) < 0.1);
+                            foundExpectedGridBg = YES;
+                        }
+                    }
+                    assert(foundExpectedGridBg == YES);
+                    [ctrl.stackController dismissAnimated:NO];
+                    [NSFileManager.defaultManager removeItemAtPath:gridTmp error:nil];
+
+                    printf("  macOS 14-27 parity tests passed (Dark Glass Floor, tooltips, Stack Grid r=26, multiplyColor press, separator span)\n");
+                }
+
+                // 29. Verify exact Dock.app resize bounds (28pt standard / 40pt inline-pill floor, screen-fit ceiling,
+                //     Option-drag 16pt snap) AND compact inline pill non-overflow / non-overlap invariants
+                {
+                    // 29a. Dock separator resize bounds & Option-drag 16pt snapping
+                    assert(fabsf([DKDockBarController minimumInteractiveTileSizeWithInlinePills:NO] - 28.0f) < 0.01f);
+                    assert(fabsf([DKDockBarController minimumInteractiveTileSizeWithInlinePills:YES] - 40.0f) < 0.01f);
+
+                    float clampedNoPills = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:16.0f
+                                                                                            hasInlinePills:NO
+                                                                                             screenPrimary:1512.0
+                                                                                                totalUnits:14.0f
+                                                                                               modernGlass:YES
+                                                                                                optionHeld:NO];
+                    assert(fabsf(clampedNoPills - 28.0f) < 0.01f);
+
+                    float clampedWithPills = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:16.0f
+                                                                                              hasInlinePills:YES
+                                                                                               screenPrimary:1512.0
+                                                                                                  totalUnits:18.0f
+                                                                                                 modernGlass:YES
+                                                                                                  optionHeld:NO];
+                    assert(fabsf(clampedWithPills - 40.0f) < 0.01f);
+
+                    // Screen-fit upper bound on a crowded 1280pt screen (30 units)
+                    float maxFit1280 = [DKDockBarController maximumFitTileSizeForScreenPrimary:1280.0
+                                                                                    totalUnits:30.0f
+                                                                                   modernGlass:YES];
+                    assert(maxFit1280 >= 28.0f && maxFit1280 < 50.0f);
+                    float clampedBig = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:128.0f
+                                                                                        hasInlinePills:YES
+                                                                                         screenPrimary:1280.0
+                                                                                            totalUnits:30.0f
+                                                                                           modernGlass:YES
+                                                                                            optionHeld:NO];
+                    assert(fabsf(clampedBig - maxFit1280) < 0.01f);
+
+                    // Option-drag snaps cleanly to 16pt multiples within [effMin, effMax]
+                    float snapped58 = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:58.0f
+                                                                                       hasInlinePills:YES
+                                                                                        screenPrimary:1920.0
+                                                                                           totalUnits:16.0f
+                                                                                          modernGlass:YES
+                                                                                           optionHeld:YES];
+                    assert(fabsf(snapped58 - 48.0f) < 0.01f);
+                    float snapped72 = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:72.0f
+                                                                                       hasInlinePills:YES
+                                                                                        screenPrimary:1920.0
+                                                                                           totalUnits:16.0f
+                                                                                          modernGlass:YES
+                                                                                           optionHeld:YES];
+                    assert(fabsf(snapped72 - 64.0f) < 0.01f);
+
+                    // 29b. Compact DKMessagesPillLayer non-overflow invariants (26pt, 34pt, 44pt, 56pt)
+                    DKMessagesPillLayer *msgCompact = [[DKMessagesPillLayer alloc] init];
+                    msgCompact.revealProgress = 1.0;
+                    NSMutableArray<DKUnreadMessageThread *> *threeThreads = [NSMutableArray array];
+                    for (NSInteger ti = 0; ti < 3; ++ti) {
+                        DKUnreadMessageThread *th = [[DKUnreadMessageThread alloc] init];
+                        th.chatGUID = [NSString stringWithFormat:@"iMessage;-;chat-%ld", (long)ti];
+                        th.handleID = [NSString stringWithFormat:@"alex%ld@example.com", (long)ti];
+                        th.displayName = [NSString stringWithFormat:@"Alex %ld", (long)ti];
+                        th.previewText = @"Hello";
+                        th.unreadCount = 1;
+                        th.avatarImage = calIcon;
+                        [threeThreads addObject:th];
+                    }
+                    msgCompact.threads = threeThreads;
+                    CGFloat testHeights[] = { 26.0, 34.0, 44.0, 56.0 };
+                    for (size_t hi = 0; hi < 4; ++hi) {
+                        CGFloat h = testHeights[hi];
+                        CGRect tileR = CGRectMake(0.0, 0.0, h, h);
+                        CGRect pillR = CGRectMake(0.0, 0.0, h * 4.0, h);
+                        [msgCompact layoutForPillRect:pillR
+                                    messagesTileFrame:tileR
+                                            tileInset:2.0
+                                          orientation:DKOrientationBottom
+                                       darkAppearance:YES
+                                                scale:2.0];
+                        for (NSInteger si = 0; si < 3; ++si) {
+                            id slotObj = msgCompact.slots[(NSUInteger)si];
+                            CALayer *col = [slotObj valueForKey:@"columnLayer"];
+                            CALayer *av = [slotObj valueForKey:@"avatarContainerLayer"];
+                            CATextLayer *nm = [slotObj valueForKey:@"nameLayer"];
+                            assert(col.hidden == NO);
+                            CGFloat colH = CGRectGetHeight(col.frame);
+                            assert(CGRectGetMinY(av.frame) >= -0.25);
+                            assert(CGRectGetMaxY(av.frame) <= colH + 0.25);
+                            if (h < 40.0) {
+                                assert(nm.hidden == YES);
+                            } else if (h >= 50.0) {
+                                assert(nm.hidden == NO);
+                                assert(CGRectGetMinY(nm.frame) >= -0.25);
+                                assert(CGRectGetMaxY(nm.frame) <= CGRectGetMinY(av.frame) + 0.5);
+                            }
+                        }
+                    }
+
+                    // 29c. Compact DKMiniPlayerLayer non-overflow & zero title/button overlap (26pt, 34pt, 44pt, 56pt)
+                    DKMiniPlayerLayer *mpCompact = [[DKMiniPlayerLayer alloc] init];
+                    mpCompact.revealProgress = 1.0;
+                    DKNowPlayingSnapshot *mpSnap = [[DKNowPlayingSnapshot alloc] init];
+                    mpSnap.title = @"#记事本陈慧琳 Classic Mix";
+                    mpSnap.artist = @"WXM";
+                    mpSnap.playing = YES;
+                    mpSnap.duration = 210.0;
+                    mpSnap.elapsedTime = 64.0;
+                    mpSnap.playbackRate = 1.0;
+                    mpSnap.artworkImage = calIcon;
+                    [mpCompact applySnapshot:mpSnap trackChanged:YES direction:0 animated:NO];
+                    for (size_t hi = 0; hi < 4; ++hi) {
+                        CGFloat h = testHeights[hi];
+                        CGRect cardR = CGRectMake(0.0, 0.0, MAX(120.0, h * 3.1), h);
+                        [mpCompact layoutForCardRect:cardR
+                                           tileInset:2.0
+                                         orientation:DKOrientationBottom
+                                      darkAppearance:YES
+                                               scale:2.0];
+                        CGFloat fullH = CGRectGetHeight(mpCompact.bounds);
+                        assert(CGRectGetMinY(mpCompact.artworkContainer.frame) >= -0.25);
+                        assert(CGRectGetMaxY(mpCompact.artworkContainer.frame) <= fullH + 0.25);
+                        assert(mpCompact.playBgLayer.hidden == NO);
+                        assert(CGRectGetMinY(mpCompact.playBgLayer.frame) >= -0.25);
+                        assert(CGRectGetMaxY(mpCompact.playBgLayer.frame) <= fullH + 0.25);
+                        if (fullH < 42.0) {
+                            // Ultra-compact single-row mode: controls sit strictly to the right of title, no timestamp
+                            assert(mpCompact.timeLabelLayer.hidden == YES);
+                            assert(!CGRectIntersectsRect(mpCompact.marqueeClipLayer.frame, mpCompact.playBgLayer.frame));
+                            if (!mpCompact.prevBgLayer.hidden) {
+                                assert(!CGRectIntersectsRect(mpCompact.marqueeClipLayer.frame, mpCompact.prevBgLayer.frame));
+                            }
+                            if (!mpCompact.nextBgLayer.hidden) {
+                                assert(!CGRectIntersectsRect(mpCompact.marqueeClipLayer.frame, mpCompact.nextBgLayer.frame));
+                            }
+                        } else {
+                            // Standard 2-row mode: controls strictly below marquee title, zero overlap!
+                            assert(CGRectGetMaxY(mpCompact.playBgLayer.frame) <= CGRectGetMinY(mpCompact.marqueeClipLayer.frame) + 0.5);
+                            assert(CGRectGetMaxY(mpCompact.marqueeClipLayer.frame) <= fullH + 0.25);
+                        }
+                    }
+
+                    // 29d. Compact DKCalendarPillLayer & DKWeatherPillLayer geometry + real pixel rasterization check
+                    DKCalendarPillLayer *calCompact = [[DKCalendarPillLayer alloc] init];
+                    calCompact.revealProgress = 1.0;
+                    calCompact.hasCalendarAccess = YES;
+                    calCompact.referenceDate = NSDate.date;
+                    DKCalendarEventSummary *ev = [[DKCalendarEventSummary alloc] init];
+                    ev.title = @"Aviation Law";
+                    ev.startDate = [NSDate dateWithTimeIntervalSinceNow:1800.0];
+                    ev.endDate = [NSDate dateWithTimeIntervalSinceNow:5400.0];
+                    ev.calendarColor = NSColor.systemBlueColor;
+                    calCompact.todayEvents = @[ev];
+
+                    DKWeatherPillLayer *wCompact = [[DKWeatherPillLayer alloc] init];
+                    wCompact.revealProgress = 1.0;
+                    DKWeatherSnapshot *wSnap = [[DKWeatherSnapshot alloc] init];
+                    wSnap.cityName = @"Ho Chi Minh";
+                    wSnap.currentTempC = 29.0;
+                    wSnap.conditionName = @"Partly Cloudy";
+                    wSnap.lowTempC = 25.0;
+                    wSnap.highTempC = 33.0;
+                    wCompact.snapshot = wSnap;
+
+                    for (size_t hi = 0; hi < 4; ++hi) {
+                        CGFloat h = testHeights[hi];
+                        CGRect tileR = CGRectMake(0.0, 0.0, h, h);
+                        CGRect pillR = CGRectMake(0.0, 0.0, MAX(120.0, h * 3.1), h);
+                        [calCompact layoutForPillRect:pillR
+                                    calendarTileFrame:tileR
+                                            tileInset:2.0
+                                          orientation:DKOrientationBottom
+                                       darkAppearance:YES
+                                                scale:2.0];
+                        CGFloat calH = CGRectGetHeight(calCompact.bounds);
+                        assert(calCompact.titleLayer.hidden == NO);
+                        assert(CGRectGetMinY(calCompact.titleLayer.frame) >= -0.25);
+                        assert(CGRectGetMaxY(calCompact.titleLayer.frame) <= calH + 0.25);
+                        if (!calCompact.subtitleLayer.hidden) {
+                            assert(CGRectGetMinY(calCompact.subtitleLayer.frame) >= -0.25);
+                            assert(CGRectGetMaxY(calCompact.subtitleLayer.frame) <= CGRectGetMinY(calCompact.titleLayer.frame) + 0.5);
+                        }
+
+                        // Rasterize DKCalendarPillLayer into an offscreen bitmap to prove white text pixels draw!
+                        if (hi == 1 || hi == 2) {
+                            size_t bw = (size_t)ceil(CGRectGetWidth(calCompact.bounds) * 2.0);
+                            size_t bh = (size_t)ceil(CGRectGetHeight(calCompact.bounds) * 2.0);
+                            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+                            CGContextRef ctx = CGBitmapContextCreate(NULL, bw, bh, 8, bw * 4, cs,
+                                                                     kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                            CGColorSpaceRelease(cs);
+                            assert(ctx != NULL);
+                            CGContextScaleCTM(ctx, 2.0, 2.0);
+                            [calCompact renderInContext:ctx];
+                            const uint8_t *px = (const uint8_t *)CGBitmapContextGetData(ctx);
+                            size_t brightTextPx = 0;
+                            size_t startX = (size_t)MAX(0.0, floor(CGRectGetMinX(calCompact.titleLayer.frame) * 2.0));
+                            for (size_t y = 0; y < bh; ++y) {
+                                for (size_t x = startX; x < bw; ++x) {
+                                    const uint8_t *p = px + (y * bw + x) * 4;
+                                    if (p[3] > 60 && ((int)p[0] + (int)p[1] + (int)p[2]) > 360) {
+                                        brightTextPx++;
+                                    }
+                                }
+                            }
+                            CGContextRelease(ctx);
+                            assert(brightTextPx > 25);
+                        }
+
+                        [wCompact layoutForPillRect:pillR
+                                   weatherTileFrame:tileR
+                                          tileInset:2.0
+                                        orientation:DKOrientationBottom
+                                     darkAppearance:YES
+                                              scale:2.0];
+                        CGFloat wH = CGRectGetHeight(wCompact.bounds);
+                        assert(wCompact.titleLayer.hidden == NO);
+                        assert(CGRectGetMinY(wCompact.titleLayer.frame) >= -0.25);
+                        assert(CGRectGetMaxY(wCompact.titleLayer.frame) <= wH + 0.25);
+                        if (!wCompact.subtitleLayer.hidden) {
+                            assert(CGRectGetMinY(wCompact.subtitleLayer.frame) >= -0.25);
+                            assert(CGRectGetMaxY(wCompact.subtitleLayer.frame) <= CGRectGetMinY(wCompact.titleLayer.frame) + 0.5);
+                        }
+                    }
+
+                    printf("  Dock resize bounds (28/40pt floor, screen-fit, Option 16pt snap) & compact inline pill non-overflow/raster tests passed\n");
+                }
+
+                // 30. Verify anti-ping-pong steady-state drag-reorder hysteresis, moving Calendar & Messages pills
+                //     freely past the separator with zero duplicate icons, and live Settings Recents toggle
+                {
+                    // 30a. Mathematically ping-pong-free steady-state reorder hysteresis (LTR horizontal + vertical)
+                    CGFloat centersH[6] = { 25.0, 75.0, 125.0, 175.0, 225.0, 275.0 };
+                    CGFloat hyst = 7.0;
+                    // Inside deadband (180 <= 175 + 7) -> stays at 2
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:2 pointerPrimary:180.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 2);
+                    // Crosses 175 + 7 = 182 -> cleanly moves to 3
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:2 pointerPrimary:183.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 3);
+                    // Post-swap at index 3 (neighbor now at index 2 center=125): staying at 183 or wiggling back to 120 NEVER bounces!
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:3 pointerPrimary:183.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 3);
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:3 pointerPrimary:120.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 3);
+                    // Crossing 125 - 7 = 118 cleanly moves back to 2
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:3 pointerPrimary:117.0
+                                                                                slotCenters:centersH count:6 minIndex:1 maxIndex:5
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 2);
+                    // Suppressed slot (-1e9) is skipped smoothly
+                    CGFloat centersSup[5] = { 25.0, 75.0, -1e9, 125.0, 175.0 };
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:1 pointerPrimary:135.0
+                                                                                slotCenters:centersSup count:5 minIndex:1 maxIndex:4
+                                                                                 hysteresis:hyst primaryIncreasing:YES] == 3);
+                    // Vertical Dock (top-to-bottom: decreasing Y = increasing index)
+                    CGFloat centersV[4] = { 300.0, 250.0, 200.0, 150.0 };
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:1 pointerPrimary:195.0
+                                                                                slotCenters:centersV count:4 minIndex:1 maxIndex:3
+                                                                                 hysteresis:hyst primaryIncreasing:NO] == 1);
+                    assert([DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:1 pointerPrimary:192.0
+                                                                                slotCenters:centersV count:4 minIndex:1 maxIndex:3
+                                                                                 hysteresis:hyst primaryIncreasing:NO] == 2);
+
+                    // 30b. Calendar & Messages pills can move past mainSeparatorTile into the right section with zero duplicate icons
+                    prefs.showCalendarWidget = YES;
+                    prefs.calendarDisplayStyle = DKCalendarDisplayStyleInlineDock;
+                    prefs.showMessagesPill = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    [ctrl.messagesMonitor injectTestThreads:[DKMessagesMonitor samplePreviewThreads]];
+                    for (int f = 0; f < 55; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                        [ctrl relayoutImmediate];
+                    }
+                    NSInteger rightSlot = (NSInteger)model.allTiles.count;
+                    assert([ctrl moveWidgetPillWithKey:@"calendar" toDockIndex:rightSlot] == YES);
+                    assert([ctrl moveWidgetPillWithKey:@"messages" toDockIndex:rightSlot] == YES);
+                    [ctrl relayoutImmediate];
+                    DKTile *pinnedCal = [model tileForBundleIdentifier:@"com.apple.iCal"];
+                    DKTile *pinnedMsg = [model tileForBundleIdentifier:@"com.apple.MobileSMS"];
+                    assert(ctrl.calendarPillLayer.standaloneMode == YES);
+                    assert(ctrl.messagesPillLayer.standaloneMode == YES);
+                    if (pinnedCal) assert(pinnedCal.layer.hidden == YES);
+                    if (pinnedMsg) assert(pinnedMsg.layer.hidden == YES);
+                    assert(!CGRectIsEmpty(ctrl.calendarPillCurrentFrame));
+                    assert(!CGRectIsEmpty(ctrl.messagesPillCurrentFrame));
+                    assert(CGRectGetMinX(ctrl.calendarPillCurrentFrame) > CGRectGetMaxX(model.mainSeparatorTile.currentFrame) - 1.0);
+                    assert(CGRectGetMinX(ctrl.messagesPillCurrentFrame) > CGRectGetMaxX(model.mainSeparatorTile.currentFrame) - 1.0);
+                    assert(!CGRectIntersectsRect(ctrl.calendarPillCurrentFrame, ctrl.messagesPillCurrentFrame));
+
+                    // Reset back to attached (-1) and verify pinned tiles reappear cleanly
+                    assert([ctrl moveWidgetPillWithKey:@"calendar" toDockIndex:-1] == YES);
+                    assert([ctrl moveWidgetPillWithKey:@"messages" toDockIndex:-1] == YES);
+                    [ctrl relayoutImmediate];
+                    if (pinnedCal) assert(pinnedCal.layer.hidden == NO);
+                    if (pinnedMsg) assert(pinnedMsg.layer.hidden == NO);
+                    [ctrl.messagesMonitor injectTestThreads:@[]];
+
+                    // 30c. Live Settings toggle for "Show Suggested and Recent Apps" hides/shows Recent tiles immediately
+                    prefs.showRecents = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    double recMs = CACurrentMediaTime() * 1000.0;
+                    [model simulateUnpinnedAppWillLaunchWithBundleID:@"com.example.recent.toggle"
+                                                                path:@"/Applications/RecentToggle.app"
+                                                               label:@"RecentToggle"
+                                                                 pid:55443
+                                                                atMs:recMs];
+                    [model simulateUnpinnedAppDidLaunchWithPID:55443 bundleID:@"com.example.recent.toggle"];
+                    [model simulateUnpinnedAppDidTerminateWithPID:55443 bundleID:@"com.example.recent.toggle" atMs:recMs + 100.0];
+                    BOOL (^hasRecentTile)(void) = ^BOOL {
+                        for (DKTile *t in model.allTiles) {
+                            if (t.kind == DKTileKindRecentApp && [t.bundleIdentifier isEqualToString:@"com.example.recent.toggle"]) {
+                                return YES;
+                            }
+                        }
+                        return NO;
+                    };
+                    assert(hasRecentTile() == YES);
+                    prefs.showRecents = NO;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    assert(hasRecentTile() == NO);
+                    prefs.showRecents = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    assert(hasRecentTile() == YES);
+
+                    printf("  Anti-ping-pong drag reorder, Calendar/Messages cross-separator move & live Recents toggle tests passed\n");
+                }
+
+                // 31. Dock-Anchored Liquid Glass Bezel HUD (Unified Path, Rolling Digits, Sun/Speaker Motion, Click-Through & Auto-Dismiss)
+                {
+                    // 31a. Unified Dock + Inverted-Notch Ear CGPath geometry & standalone bottom-bezel path
+                    CGPathRef fusedPath = [DKGlassFloorView createUnifiedDockPathForSize:CGSizeMake(600.0, 96.0)
+                                                                              dockHeight:60.0
+                                                                        dockCornerRadius:22.0
+                                                                              earCenterX:300.0
+                                                                                earWidth:292.0
+                                                                               earHeight:36.0
+                                                                         earCornerRadius:13.0
+                                                                         earFilletRadius:13.0];
+                    assert(fusedPath != NULL);
+                    CGRect fusedBox = CGPathGetBoundingBox(fusedPath);
+                    assert(fabs(fusedBox.size.width - 600.0) < 0.5);
+                    assert(fabs(fusedBox.size.height - 96.0) < 0.5);
+                    CGPathRelease(fusedPath);
+
+                    CGPathRef flatPath = [DKGlassFloorView createUnifiedDockPathForSize:CGSizeMake(600.0, 60.0)
+                                                                             dockHeight:60.0
+                                                                       dockCornerRadius:22.0
+                                                                             earCenterX:300.0
+                                                                               earWidth:292.0
+                                                                              earHeight:0.0
+                                                                        earCornerRadius:13.0
+                                                                        earFilletRadius:13.0];
+                    assert(flatPath != NULL);
+                    CGRect flatBox = CGPathGetBoundingBox(flatPath);
+                    assert(fabs(flatBox.size.height - 60.0) < 0.5);
+                    CGPathRelease(flatPath);
+
+                    CGPathRef standalonePath = [DKGlassFloorView createStandaloneBezelNotchPathForSize:CGSizeMake(316.0, 36.0)
+                                                                                       topCornerRadius:13.0
+                                                                                          filletRadius:12.0];
+                    assert(standalonePath != NULL);
+                    CGRect sbBox = CGPathGetBoundingBox(standalonePath);
+                    assert(fabs(sbBox.size.width - 316.0) < 0.5);
+                    assert(fabs(sbBox.size.height - 36.0) < 0.5);
+                    CGPathRelease(standalonePath);
+
+                    // 31b. DKBezelHUDLayer rolling digits, muted transition, sun rotation, and scrub bar hit math
+                    DKBezelHUDLayer *hudLayer = [[DKBezelHUDLayer alloc] init];
+                    hudLayer.revealProgress = 1.0;
+                    [hudLayer layoutForEarRect:CGRectMake(0.0, 0.0, 292.0, 36.0) darkAppearance:YES scale:2.0];
+
+                    DKSystemHUDEvent *v84 = [[DKSystemHUDEvent alloc] init];
+                    v84.kind = DKSystemHUDKindVolume;
+                    v84.value = 0.84f;
+                    v84.direction = 1;
+                    [hudLayer applyEvent:v84 animated:NO];
+                    assert([hudLayer.displayedTitle isEqualToString:@"Volume"]);
+                    assert([hudLayer.displayedNumericString isEqualToString:@"84"]);
+                    assert(hudLayer.displayedPercent == 84);
+
+                    DKSystemHUDEvent *v85 = [[DKSystemHUDEvent alloc] init];
+                    v85.kind = DKSystemHUDKindVolume;
+                    v85.value = 0.85f;
+                    v85.direction = 1;
+                    [hudLayer applyEvent:v85 animated:YES];
+                    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+                        assert(hudLayer.isRollingDigits == YES);
+                    }
+                    for (int t = 0; t < 40; ++t) {
+                        [hudLayer tickVisualsWithDeltaSeconds:1.0 / 60.0];
+                    }
+                    assert(hudLayer.isRollingDigits == NO);
+                    assert([hudLayer.displayedNumericString isEqualToString:@"85"]);
+
+                    DKSystemHUDEvent *mutedEv = [[DKSystemHUDEvent alloc] init];
+                    mutedEv.kind = DKSystemHUDKindVolume;
+                    mutedEv.value = 0.0f;
+                    mutedEv.muted = YES;
+                    mutedEv.direction = -1;
+                    [hudLayer applyEvent:mutedEv animated:YES];
+                    assert([hudLayer.displayedTitle isEqualToString:@"Muted"]);
+                    assert([hudLayer.displayedNumericString isEqualToString:@"0"]);
+
+                    DKSystemHUDEvent *b35 = [[DKSystemHUDEvent alloc] init];
+                    b35.kind = DKSystemHUDKindBrightness;
+                    b35.value = 0.35f;
+                    b35.direction = 1;
+                    [hudLayer applyEvent:b35 animated:NO];
+                    assert([hudLayer.displayedTitle isEqualToString:@"Brightness"]);
+                    assert([hudLayer.displayedNumericString isEqualToString:@"35"]);
+                    CGFloat sunRot35 = hudLayer.sunRotationRadians;
+
+                    DKSystemHUDEvent *b75 = [[DKSystemHUDEvent alloc] init];
+                    b75.kind = DKSystemHUDKindBrightness;
+                    b75.value = 0.75f;
+                    b75.direction = 1;
+                    [hudLayer applyEvent:b75 animated:YES];
+                    for (int t = 0; t < 60; ++t) {
+                        [hudLayer tickVisualsWithDeltaSeconds:1.0 / 60.0];
+                    }
+                    assert([hudLayer.displayedNumericString isEqualToString:@"75"]);
+                    assert(fabs(hudLayer.sunRotationRadians) > fabs(sunRot35) + 0.35);
+
+                    CGRect barFrame = hudLayer.progressTrackFrame;
+                    assert(barFrame.size.width >= 40.0);
+                    CGPoint barLeft = CGPointMake(CGRectGetMinX(barFrame), CGRectGetMidY(barFrame));
+                    CGPoint barMid = CGPointMake(CGRectGetMidX(barFrame), CGRectGetMidY(barFrame));
+                    CGPoint barRight = CGPointMake(CGRectGetMaxX(barFrame), CGRectGetMidY(barFrame));
+                    assert([hudLayer containsProgressBarLocalPoint:barMid] == YES);
+                    assert(fabsf([hudLayer progressFractionAtLocalPoint:barLeft] - 0.0f) < 0.02f);
+                    assert(fabsf([hudLayer progressFractionAtLocalPoint:barMid] - 0.5f) < 0.02f);
+                    assert(fabsf([hudLayer progressFractionAtLocalPoint:barRight] - 1.0f) < 0.02f);
+
+                    // 31c. Full DKDockBarController fused Liquid Glass ear expand -> precision click-through -> auto-dismiss
+                    prefs.orientation = DKOrientationBottom;
+                    prefs.autohide = NO;
+                    prefs.showBezelHUD = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    ctrl.bezelHUDDismissDelay = 0.55;
+                    [ctrl relayoutImmediate];
+                    CGFloat baseFloorH = ctrl.floorView.frame.size.height;
+                    assert(ctrl.floorView.bezelEarHeight < 0.5);
+
+                    [ctrl previewBezelHUDKind:DKSystemHUDKindVolume value:0.85f muted:NO direction:1];
+                    for (int f = 0; f < 30; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.008]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert(ctrl.bezelHUDRevealProgress > 0.85);
+                    assert(ctrl.floorView.bezelEarHeight > 28.0);
+                    assert(ctrl.floorView.frame.size.height > baseFloorH + 28.0);
+                    assert(!ctrl.bezelHUDLayer.hidden);
+                    assert([ctrl.bezelHUDLayer.displayedNumericString isEqualToString:@"85"]);
+                    assert(!CGRectIsEmpty(ctrl.bezelHUDCurrentFrame));
+
+                    // Precision click-through: empty transparent air left of the 292pt ear must NEVER capture mouse!
+                    NSPoint emptyAirLocal = NSMakePoint(ctrl.floorView.frame.origin.x + 12.0,
+                                                        CGRectGetMidY(ctrl.bezelHUDCurrentFrame));
+                    if (emptyAirLocal.x < CGRectGetMinX(ctrl.bezelHUDCurrentFrame) - 8.0) {
+                        NSPoint emptyAirScreen = [ctrl.dockWindow convertPointToScreen:emptyAirLocal];
+                        assert([ctrl shouldDockWindowCaptureMouseAtScreenPoint:emptyAirScreen] == NO);
+                    }
+                    NSPoint earCenterLocal = NSMakePoint(CGRectGetMidX(ctrl.bezelHUDCurrentFrame),
+                                                         CGRectGetMidY(ctrl.bezelHUDCurrentFrame));
+                    NSPoint earCenterScreen = [ctrl.dockWindow convertPointToScreen:earCenterLocal];
+                    assert([ctrl shouldDockWindowCaptureMouseAtScreenPoint:earCenterScreen] == YES);
+
+                    // Wait for auto-dismiss timer + collapse spring to return Dock floor seamlessly back to flat height
+                    for (int f = 0; f < 65; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert(ctrl.bezelHUDRevealProgress < 0.05);
+                    assert(ctrl.floorView.bezelEarHeight < 0.5);
+                    assert(ctrl.bezelHUDLayer.hidden == YES);
+                    assert(fabs(ctrl.floorView.frame.size.height - baseFloorH) < 1.5);
+
+                    // Disabling showBezelHUD must suppress incoming events cleanly
+                    prefs.showBezelHUD = NO;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    [ctrl.systemHUDMonitor injectTestEventOfKind:DKSystemHUDKindBrightness value:0.50f muted:NO direction:1];
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+                    [ctrl relayoutImmediate];
+                    assert(ctrl.bezelHUDRevealProgress < 0.05);
+                    assert(ctrl.floorView.bezelEarHeight < 0.5);
+
+                    prefs.showBezelHUD = YES;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    printf("  Dock-anchored Liquid Glass Bezel HUD (path, roll digits, sun/speaker motion, click-through & lifecycle) tests passed\n");
                 }
 
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");

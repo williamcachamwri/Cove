@@ -159,6 +159,11 @@ typedef enum DKMenuCommand {
     DKMenuCommandEditAppGroups      = 20024,
     DKMenuCommandToggleFestiveFinder = 20025,
     DKMenuCommandLoadHiddenAppMenu  = 20026,
+    DKMenuCommandRecentsApplications = 20027,
+    DKMenuCommandRecentsDocuments   = 20028,
+    DKMenuCommandRecentsServers     = 20029,
+    DKMenuCommandRecentsVolumes     = 20030,
+    DKMenuCommandRecentsItems       = 20031,
     DKMenuCommandQuitDockClone      = 20099,
 } DKMenuCommand;
 

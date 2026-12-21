@@ -28,7 +28,7 @@
             s.stackHoverDismissTimer = nil;
             if (s.stackOpenFreeze) {
                 s.stackOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 }
             } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
@@ -57,7 +57,7 @@
             if (!s) return;
             if (s.appGroupOpenFreeze) {
                 s.appGroupOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 }
             } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
@@ -159,7 +159,7 @@
                 s.autoHideGraceTimer = nil;
             } else {
                 s.previewOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 }
             }
@@ -198,7 +198,7 @@
                 s.autoHideGraceTimer = nil;
             } else {
                 s.calendarPeekOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
                     [s scheduleAutoHideIfNeeded];
@@ -250,7 +250,7 @@
                 s.autoHideGraceTimer = nil;
             } else {
                 s.weatherPeekOpenFreeze = NO;
-                if (!s.isMagnificationFrozen) {
+                if (!s.isMagnificationFrozen && !s.handlingMouseMove) {
                     [s reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
                 } else if (s.model.preferences.autohide && !s.pointerInsideDock) {
                     [s scheduleAutoHideIfNeeded];
@@ -314,6 +314,8 @@
         _messagesMonitor = [[DKMessagesMonitor alloc] init];
         _messagesMonitor.delegate = self;
         _messagesMonitor.maxThreads = (NSUInteger)MAX(1, MIN(3, model.preferences.maxMessagesAvatars));
+        _systemHUDMonitor = [[DKSystemHUDMonitor alloc] initWithObserveSystem:model.observeSystem];
+        _systemHUDMonitor.delegate = self;
         _windowMinimizeManager = [[DKWindowMinimizeManager alloc] init];
         _windowMinimizeManager.delegate = self;
         _miniPlayerLayer = [[DKMiniPlayerLayer alloc] init];
@@ -329,6 +331,10 @@
         _weatherPillLayer = [[DKWeatherPillLayer alloc] init];
         _weatherPillLayer.hidden = YES;
         _weatherPillLayer.zPosition = -1.0;
+        _bezelHUDLayer = [[DKBezelHUDLayer alloc] init];
+        _bezelHUDLayer.hidden = YES;
+        _bezelHUDLayer.zPosition = 3.0;
+        _bezelHUDDismissDelay = 1.65;
         _hoveredMessagesAvatarIndex = -1;
         _pressedMessagesAvatarIndex = -1;
         _labelWindow = [[DKLabelWindow alloc] init];
@@ -356,6 +362,7 @@
         [self.hostView.tilesContainerLayer addSublayer:_calendarPillLayer];
         [self.hostView.tilesContainerLayer addSublayer:_weatherPillLayer];
         [self.hostView.tilesContainerLayer addSublayer:_miniPlayerLayer];
+        [self.hostView.tilesContainerLayer addSublayer:_bezelHUDLayer];
         [self setupDisplayLink];
         [self syncCalendarWidgetState];
         [self syncWeatherWidgetState];
@@ -556,6 +563,7 @@
     }
     [self syncCalendarWidgetState];
     [self syncWeatherWidgetState];
+    [self syncBezelHUDMonitorState];
     [self syncTileSublayers];
     [self syncFolderProgressSubscribers];
     [self relayoutImmediate];
@@ -706,6 +714,11 @@
     self.pendingMergeCandidate = nil;
     [self.miniPlayerHideTimer invalidate];
     self.miniPlayerHideTimer = nil;
+    [self.bezelHUDDismissTimer invalidate];
+    self.bezelHUDDismissTimer = nil;
+    self.pointerInsideBezelHUD = NO;
+    self.scrubbingBezelHUD = NO;
+    [self hideStandaloneBezelHUDWindow];
     self.contextMenuOpen = NO;
     self.twoFingerTouchActive = NO;
     self.stackOpenFreeze = NO;
@@ -749,6 +762,7 @@
     [self.labelWindow hideTooltip];
     [self.nowPlayingMonitor stopMonitoring];
     [self.messagesMonitor stopMonitoring];
+    [self.systemHUDMonitor stop];
     [self.windowMinimizeManager stop];
     [self.systemObserver stop];
     [self stopAllFolderProgressSubscribers];
@@ -782,6 +796,14 @@
     [self.model setLiveClockPaused:YES];
     self.systemObserver.paused = YES;
     self.weatherMonitor.paused = YES;
+    [self.systemHUDMonitor pauseForSleepOrLock];
+    [self.bezelHUDDismissTimer invalidate];
+    self.bezelHUDDismissTimer = nil;
+    self.bezelHUDTarget = 0.0;
+    self.bezelHUDSpringPos = 0.0;
+    self.bezelHUDSpringVel = 0.0;
+    self.bezelHUDLayer.hidden = YES;
+    [self hideStandaloneBezelHUDWindow];
 }
 
 - (void)handleSystemDidWake:(nullable NSNotification *)note {
@@ -802,6 +824,7 @@
         [s.nowPlayingMonitor recoverAfterSystemWake];
         [s.messagesMonitor recoverAfterSystemWake];
         [s.weatherMonitor recoverAfterSystemWake];
+        [s.systemHUDMonitor resumeAfterWakeOrUnlock];
         [DKIconAppearanceMonitor.sharedMonitor recoverAfterSystemWake];
         if (s.model.preferences.showCalendarWidget &&
             s.model.preferences.calendarDisplayStyle == DKCalendarDisplayStyleInlineDock) {
@@ -819,17 +842,22 @@
         self.preferredScreen = nil;
     }
     BOOL dark = [self isDarkAppearance];
+    BOOL floorDark = self.floorView.usesNativeGlassEffectView
+        ? [DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceMonitor.sharedMonitor.style darkDock:dark]
+        : dark;
     self.model.darkAppearance = dark;
-    self.floorView.darkAppearance = dark;
+    self.floorView.darkAppearance = floorDark;
     [self.floorView refreshOptics];
-    self.messagesGlassView.darkAppearance = dark;
+    self.messagesGlassView.darkAppearance = floorDark;
     [self.messagesGlassView refreshOptics];
-    self.calendarGlassView.darkAppearance = dark;
+    self.calendarGlassView.darkAppearance = floorDark;
     [self.calendarGlassView refreshOptics];
-    self.weatherGlassView.darkAppearance = dark;
+    self.weatherGlassView.darkAppearance = floorDark;
     [self.weatherGlassView refreshOptics];
-    self.miniPlayerGlassView.darkAppearance = dark;
+    self.miniPlayerGlassView.darkAppearance = floorDark;
     [self.miniPlayerGlassView refreshOptics];
+    self.bezelStandaloneGlassView.darkAppearance = floorDark;
+    [self.bezelStandaloneGlassView refreshOptics];
     DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     for (DKGlassFloorView *gv in self.appGroupGlassViews.allValues) {
         gv.darkAppearance = iconMon.requiresGlassBackground ? iconMon.glassUsesDarkColorScheme : dark;
@@ -859,6 +887,9 @@
     }
     if (self.weatherPillLayer) {
         [wanted addObject:self.weatherPillLayer];
+    }
+    if (self.bezelHUDLayer) {
+        [wanted addObject:self.bezelHUDLayer];
     }
     if (self.keyboardFocusRingLayer) {
         [wanted addObject:self.keyboardFocusRingLayer];
@@ -892,6 +923,9 @@
     if (self.miniPlayerLayer && self.miniPlayerLayer.superlayer != self.hostView.tilesContainerLayer) {
         [self.hostView.tilesContainerLayer addSublayer:self.miniPlayerLayer];
     }
+    if (self.bezelHUDLayer && self.bezelHUDLayer.superlayer != self.hostView.tilesContainerLayer) {
+        [self.hostView.tilesContainerLayer addSublayer:self.bezelHUDLayer];
+    }
 }
 
 - (CGFloat)miniPlayerRevealProgress {
@@ -908,6 +942,18 @@
 
 - (CGFloat)weatherPillRevealProgress {
     return (CGFloat)self.weatherPillSpringPos;
+}
+
+- (CGFloat)bezelHUDRevealProgress {
+    return (CGFloat)self.bezelHUDSpringPos;
+}
+
+- (NSRect)bezelHUDScreenRect {
+    if (self.bezelHUDSpringPos <= 0.12 || CGRectIsEmpty(self.bezelHUDCurrentFrame)) {
+        return NSZeroRect;
+    }
+    NSRect winF = self.dockWindow.frame;
+    return NSOffsetRect(NSRectFromCGRect(self.bezelHUDCurrentFrame), winF.origin.x, winF.origin.y);
 }
 
 #pragma mark - Exact Apple Fisheye, Freeze & Autohide Transitions
@@ -962,6 +1008,7 @@
     }
     if (tile) {
         [tile.layer setPressedDimmed:YES animated:YES];
+        if (tile.identifier) self.iconGlassViews[tile.identifier].appIconPressed = YES;
     }
     [self relayoutImmediate];
 }
@@ -973,6 +1020,7 @@
     self.menuTile = nil;
     if (prevTile) {
         [prevTile.layer setPressedDimmed:NO animated:YES];
+        if (prevTile.identifier) self.iconGlassViews[prevTile.identifier].appIconPressed = NO;
     }
     [self reconcilePointerAtScreenPoint:NSEvent.mouseLocation];
 }
@@ -1090,7 +1138,12 @@
         self.messagesPillBodyPressed ||
         self.calendarPillPressed ||
         self.weatherPillPressed ||
+        self.scrubbingBezelHUD ||
         self.contextMenuOpen) {
+        return YES;
+    }
+    NSRect bezelRect = [self bezelHUDScreenRect];
+    if (!NSIsEmptyRect(bezelRect) && NSPointInRect(screenPt, bezelRect)) {
         return YES;
     }
     NSRect hitRect = [self dockInteractiveScreenRect];
@@ -1139,6 +1192,77 @@
     return p.autohide || (p.hideInFullscreen && self.fullscreenActive);
 }
 
+static BOOL DKWindowCoversFullscreenStage(CGRect window, CGRect screen, CGFloat topInset, CGFloat menuBarHeight) {
+    if (CGRectIsEmpty(window) || CGRectIsEmpty(screen)) return NO;
+    const CGFloat edgeTolerance = 2.0;
+    const CGFloat topOffset = CGRectGetMinY(window) - CGRectGetMinY(screen);
+    return fabs(CGRectGetMinX(window) - CGRectGetMinX(screen)) <= edgeTolerance &&
+           fabs(CGRectGetMaxX(window) - CGRectGetMaxX(screen)) <= edgeTolerance &&
+           fabs(CGRectGetMaxY(window) - CGRectGetMaxY(screen)) <= edgeTolerance &&
+           topOffset >= -edgeTolerance && topOffset <= MAX(topInset, menuBarHeight) + 4.0;
+}
+
++ (BOOL)windowBounds:(CGRect)window
+coversFullscreenStageOnScreenQuartz:(CGRect)screen
+       topSafeInset:(CGFloat)topSafeInset
+      menuBarHeight:(CGFloat)menuBarHeight
+     isAXFullScreen:(NSInteger)axState
+hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop {
+    if (axState == 0 || !DKWindowCoversFullscreenStage(window, screen, topSafeInset, menuBarHeight)) return NO;
+    if (axState == 1 || !hasVisibleDesktop) return YES;
+    return menuBarHeight <= 2.0 && fabs(CGRectGetMinY(window) - CGRectGetMinY(screen)) <= 2.0;
+}
+
+- (NSInteger)fullscreenAXStateForWindowID:(CGWindowID)windowID pid:(pid_t)pid bounds:(CGRect)bounds {
+    typedef AXError (*DKFullscreenAXGetWindowFn)(AXUIElementRef, CGWindowID *);
+    static DKFullscreenAXGetWindowFn getWindowID;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        getWindowID = (DKFullscreenAXGetWindowFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+    });
+    if (!getWindowID || windowID == kCGNullWindowID) return -1;
+
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *key = @(windowID);
+    NSDictionary *cached = self.fullscreenAXCache[key];
+    if ([cached[@"pid"] intValue] == pid && now - [cached[@"time"] doubleValue] < 0.25 &&
+        CGRectEqualToRect([cached[@"bounds"] rectValue], bounds)) {
+        return [cached[@"state"] integerValue];
+    }
+
+    NSInteger state = -1;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (app) {
+        AXUIElementSetMessagingTimeout(app, 0.08f);
+        CFTypeRef value = NULL;
+        if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &value) == kAXErrorSuccess &&
+            value && CFGetTypeID(value) == CFArrayGetTypeID()) {
+            CFArrayRef windows = (CFArrayRef)value;
+            for (CFIndex i = 0, count = MIN(CFArrayGetCount(windows), (CFIndex)24); i < count; ++i) {
+                AXUIElementRef window = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
+                CGWindowID candidateID = kCGNullWindowID;
+                if (getWindowID(window, &candidateID) != kAXErrorSuccess || candidateID != windowID) continue;
+                CFTypeRef fullscreen = NULL;
+                AXUIElementSetMessagingTimeout(window, 0.08f);
+                if (AXUIElementCopyAttributeValue(window, CFSTR("AXFullScreen"), &fullscreen) == kAXErrorSuccess &&
+                    fullscreen && CFGetTypeID(fullscreen) == CFBooleanGetTypeID()) {
+                    state = CFBooleanGetValue((CFBooleanRef)fullscreen) ? 1 : 0;
+                }
+                if (fullscreen) CFRelease(fullscreen);
+                break;
+            }
+        }
+        if (value) CFRelease(value);
+        CFRelease(app);
+    }
+
+    if (!self.fullscreenAXCache) self.fullscreenAXCache = [NSMutableDictionary dictionary];
+    if (self.fullscreenAXCache.count >= 32) [self.fullscreenAXCache removeAllObjects];
+    self.fullscreenAXCache[key] = @{ @"pid": @(pid), @"time": @(now),
+                                      @"bounds": [NSValue valueWithRect:bounds], @"state": @(state) };
+    return state;
+}
+
 - (BOOL)detectFullscreenWindowOnScreen:(NSScreen *)screen {
     if (!screen) return NO;
     NSScreen *primary = NSScreen.screens.firstObject ?: screen;
@@ -1146,16 +1270,33 @@
     NSRect sf = screen.frame;
     CGRect screenQ = CGRectMake(sf.origin.x, primaryH - (sf.origin.y + sf.size.height), sf.size.width, sf.size.height);
     pid_t selfPID = NSProcessInfo.processInfo.processIdentifier;
+    CGFloat topInset = screen.safeAreaInsets.top;
+    CGFloat menuBarHeight = MAX(0.0, NSMaxY(sf) - NSMaxY(screen.visibleFrame));
+    BOOL axTrusted = AXIsProcessTrusted();
 
-    CFArrayRef list = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-        kCGNullWindowID
-    );
+    // The desktop layer is needed as a conservative signal when AX cannot classify a window.
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
     if (!list) return NO;
 
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     BOOL found = NO;
     NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)list;
+    BOOL hasVisibleDesktop = NO;
+    const NSInteger desktopLevel = CGWindowLevelForKey(kCGDesktopWindowLevelKey);
+    const NSInteger desktopIconLevel = CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
+    for (NSDictionary *w in wins) {
+        NSInteger level = [w[(id)kCGWindowLayer] integerValue];
+        if ((level != desktopLevel && level != desktopIconLevel) ||
+            ![w[(id)kCGWindowOwnerName] isEqual:@"Finder"] ||
+            [w[(id)kCGWindowAlpha] doubleValue] <= 0.1) continue;
+        NSDictionary *bounds = w[(id)kCGWindowBounds];
+        CGRect desktopBounds;
+        if (bounds && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &desktopBounds) &&
+            CGRectIntersectsRect(desktopBounds, screenQ)) {
+            hasVisibleDesktop = YES;
+            break;
+        }
+    }
     for (NSDictionary *w in wins) {
         pid_t ownerPID = (pid_t)[w[(id)kCGWindowOwnerPID] intValue];
         if (ownerPID <= 0 || ownerPID == selfPID) continue;
@@ -1167,11 +1308,7 @@
             !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b)) {
             continue;
         }
-        BOOL coversScreen = (fabs(b.origin.x - screenQ.origin.x) <= 2.0 &&
-                             fabs(b.origin.y - screenQ.origin.y) <= 2.0 &&
-                             fabs(b.size.width - screenQ.size.width) <= 2.0 &&
-                             fabs(b.size.height - screenQ.size.height) <= 2.0);
-        if (!coversScreen) continue;
+        if (!DKWindowCoversFullscreenStage(b, screenQ, topInset, menuBarHeight)) continue;
 
         // Filter stock WindowServer/system shells by kCGWindowOwnerName first (zero LaunchServices IPC!)
         NSString *ownerName = [w[(id)kCGWindowOwnerName] isKindOfClass:[NSString class]] ? w[(id)kCGWindowOwnerName] : @"";
@@ -1208,8 +1345,14 @@
                 continue;
             }
         }
-        found = YES;
-        break;
+        CGWindowID windowID = [w[(id)kCGWindowNumber] unsignedIntValue];
+        NSInteger axState = axTrusted ? [self fullscreenAXStateForWindowID:windowID pid:ownerPID bounds:b] : -1;
+        if ([DKDockBarController windowBounds:b coversFullscreenStageOnScreenQuartz:screenQ topSafeInset:topInset
+                              menuBarHeight:menuBarHeight isAXFullScreen:axState
+              hasVisibleDesktopLayerOnScreen:hasVisibleDesktop]) {
+            found = YES;
+            break;
+        }
     }
     CFRelease(list);
     return found;
@@ -1239,15 +1382,13 @@
         [self.autoShowDelayTimer invalidate];
         self.autoShowDelayTimer = nil;
         [self.labelWindow hideTooltip];
-        if (self.windowPreviewController.isVisible) {
-            [self.windowPreviewController dismissAnimated:NO];
-        }
-        if (self.calendarPeekController.isVisible) {
-            [self.calendarPeekController dismissAnimated:NO];
-        }
-        if (self.stackController.isExpanded && self.stackController.openedByHover) {
-            [self.stackController dismissAnimated:NO];
-        }
+        [self cancelHoverOverlayTimers];
+        [self.windowPreviewController dismissAnimated:NO];
+        [self.calendarPeekController dismissAnimated:NO];
+        [self.weatherPeekController dismissAnimated:NO];
+        [self.appGroupController dismissAnimated:NO];
+        [self.dropShelfController dismissAnimated:NO];
+        [self.stackController dismissAnimated:NO];
         if (!self.pointerInsideDock) {
             [self startAutoHide];
         } else {

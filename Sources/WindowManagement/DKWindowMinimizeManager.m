@@ -52,6 +52,36 @@ static BOOL DKAXCopyBool(AXUIElementRef el, CFStringRef attr) {
     return DKAXCopyBoolDefault(el, attr, NO);
 }
 
+static BOOL DKAXWindowHasAttachedSheet(AXUIElementRef window) {
+    // AXSheets is not defined as a public constant in older SDKs.
+    CFIndex count = 0;
+    AXError result = AXUIElementGetAttributeValueCount(window, CFSTR("AXSheets"), &count);
+    if (result == kAXErrorSuccess && count > 0) return YES;
+    if (result == kAXErrorCannotComplete) return YES; // Let the application handle it on AX timeout.
+
+    // Some applications expose the sheet only as a child of the window.
+    CFArrayRef children = NULL;
+    const CFIndex maxChildren = 8;
+    result = AXUIElementCopyAttributeValues(window, kAXChildrenAttribute, 0, maxChildren, &children);
+    if (result != kAXErrorSuccess || !children) {
+        if (children) CFRelease(children);
+        return result == kAXErrorCannotComplete;
+    }
+    BOOL hasSheet = NO;
+    for (CFIndex i = 0; i < CFArrayGetCount(children); ++i) {
+        AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children, i);
+        if (CFGetTypeID(child) != AXUIElementGetTypeID()) continue;
+        CFTypeRef role = NULL;
+        AXError roleResult = AXUIElementCopyAttributeValue(child, kAXRoleAttribute, &role);
+        hasSheet = roleResult == kAXErrorCannotComplete ||
+            (roleResult == kAXErrorSuccess && role && CFEqual(role, kAXSheetRole));
+        if (role) CFRelease(role);
+        if (hasSheet) break;
+    }
+    CFRelease(children);
+    return hasSheet;
+}
+
 static BOOL DKAXCopyRectMinSize(AXUIElementRef el, CGRect *outRect, CGFloat minDim) {
     if (!el || !outRect) return NO;
     CFTypeRef posVal = NULL, szVal = NULL;
@@ -581,6 +611,15 @@ typedef NS_ENUM(NSInteger, DKMinimizeMode) {
 @implementation DKCachedMinButtonInfo
 @end
 
+typedef struct {
+    BOOL armed;
+    CGWindowID windowID;
+    pid_t pid;
+    CGRect windowBounds;
+    CGRect buttonBounds;
+    CGEventFlags flags;
+} DKArmedMinimizePress;
+
 @interface DKWindowMinimizeManager () {
     _Atomic(BOOL) _tapActive;
     os_unfair_lock _tapLock;
@@ -588,7 +627,8 @@ typedef NS_ENUM(NSInteger, DKMinimizeMode) {
     os_unfair_lock _recoveryLock;
     CFMachPortRef _eventTap;
     CFRunLoopRef _tapRunLoop;
-    CFTimeInterval _swallowMouseUpUntil;
+    DKArmedMinimizePress _armedMinimizePress;
+    NSString *_armedMinimizeTitle;
     CFTimeInterval _lastHoverProbeTime;
 }
 @property (nonatomic, assign, readwrite, getter=isRunning) BOOL running;
@@ -607,6 +647,7 @@ typedef NS_ENUM(NSInteger, DKMinimizeMode) {
 @property (nonatomic, strong) dispatch_queue_t minimizeQueue; // serial: heavy AX + stage capture NEVER run on the main thread
 @property (nonatomic, strong) NSMutableSet<DKMinimizeStage *> *liveStages; // main thread only
 @property (nonatomic, strong, nullable) dispatch_source_t syncTimer;
+- (void)clearArmedMinimizePress;
 @end
 
 static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
@@ -850,6 +891,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
 
 - (void)stopEventTapThread {
     atomic_store(&_tapActive, NO);
+    [self clearArmedMinimizePress];
     os_unfair_lock_lock(&_tapLock);
     CFMachPortRef tap = _eventTap ? (CFMachPortRef)CFRetain(_eventTap) : NULL;
     CFRunLoopRef rl = _tapRunLoop ? (CFRunLoopRef)CFRetain(_tapRunLoop) : NULL;
@@ -871,6 +913,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         // Tap ONLY click & Cmd+M keys in active HID tap (MouseMoved prefetch runs passively via NSEvent monitor!)
         CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) |
                            CGEventMaskBit(kCGEventLeftMouseUp) |
+                           CGEventMaskBit(kCGEventLeftMouseDragged) |
                            CGEventMaskBit(kCGEventKeyDown);
         CFMachPortRef tap = CGEventTapCreate(kCGHIDEventTap,
                                              kCGHeadInsertEventTap,
@@ -933,8 +976,8 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     BOOL opt = (flags & kCGEventFlagMaskAlternate) != 0;
     BOOL ctrl = (flags & kCGEventFlagMaskControl) != 0;
     BOOL shift = (flags & kCGEventFlagMaskShift) != 0;
-    // Intercept standard Cmd+M (with optional Shift slow-mo; leave Opt/Ctrl shortcuts alone)
-    if (!cmd || opt || ctrl) return NO;
+    // Only intercept standard Cmd+M; reserve modified shortcuts for the foreground app.
+    if (!cmd || shift || opt || ctrl) return NO;
 
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!front || DKIsProtectedSystemProcess(front)) return NO;
@@ -992,10 +1035,15 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     if (winEl) {
         BOOL isFullScreen = DKAXCopyBool(winEl, CFSTR("AXFullScreen"));
         BOOL isMinimized = DKAXCopyBool(winEl, kAXMinimizedAttribute);
-        AXUIElementRef minBtn = DKAXCopyMinimizeButtonForWindow(winEl);
+        BOOL sheetOrModal = !isFullScreen && !isMinimized &&
+            (DKAXCopyBool(winEl, kAXModalAttribute) ||
+             [DKAXCopyString(winEl, kAXRoleAttribute) isEqualToString:(__bridge NSString *)kAXSheetRole] ||
+             DKAXWindowHasAttachedSheet(winEl));
+        AXUIElementRef minBtn = (!isFullScreen && !isMinimized && !sheetOrModal)
+            ? DKAXCopyMinimizeButtonForWindow(winEl) : NULL;
         BOOL btnEnabled = minBtn ? DKAXCopyBoolDefault(minBtn, kAXEnabledAttribute, YES) : NO;
         if (minBtn) CFRelease(minBtn);
-        if (!isFullScreen && !isMinimized && btnEnabled) {
+        if (btnEnabled) {
             wid = DKWindowIDFromAXWindow(winEl);
             DKAXCopyRect(winEl, &axRect);
             title = DKAXCopyString(winEl, kAXTitleAttribute);
@@ -1013,8 +1061,8 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                                    pid:pid
                                  title:title
                            fallbackRect:axRect
-                             shiftHeld:shift
-                           controlHeld:ctrl
+                             shiftHeld:NO
+                           controlHeld:NO
                             optionHeld:NO
                            commandHeld:NO];
     });
@@ -1622,7 +1670,62 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     });
 }
 
+- (void)clearArmedMinimizePress {
+    os_unfair_lock_lock(&_cacheLock);
+    _armedMinimizePress = (DKArmedMinimizePress){0};
+    _armedMinimizeTitle = nil;
+    os_unfair_lock_unlock(&_cacheLock);
+}
+
+- (void)armMinimizePressForWindowID:(CGWindowID)windowID
+                                pid:(pid_t)pid
+                              title:(nullable NSString *)title
+                       windowBounds:(CGRect)windowBounds
+                       buttonBounds:(CGRect)buttonBounds
+                              flags:(CGEventFlags)flags {
+    os_unfair_lock_lock(&_cacheLock);
+    _armedMinimizePress = (DKArmedMinimizePress){YES, windowID, pid, windowBounds, buttonBounds, flags};
+    _armedMinimizeTitle = [title copy];
+    os_unfair_lock_unlock(&_cacheLock);
+}
+
+- (BOOL)hasArmedMinimizePress {
+    os_unfair_lock_lock(&_cacheLock);
+    BOOL armed = _armedMinimizePress.armed;
+    os_unfair_lock_unlock(&_cacheLock);
+    return armed;
+}
+
+- (BOOL)handleTappedMouseUpEvent:(CGEventRef)event {
+    os_unfair_lock_lock(&_cacheLock);
+    DKArmedMinimizePress press = _armedMinimizePress;
+    NSString *title = _armedMinimizeTitle;
+    _armedMinimizePress = (DKArmedMinimizePress){0};
+    _armedMinimizeTitle = nil;
+    os_unfair_lock_unlock(&_cacheLock);
+    if (!press.armed) return NO;
+
+    if (!CGRectIsEmpty(press.buttonBounds) &&
+        CGRectContainsPoint(CGRectInset(press.buttonBounds, -6.0, -6.0), CGEventGetLocation(event))) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf minimizeWindowWithID:press.windowID
+                                       pid:press.pid
+                                     title:title
+                               fallbackRect:press.windowBounds
+                                 shiftHeld:(press.flags & kCGEventFlagMaskShift) != 0
+                               controlHeld:(press.flags & kCGEventFlagMaskControl) != 0
+                                optionHeld:(press.flags & kCGEventFlagMaskAlternate) != 0
+                               commandHeld:(press.flags & kCGEventFlagMaskCommand) != 0];
+        });
+    }
+    // Even on cancellation or a long hold, the application never sees an orphan mouse-up.
+    return YES;
+}
+
 - (BOOL)handleTappedMouseDownEvent:(CGEventRef)event {
+    // A new down can follow a missed up after the system temporarily disabled the tap.
+    [self clearArmedMinimizePress];
     CGPoint pt = CGEventGetLocation(event);
     CGEventFlags flags = CGEventGetFlags(event);
     int64_t clickState = CGEventGetIntegerValueField(event, kCGMouseEventClickState);
@@ -1647,6 +1750,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     pid_t resolvedPID = topPID;
     CGWindowID resolvedWID = topWID;
     CGRect resolvedBounds = topBounds;
+    CGRect releaseBounds = CGRectZero;
 
     // 1b. Zero-IPC RAM cache hit-test (< 0.001ms inside HID EventTap -> ZERO WindowServer timeout race!).
     //     Tight -1.5pt radius around the 12x12pt yellow dot prevents bleed into Safari Close/Zoom/Sidebar buttons.
@@ -1661,6 +1765,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         if (cached.enabled && !cached.fullScreen && !cached.minimized && !CGRectIsEmpty(cached.buttonRect)) {
             if (CGRectContainsPoint(CGRectInset(cached.buttonRect, -1.5, -1.5), pt)) {
                 matchedMinimize = YES;
+                releaseBounds = cached.buttonRect;
                 title = cached.title;
             }
             if (clickState != 2) {
@@ -1691,6 +1796,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                         DKAXCopyRectMinSize(minBtn, &btnRect, 6.0)) {
                         if (CGRectContainsPoint(CGRectInset(btnRect, -1.5, -1.5), pt)) {
                             matchedMinimize = YES;
+                            releaseBounds = btnRect;
                         }
                     }
                     CFRelease(minBtn);
@@ -1735,7 +1841,10 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
             }
 
             if (btnCand) {
-                if (DKAXCopyBoolDefault(btnCand, kAXEnabledAttribute, YES)) {
+                CGRect btnRect = CGRectZero;
+                if (DKAXCopyBoolDefault(btnCand, kAXEnabledAttribute, YES) &&
+                    DKAXCopyRectMinSize(btnCand, &btnRect, 6.0) &&
+                    CGRectContainsPoint(CGRectInset(btnRect, -1.5, -1.5), pt)) {
                     AXUIElementRef hitWin = DKAXCopyWindowFromElement(btnCand);
                     if (hitWin) {
                         BOOL isFS = DKAXCopyBool(hitWin, CFSTR("AXFullScreen"));
@@ -1751,10 +1860,9 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                             if (DKAXCopyRect(hitWin, &hr)) resolvedBounds = hr;
                             title = DKAXCopyString(hitWin, kAXTitleAttribute);
                             matchedMinimize = YES;
+                            releaseBounds = btnRect;
                         }
                         CFRelease(hitWin);
-                    } else {
-                        matchedMinimize = YES;
                     }
                 }
                 CFRelease(btnCand);
@@ -1774,6 +1882,8 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                         if (!isFS && !isMin && canMin) {
                             title = DKAXCopyString(hitWin, kAXTitleAttribute);
                             matchedMinimize = YES;
+                            // There is no button for a titlebar double click: use its press point.
+                            releaseBounds = CGRectMake(pt.x - 0.5, pt.y - 0.5, 1.0, 1.0);
                         }
                         CFRelease(hitWin);
                     }
@@ -1787,27 +1897,12 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         return NO;
     }
 
-    // Swallow the matching LeftMouseUp so the app never sees an orphan click release
-    os_unfair_lock_lock(&_cacheLock);
-    _swallowMouseUpUntil = CACurrentMediaTime() + 0.60;
-    os_unfair_lock_unlock(&_cacheLock);
-
-    BOOL shift = (flags & kCGEventFlagMaskShift) != 0;
-    BOOL ctrl = (flags & kCGEventFlagMaskControl) != 0;
-    BOOL opt = (flags & kCGEventFlagMaskAlternate) != 0;
-    BOOL cmd = (flags & kCGEventFlagMaskCommand) != 0;
-
-    __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [weakSelf minimizeWindowWithID:resolvedWID
-                                   pid:resolvedPID
-                                 title:title
-                           fallbackRect:resolvedBounds
-                             shiftHeld:shift
-                           controlHeld:ctrl
-                            optionHeld:opt
-                           commandHeld:cmd];
-    });
+    [self armMinimizePressForWindowID:resolvedWID
+                                  pid:resolvedPID
+                                title:title
+                         windowBounds:resolvedBounds
+                         buttonBounds:releaseBounds
+                                flags:flags];
     return YES;
 }
 
@@ -1839,19 +1934,16 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         return event;
     }
 
-    if (type == kCGEventLeftMouseUp) {
-        BOOL swallow = NO;
-        os_unfair_lock_lock(&mgr->_cacheLock);
-        if (mgr->_swallowMouseUpUntil > 0.0 && CACurrentMediaTime() < mgr->_swallowMouseUpUntil) {
-            mgr->_swallowMouseUpUntil = 0.0;
-            swallow = YES;
-        }
-        os_unfair_lock_unlock(&mgr->_cacheLock);
-        return swallow ? NULL : event;
-    }
-
     @autoreleasepool {
-        if (type == kCGEventKeyDown) {
+        if (type == kCGEventLeftMouseUp) {
+            if ([mgr handleTappedMouseUpEvent:event]) {
+                return NULL;
+            }
+        } else if (type == kCGEventLeftMouseDragged) {
+            if ([mgr hasArmedMinimizePress]) {
+                return NULL;
+            }
+        } else if (type == kCGEventKeyDown) {
             if ([mgr handleTappedKeyEvent:event]) {
                 return NULL;
             }

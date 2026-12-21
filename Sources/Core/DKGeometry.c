@@ -70,6 +70,16 @@ float DKModernFloorCornerRadius(float tileSize) {
     return 12.0f;
 }
 
+float DKLegacyFloorCornerRadius(float tileSize) {
+    // Exact disassembly of Dock 14.6 (0x10017333c) & 15.8 (0x1002707e0) FloorLayer:
+    // round(tileSize * 0.3125) (5/16 of tileSize, continuous curve, no 18pt cap).
+    float r = roundf(tileSize * 0.3125f);
+    if (r < 4.0f) {
+        r = 4.0f;
+    }
+    return r;
+}
+
 double DKFisheyeDurationMs(float targetTileSize, float tileSize, float currentFish, bool dragging) {
     // Exact disassembly of 0x10005bf08..0x10005bf9c
     if (dragging) {
@@ -263,14 +273,17 @@ void DKLayoutSolve(
         if (tiles[i].fixedCrossSize) {
             float uw = tiles[i].scale * tiles[i].squeeze;
             if (uw > 0.0f) {
-                float orig;
+                double orig, end;
                 if ((isHorizontal && params->isRTL) || !isHorizontal) {
-                    orig = barRight - (tiles[i].positionUnit + uw) * tileSize;
+                    orig = (double)barRight - (double)(tiles[i].positionUnit + uw) * (double)tileSize;
+                    end  = (double)barRight - (double)tiles[i].positionUnit * (double)tileSize;
                 } else {
-                    orig = barLeft + tiles[i].positionUnit * tileSize;
+                    orig = (double)barLeft + (double)tiles[i].positionUnit * (double)tileSize;
+                    end  = (double)barLeft + (double)(tiles[i].positionUnit + uw) * (double)tileSize;
                 }
-                float w = uw * tileSize;
-                rigids[rigidCount++] = (DKRigidInterval){ orig, orig + w, w };
+                float rx0 = (float)orig;
+                float rx1 = (float)end;
+                rigids[rigidCount++] = (DKRigidInterval){ rx0, rx1, rx1 - rx0 };
             }
         }
     }
@@ -329,20 +342,18 @@ void DKLayoutSolve(
     for (size_t i = 0; i < tileCount; ++i) {
         const DKTileLayoutInput *inT = &tiles[i];
         float unitWidth = inT->scale * inT->squeeze;
-        // Center of tile slot in unwarped primary coords (from 0x100011ba4..0x100011c1c)
-        float tileOrigin;
-        if (isHorizontal && params->isRTL) {
-            tileOrigin = barRight - (inT->positionUnit + unitWidth) * tileSize;
-        } else if (!isHorizontal) {
-            // Vertical docks list first item at TOP (higher AppKit Y)
-            tileOrigin = barRight - (inT->positionUnit + unitWidth) * tileSize;
+        // Slot bounds in unwarped primary coords (computed in double so adjacent tile seams match bit-for-bit)
+        double dx0, dx1;
+        if ((isHorizontal && params->isRTL) || !isHorizontal) {
+            // RTL horizontal docks and vertical docks (first item at TOP, higher AppKit Y)
+            dx0 = (double)barRight - (double)(inT->positionUnit + unitWidth) * (double)tileSize;
+            dx1 = (double)barRight - (double)inT->positionUnit * (double)tileSize;
         } else {
-            tileOrigin = barLeft + inT->positionUnit * tileSize;
+            dx0 = (double)barLeft + (double)inT->positionUnit * (double)tileSize;
+            dx1 = (double)barLeft + (double)(inT->positionUnit + unitWidth) * (double)tileSize;
         }
-
-        float center = tileOrigin + 0.5f * unitWidth * tileSize;
-        float x0 = center - 0.5f * unitWidth * tileSize;
-        float x1 = center + 0.5f * unitWidth * tileSize;
+        float x0 = (float)dx0;
+        float x1 = (float)dx1;
 
         float wx0 = DK_WARP_RIGID(x0);
         float wx1 = DK_WARP_RIGID(x1);
@@ -414,9 +425,16 @@ void DKLayoutSolve(
     outResult->barLeft = barLeft;
     outResult->barRight = barRight;
     outResult->autoHideOffset = autoHideOffset;
-    // Exact 0x1000ea2b4: ModernFloorLayer passes desired/clamped icon size (not +2*inset)
+    // Exact 0x1000ea2b4 (macOS 26+ ModernFloorLayer) vs 0x10017333c/0x1002707e0 (macOS 14/15 FloorLayer)
     float baseForRadius = tileSize - 2.0f * insets.tileInset;
-    outResult->floorCornerRadius = DKModernFloorCornerRadius(baseForRadius);
+    float floorR = params->modernGlass
+        ? DKModernFloorCornerRadius(baseForRadius)
+        : DKLegacyFloorCornerRadius(tileSize);
+    float maxFloorR = 0.5f * floorThickness;
+    if (floorR > maxFloorR) {
+        floorR = maxFloorR;
+    }
+    outResult->floorCornerRadius = floorR;
     outResult->floorFrame = floorFrame;
     outResult->windowFrame = winFrame;
 }

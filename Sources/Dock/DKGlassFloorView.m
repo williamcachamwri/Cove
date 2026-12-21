@@ -1,8 +1,67 @@
 #import "DKGlassFloorView.h"
-#import <AppKit/NSGlassEffectView.h>
+#import "DKIconAppearanceMonitor.h"
 #import <dlfcn.h>
 #import <math.h>
 #import <objc/message.h>
+
+// Match the public AppKit NSInteger ABI without linking the macOS 26 class.
+typedef NS_ENUM(NSInteger, DKRuntimeGlassEffectStyle) {
+    DKRuntimeGlassEffectStyleRegular = 0,
+    DKRuntimeGlassEffectStyleClear = 1,
+};
+
+static void DKSetGlassEffectStyle(NSView *view, DKRuntimeGlassEffectStyle style) {
+    SEL setter = sel_registerName("setStyle:");
+    if ([view respondsToSelector:setter]) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(view, setter, (NSInteger)style);
+    }
+}
+
+static void DKSetGlassEffectCornerRadius(NSView *view, CGFloat radius) {
+    SEL setter = sel_registerName("setCornerRadius:");
+    if ([view respondsToSelector:setter]) {
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(view, setter, radius);
+    }
+}
+
+static void DKSetGlassEffectTintColor(NSView *view, NSColor *tintColor) {
+    SEL setter = sel_registerName("setTintColor:");
+    if ([view respondsToSelector:setter]) {
+        ((void (*)(id, SEL, NSColor *))objc_msgSend)(view, setter, tintColor);
+    }
+}
+
+static void DKSetGlassEffectPath(NSView *view, CGPathRef _Nullable path) {
+    SEL setter = sel_registerName("_setPath:");
+    if ([view respondsToSelector:setter]) {
+        ((void (*)(id, SEL, CGPathRef))objc_msgSend)(view, setter, path);
+    }
+}
+
+static void DKSetLayerDynamicRange(CALayer *layer, BOOL prefersHDR) {
+    SEL setter = sel_registerName("setPreferredDynamicRange:");
+    if (![layer respondsToSelector:setter]) return;
+
+    // Read the framework's actual exported NSString values, not guessed literals.
+    // Runtime lookup also works when an older linked SDK reports Tahoe as macOS 16.
+    static NSString *standard;
+    static NSString *constrainedHigh;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        const void * const *standardSymbol = dlsym(RTLD_DEFAULT, "CADynamicRangeStandard");
+        const void * const *highSymbol = dlsym(RTLD_DEFAULT, "CADynamicRangeConstrainedHigh");
+        if (standardSymbol) standard = [(__bridge NSString *)*standardSymbol copy];
+        if (highSymbol) constrainedHigh = [(__bridge NSString *)*highSymbol copy];
+    });
+    NSString *range = prefersHDR ? constrainedHigh : standard;
+    if (range) ((void (*)(id, SEL, NSString *))objc_msgSend)(layer, setter, range);
+}
+
+static CGFloat DKGlassBackingScale(NSWindow *window) {
+    CGFloat scale = window.backingScaleFactor;
+    if (scale <= 0.0) scale = NSScreen.mainScreen.backingScaleFactor;
+    return scale > 0.0 ? scale : 2.0;
+}
 
 static NSString *DKAppIconMinificationFilter(void) {
     static NSString *filter = nil;
@@ -45,10 +104,10 @@ static CGFloat DKSystemGlassTintAmount(void) {
             return (CGFloat)d;
         }
     }
-    return 0.0;
+    return [DKIconAppearanceMonitor defaultGlassTintAmountForEra:[DKIconAppearanceMonitor currentVisualEra]];
 }
 
-static BOOL DKTuneBackdropLayer(CALayer *layer, BOOL darkAppearance, DKGlassStyle style) {
+static BOOL DKTuneBackdropLayer(CALayer *layer, BOOL darkAppearance, DKGlassStyle style, CGFloat opticsDepthOverride) {
     if (![NSStringFromClass(layer.class) isEqualToString:@"CABackdropLayer"]) {
         return NO;
     }
@@ -61,7 +120,9 @@ static BOOL DKTuneBackdropLayer(CALayer *layer, BOOL darkAppearance, DKGlassStyl
             continue;
         }
         NSArray *keys = [filter valueForKey:@"inputKeys"];
-        CGFloat minDim = MIN(CGRectGetWidth(layer.bounds), CGRectGetHeight(layer.bounds));
+        CGFloat minDim = (opticsDepthOverride > 1.0)
+            ? opticsDepthOverride
+            : MIN(CGRectGetWidth(layer.bounds), CGRectGetHeight(layer.bounds));
         CGFloat tintAmount = DKSystemGlassTintAmount();
         BOOL clearGlass = (tintAmount <= 0.05);
         NSDictionary<NSString *, id> *optics = nil;
@@ -205,7 +266,20 @@ static BOOL DKTuneBackdropLayer(CALayer *layer, BOOL darkAppearance, DKGlassStyl
     return NO;
 }
 
-// Drives native CoreAnimation CASDFKeyFillHighlightEffect via layer key-paths
+static void DKSetEffectPropertyIfPresent(id effect, NSString *key, id value) {
+    if (![effect respondsToSelector:NSSelectorFromString(key)] || key.length == 0) return;
+    NSString *firstLetter = [[key substringToIndex:1] uppercaseString];
+    SEL setter = NSSelectorFromString([NSString stringWithFormat:@"set%@%@:", firstLetter, [key substringFromIndex:1]]);
+    if (![effect respondsToSelector:setter]) return;
+    @try {
+        [effect setValue:value forKey:key];
+    } @catch (NSException *exception) {
+        // A changed setter ABI must not prevent the remaining optics from applying.
+        (void)exception;
+    }
+}
+
+// Drives native CoreAnimation CASDFKeyFillHighlightEffect properties
 // (exact mechanism used by Dock.app @ 0x1000c1a80 "effect.diffuseAmountScale" / "effect.diffuseSpreadScale")
 // so the outer rim is a soft luminous glass sheen with zero harsh black border.
 static void DKTuneSDFHighlightLayer(CALayer *layer, BOOL darkAppearance, DKGlassStyle style) {
@@ -223,19 +297,19 @@ static void DKTuneSDFHighlightLayer(CALayer *layer, BOOL darkAppearance, DKGlass
         layer.opacity = darkAppearance ? 0.72f : 0.78f;
         CGColorRef kc = [NSColor colorWithWhite:1.0 alpha:darkAppearance ? 0.72 : 0.88].CGColor;
         CGColorRef fc = [NSColor colorWithWhite:1.0 alpha:darkAppearance ? 0.42 : 0.56].CGColor;
-        [layer setValue:(__bridge id)kc forKeyPath:@"effect.keyColor"];
-        [layer setValue:(__bridge id)fc forKeyPath:@"effect.fillColor"];
-        [layer setValue:@1.0 forKeyPath:@"effect.keyHeight"];
-        [layer setValue:@1.0 forKeyPath:@"effect.fillHeight"];
-        [layer setValue:@0.48 forKeyPath:@"effect.keyAmount"];
-        [layer setValue:@0.34 forKeyPath:@"effect.fillAmount"];
-        [layer setValue:@0.86 forKeyPath:@"effect.curvature"];
-        [layer setValue:@0.785398 forKeyPath:@"effect.keyAngle"];
-        [layer setValue:@3.926991 forKeyPath:@"effect.fillAngle"];
-        [layer setValue:@2.00 forKeyPath:@"effect.keySpread"];
-        [layer setValue:@2.00 forKeyPath:@"effect.fillSpread"];
-        [layer setValue:@4.4 forKeyPath:@"effect.diffuseHeightScale"];
-        [layer setValue:@0.22 forKeyPath:@"effect.diffuseAmountScale"];
+        DKSetEffectPropertyIfPresent(eff, @"keyColor", (__bridge id)kc);
+        DKSetEffectPropertyIfPresent(eff, @"fillColor", (__bridge id)fc);
+        DKSetEffectPropertyIfPresent(eff, @"keyHeight", @1.0);
+        DKSetEffectPropertyIfPresent(eff, @"fillHeight", @1.0);
+        DKSetEffectPropertyIfPresent(eff, @"keyAmount", @0.48);
+        DKSetEffectPropertyIfPresent(eff, @"fillAmount", @0.34);
+        DKSetEffectPropertyIfPresent(eff, @"curvature", @0.86);
+        DKSetEffectPropertyIfPresent(eff, @"keyAngle", @0.785398);
+        DKSetEffectPropertyIfPresent(eff, @"fillAngle", @3.926991);
+        DKSetEffectPropertyIfPresent(eff, @"keySpread", @2.00);
+        DKSetEffectPropertyIfPresent(eff, @"fillSpread", @2.00);
+        DKSetEffectPropertyIfPresent(eff, @"diffuseHeightScale", @4.4);
+        DKSetEffectPropertyIfPresent(eff, @"diffuseAmountScale", @0.22);
         return;
     }
 
@@ -248,27 +322,27 @@ static void DKTuneSDFHighlightLayer(CALayer *layer, BOOL darkAppearance, DKGlass
     CGColorRef kc = [NSColor colorWithWhite:1.0 alpha:keyAlpha].CGColor;
     CGColorRef fc = [NSColor colorWithWhite:1.0 alpha:fillAlpha].CGColor;
 
-    [layer setValue:(__bridge id)kc forKeyPath:@"effect.keyColor"];
-    [layer setValue:(__bridge id)fc forKeyPath:@"effect.fillColor"];
-    [layer setValue:@1.0 forKeyPath:@"effect.keyHeight"];
-    [layer setValue:@1.0 forKeyPath:@"effect.fillHeight"];
-    [layer setValue:@(isTip ? 0.38 : 0.42) forKeyPath:@"effect.keyAmount"];
-    [layer setValue:@(isTip ? 0.28 : 0.32) forKeyPath:@"effect.fillAmount"];
-    [layer setValue:@0.80 forKeyPath:@"effect.curvature"];
-    [layer setValue:@0.785398 forKeyPath:@"effect.keyAngle"];
-    [layer setValue:@3.926991 forKeyPath:@"effect.fillAngle"];
-    [layer setValue:@1.90 forKeyPath:@"effect.keySpread"];
-    [layer setValue:@1.90 forKeyPath:@"effect.fillSpread"];
-    [layer setValue:@4.0 forKeyPath:@"effect.diffuseHeightScale"];
-    [layer setValue:@0.18 forKeyPath:@"effect.diffuseAmountScale"];
+    DKSetEffectPropertyIfPresent(eff, @"keyColor", (__bridge id)kc);
+    DKSetEffectPropertyIfPresent(eff, @"fillColor", (__bridge id)fc);
+    DKSetEffectPropertyIfPresent(eff, @"keyHeight", @1.0);
+    DKSetEffectPropertyIfPresent(eff, @"fillHeight", @1.0);
+    DKSetEffectPropertyIfPresent(eff, @"keyAmount", @(isTip ? 0.38 : 0.42));
+    DKSetEffectPropertyIfPresent(eff, @"fillAmount", @(isTip ? 0.28 : 0.32));
+    DKSetEffectPropertyIfPresent(eff, @"curvature", @0.80);
+    DKSetEffectPropertyIfPresent(eff, @"keyAngle", @0.785398);
+    DKSetEffectPropertyIfPresent(eff, @"fillAngle", @3.926991);
+    DKSetEffectPropertyIfPresent(eff, @"keySpread", @1.90);
+    DKSetEffectPropertyIfPresent(eff, @"fillSpread", @1.90);
+    DKSetEffectPropertyIfPresent(eff, @"diffuseHeightScale", @4.0);
+    DKSetEffectPropertyIfPresent(eff, @"diffuseAmountScale", @0.18);
 }
 
-static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassStyle style) {
+static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassStyle style, CGFloat opticsDepthOverride) {
     if (!layer) return NO;
-    BOOL tuned = DKTuneBackdropLayer(layer, darkAppearance, style);
+    BOOL tuned = DKTuneBackdropLayer(layer, darkAppearance, style, opticsDepthOverride);
     DKTuneSDFHighlightLayer(layer, darkAppearance, style);
     for (CALayer *child in layer.sublayers) {
-        if (DKVisitGlassLayerTree(child, darkAppearance, style)) {
+        if (DKVisitGlassLayerTree(child, darkAppearance, style, opticsDepthOverride)) {
             tuned = YES;
         }
     }
@@ -296,8 +370,14 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 #pragma mark - DKGlassFloorView
 
 @interface DKGlassFloorView ()
-@property (nonatomic, strong, nullable) NSGlassEffectView *glassView;
+@property (nonatomic, strong, nullable) NSView *glassView;
 @property (nonatomic, strong, nullable) NSVisualEffectView *fallbackView;
+@property (nonatomic, strong, nullable) DKAppIconForegroundView *rimOverlayView;
+@property (nonatomic, strong) CALayer *outerRimLayer;
+@property (nonatomic, strong) CALayer *innerRimLayer;
+@property (nonatomic, strong) CAShapeLayer *unifiedOuterRimLayer;
+@property (nonatomic, strong) CAShapeLayer *unifiedInnerRimLayer;
+@property (nonatomic, strong) CAShapeLayer *fallbackMaskLayer;
 @property (nonatomic, strong) CAGradientLayer *rimGradientLayer;
 @property (nonatomic, strong) CAShapeLayer *rimMaskLayer;
 @property (nonatomic, strong, nullable) DKAppIconForegroundView *appIconForegroundView;
@@ -305,6 +385,8 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 @property (nonatomic, assign, readwrite) BOOL usesNativeGlassEffectView;
 @property (nonatomic, assign, readwrite) BOOL opticsTuned;
 @property (nonatomic, assign) BOOL refreshQueued;
+@property (nonatomic, assign) NSSize lastTunedSize;
+@property (nonatomic, assign) BOOL customGlassPathActive;
 @end
 
 @implementation DKGlassFloorView
@@ -321,24 +403,130 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 }
 
 + (BOOL)tuneGlassOpticsInLayerTree:(nullable CALayer *)rootLayer darkAppearance:(BOOL)darkAppearance style:(DKGlassStyle)style {
+    return [self tuneGlassOpticsInLayerTree:rootLayer darkAppearance:darkAppearance style:style opticsDepthOverride:0.0];
+}
+
++ (BOOL)tuneGlassOpticsInLayerTree:(nullable CALayer *)rootLayer
+                    darkAppearance:(BOOL)darkAppearance
+                             style:(DKGlassStyle)style
+               opticsDepthOverride:(CGFloat)opticsDepthOverride {
     NSWorkspace *ws = NSWorkspace.sharedWorkspace;
     if (!rootLayer ||
         ws.accessibilityDisplayShouldReduceTransparency ||
         ws.accessibilityDisplayShouldIncreaseContrast ||
-        NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 27) {
+        NSClassFromString(@"NSGlassEffectView") == Nil) {
         return NO;
     }
     BOOL result = NO;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try {
-        result = DKVisitGlassLayerTree(rootLayer, darkAppearance, style);
+        result = DKVisitGlassLayerTree(rootLayer, darkAppearance, style, opticsDepthOverride);
     } @catch (NSException *ex) {
         (void)ex;
     } @finally {
         [CATransaction commit];
     }
     return result;
+}
+
++ (CGPathRef)createUnifiedDockPathForSize:(CGSize)totalSize
+                               dockHeight:(CGFloat)dockHeight
+                         dockCornerRadius:(CGFloat)dockCornerRadius
+                               earCenterX:(CGFloat)earCenterX
+                                 earWidth:(CGFloat)earWidth
+                                earHeight:(CGFloat)earHeight
+                          earCornerRadius:(CGFloat)earCornerRadius
+                          earFilletRadius:(CGFloat)earFilletRadius {
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGFloat W = MAX(0.0, totalSize.width);
+    CGFloat dockH = MAX(0.0, MIN(dockHeight, totalSize.height));
+    if (W <= 1.0 || dockH <= 1.0) {
+        return p;
+    }
+    CGFloat r = MIN(dockCornerRadius, MIN(W * 0.5, dockH * 0.5));
+    if (earHeight <= 0.5 || earWidth <= 4.0) {
+        CGPathAddRoundedRect(p, NULL, CGRectMake(0.0, 0.0, W, dockH), r, r);
+        return p;
+    }
+
+    CGFloat effEarH = MIN(earHeight, MAX(0.0, totalSize.height - dockH));
+    if (effEarH <= 0.5) {
+        CGPathAddRoundedRect(p, NULL, CGRectMake(0.0, 0.0, W, dockH), r, r);
+        return p;
+    }
+
+    CGFloat maxEarW = MAX(12.0, W - 2.0 * r - 8.0);
+    CGFloat effEarW = MIN(earWidth, maxEarW);
+    CGFloat availSide = MAX(0.0, (W - 2.0 * r - effEarW) * 0.45);
+    CGFloat effFillet = MIN(earFilletRadius, MIN(effEarH * 0.48, availSide));
+    if (effFillet < 0.0) effFillet = 0.0;
+    CGFloat effTopR = MIN(earCornerRadius, MIN(effEarW * 0.45, MAX(1.0, effEarH - effFillet)));
+    if (effTopR < 1.0) effTopR = 1.0;
+
+    CGFloat cx = (earCenterX > 0.5) ? earCenterX : (W * 0.5);
+    CGFloat earL = cx - effEarW * 0.5;
+    CGFloat earR = cx + effEarW * 0.5;
+    CGFloat minL = r + effFillet + 2.0;
+    CGFloat maxR = W - r - effFillet - 2.0;
+    if (minL + effEarW > maxR) {
+        earL = (W - effEarW) * 0.5;
+        earR = earL + effEarW;
+        effFillet = MAX(0.0, MIN(effFillet, earL - r));
+    } else {
+        if (earL < minL) { earL = minL; earR = earL + effEarW; }
+        if (earR > maxR) { earR = maxR; earL = earR - effEarW; }
+    }
+    CGFloat topY = dockH + effEarH;
+
+    // Single closed contour (AppKit Y-up): rounded Dock floor seamlessly rising via
+    // concave quad-Bezier fillet shoulders into the inverted-Notch HUD ear.
+    CGPathMoveToPoint(p, NULL, r, 0.0);
+    CGPathAddLineToPoint(p, NULL, W - r, 0.0);
+    CGPathAddArcToPoint(p, NULL, W, 0.0, W, r, r);
+    CGPathAddLineToPoint(p, NULL, W, dockH - r);
+    CGPathAddArcToPoint(p, NULL, W, dockH, W - r, dockH, r);
+
+    CGPathAddLineToPoint(p, NULL, earR + effFillet, dockH);
+    CGPathAddQuadCurveToPoint(p, NULL, earR, dockH, earR, dockH + effFillet);
+    CGPathAddLineToPoint(p, NULL, earR, topY - effTopR);
+    CGPathAddQuadCurveToPoint(p, NULL, earR, topY, earR - effTopR, topY);
+    CGPathAddLineToPoint(p, NULL, earL + effTopR, topY);
+    CGPathAddQuadCurveToPoint(p, NULL, earL, topY, earL, topY - effTopR);
+    CGPathAddLineToPoint(p, NULL, earL, dockH + effFillet);
+    CGPathAddQuadCurveToPoint(p, NULL, earL, dockH, earL - effFillet, dockH);
+
+    CGPathAddLineToPoint(p, NULL, r, dockH);
+    CGPathAddArcToPoint(p, NULL, 0.0, dockH, 0.0, dockH - r, r);
+    CGPathAddLineToPoint(p, NULL, 0.0, r);
+    CGPathAddArcToPoint(p, NULL, 0.0, 0.0, r, 0.0, r);
+    CGPathCloseSubpath(p);
+    return p;
+}
+
++ (CGPathRef)createStandaloneBezelNotchPathForSize:(CGSize)size
+                                   topCornerRadius:(CGFloat)topRadius
+                                      filletRadius:(CGFloat)filletRadius {
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGFloat W = MAX(0.0, size.width);
+    CGFloat H = MAX(0.0, size.height);
+    if (W <= 4.0 || H <= 1.0) return p;
+
+    CGFloat effFillet = MIN(filletRadius, MIN(H * 0.48, W * 0.16));
+    if (effFillet < 0.0) effFillet = 0.0;
+    CGFloat bodyW = MAX(8.0, W - 2.0 * effFillet);
+    CGFloat effTopR = MIN(topRadius, MIN(bodyW * 0.45, MAX(1.0, H - effFillet)));
+
+    CGPathMoveToPoint(p, NULL, 0.0, 0.0);
+    CGPathAddQuadCurveToPoint(p, NULL, effFillet, 0.0, effFillet, effFillet);
+    CGPathAddLineToPoint(p, NULL, effFillet, H - effTopR);
+    CGPathAddQuadCurveToPoint(p, NULL, effFillet, H, effFillet + effTopR, H);
+    CGPathAddLineToPoint(p, NULL, W - effFillet - effTopR, H);
+    CGPathAddQuadCurveToPoint(p, NULL, W - effFillet, H, W - effFillet, H - effTopR);
+    CGPathAddLineToPoint(p, NULL, W - effFillet, effFillet);
+    CGPathAddQuadCurveToPoint(p, NULL, W - effFillet, 0.0, W, 0.0);
+    CGPathCloseSubpath(p);
+    return p;
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
@@ -349,15 +537,15 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
         _cornerRadius = 22.0;
         _glassStyle = DKGlassStyleDockFloor;
 
-        if (@available(macOS 26.0, *)) {
-            NSGlassEffectView *gv = [[NSGlassEffectView alloc] initWithFrame:self.bounds];
+        Class glassClass = NSClassFromString(@"NSGlassEffectView");
+        NSView *gv = glassClass ? [[glassClass alloc] initWithFrame:self.bounds] : nil;
+        if (gv) {
             gv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            gv.style = NSGlassEffectViewStyleClear;
-            gv.cornerRadius = _cornerRadius;
-            // macOS 27+ only; resolved at runtime so the file also compiles on older SDKs (CI runners).
-            SEL interactiveSel = NSSelectorFromString(@"setEffectIsInteractive:");
+            DKSetGlassEffectStyle(gv, DKRuntimeGlassEffectStyleClear);
+            DKSetGlassEffectCornerRadius(gv, _cornerRadius);
+            SEL interactiveSel = sel_registerName("setEffectIsInteractive:");
             if ([gv respondsToSelector:interactiveSel]) {
-                [gv setValue:@NO forKey:@"effectIsInteractive"];
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(gv, interactiveSel, NO);
             }
             [self addSubview:gv];
             _glassView = gv;
@@ -377,13 +565,42 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
             _usesNativeGlassEffectView = NO;
         }
 
-        // Only draw a manual rim on pre-macOS-26 NSVisualEffectView fallback (NSGlassEffectView
-        // already renders its own native Liquid Glass specular edge; a raw sublayer under it
-        // gets refracted as a double halo).
+        // Classic macOS 14/15 FloorLayer 6-layer chrome (Dock 14.6.1 @ 0x1001728a0..0x1001744f8):
+        // _shadowLayer (on self.layer) + _outerRimLayer (_rim) + _innerRimLayer (1pt white 0.15/0.70)
+        // Only active on pre-macOS-26 NSVisualEffectView fallback so NSGlassEffectView's native
+        // Liquid Glass specular edge never suffers double-refraction halos.
+        _outerRimLayer = [CALayer layer];
+        _outerRimLayer.cornerCurve = kCACornerCurveContinuous;
+        _outerRimLayer.backgroundColor = NSColor.clearColor.CGColor;
+        _outerRimLayer.hidden = _usesNativeGlassEffectView;
+        _outerRimLayer.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null, @"cornerRadius": NSNull.null, @"borderColor": NSNull.null, @"borderWidth": NSNull.null, @"shadowPath": NSNull.null, @"shadowOpacity": NSNull.null, @"opacity": NSNull.null };
+
+        _innerRimLayer = [CALayer layer];
+        _innerRimLayer.cornerCurve = kCACornerCurveContinuous;
+        _innerRimLayer.backgroundColor = NSColor.clearColor.CGColor;
+        _innerRimLayer.borderWidth = 1.0;
+        _innerRimLayer.borderColor = NSColor.whiteColor.CGColor;
+        _innerRimLayer.hidden = _usesNativeGlassEffectView;
+        _innerRimLayer.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null, @"cornerRadius": NSNull.null, @"opacity": NSNull.null };
+
+        _unifiedOuterRimLayer = [CAShapeLayer layer];
+        _unifiedOuterRimLayer.fillColor = nil;
+        _unifiedOuterRimLayer.hidden = YES;
+        _unifiedOuterRimLayer.actions = @{ @"path": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null, @"strokeColor": NSNull.null, @"lineWidth": NSNull.null, @"opacity": NSNull.null, @"hidden": NSNull.null };
+
+        _unifiedInnerRimLayer = [CAShapeLayer layer];
+        _unifiedInnerRimLayer.fillColor = nil;
+        _unifiedInnerRimLayer.hidden = YES;
+        _unifiedInnerRimLayer.actions = @{ @"path": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null, @"strokeColor": NSNull.null, @"lineWidth": NSNull.null, @"opacity": NSNull.null, @"hidden": NSNull.null };
+
+        _fallbackMaskLayer = [CAShapeLayer layer];
+        _fallbackMaskLayer.fillColor = NSColor.whiteColor.CGColor;
+        _fallbackMaskLayer.actions = @{ @"path": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null };
+
         _rimGradientLayer = [CAGradientLayer layer];
         _rimGradientLayer.startPoint = CGPointMake(0.5, 1.0);
         _rimGradientLayer.endPoint = CGPointMake(0.5, 0.0);
-        _rimGradientLayer.hidden = _usesNativeGlassEffectView;
+        _rimGradientLayer.hidden = YES;
         _rimGradientLayer.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null };
 
         _rimMaskLayer = [CAShapeLayer layer];
@@ -392,7 +609,18 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
         _rimMaskLayer.actions = @{ @"path": NSNull.null, @"lineWidth": NSNull.null };
         _rimGradientLayer.mask = _rimMaskLayer;
 
-        [self.layer addSublayer:_rimGradientLayer];
+        if (_fallbackView) {
+            _rimOverlayView = [[DKAppIconForegroundView alloc] initWithFrame:self.bounds];
+            _rimOverlayView.wantsLayer = YES;
+            _rimOverlayView.layer.masksToBounds = NO;
+            _rimOverlayView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [_rimOverlayView.layer addSublayer:_outerRimLayer];
+            [_rimOverlayView.layer addSublayer:_innerRimLayer];
+            [_rimOverlayView.layer addSublayer:_unifiedOuterRimLayer];
+            [_rimOverlayView.layer addSublayer:_unifiedInnerRimLayer];
+            [_rimOverlayView.layer addSublayer:_rimGradientLayer];
+            [self addSubview:_rimOverlayView positioned:NSWindowAbove relativeTo:_fallbackView];
+        }
         [self updateRimColors];
     }
     return self;
@@ -411,12 +639,112 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     if (fabs(_cornerRadius - cornerRadius) < 0.01) return;
     _cornerRadius = cornerRadius;
     if (self.glassView) {
-        self.glassView.cornerRadius = cornerRadius;
-    } else if (self.fallbackView.layer) {
+        if (!self.customGlassPathActive) {
+            DKSetGlassEffectCornerRadius(self.glassView, cornerRadius);
+        }
+    } else if (self.fallbackView.layer && !self.customGlassPathActive) {
         self.fallbackView.layer.cornerRadius = cornerRadius;
     }
+    [self syncBezelEarShape];
     [self updateRimGeometry];
     [self scheduleOpticsRefresh];
+}
+
+- (void)setBezelEarWidth:(CGFloat)bezelEarWidth {
+    if (fabs(_bezelEarWidth - bezelEarWidth) < 0.05) return;
+    _bezelEarWidth = bezelEarWidth;
+    [self syncBezelEarShape];
+}
+
+- (void)setBezelEarHeight:(CGFloat)bezelEarHeight {
+    CGFloat clamped = MAX(0.0, bezelEarHeight);
+    if (fabs(_bezelEarHeight - clamped) < 0.05) return;
+    _bezelEarHeight = clamped;
+    [self syncBezelEarShape];
+}
+
+- (void)setBezelEarCenterX:(CGFloat)bezelEarCenterX {
+    if (fabs(_bezelEarCenterX - bezelEarCenterX) < 0.05) return;
+    _bezelEarCenterX = bezelEarCenterX;
+    [self syncBezelEarShape];
+}
+
+- (void)setBezelEarCornerRadius:(CGFloat)bezelEarCornerRadius {
+    if (fabs(_bezelEarCornerRadius - bezelEarCornerRadius) < 0.05) return;
+    _bezelEarCornerRadius = bezelEarCornerRadius;
+    [self syncBezelEarShape];
+}
+
+- (void)setBezelEarFilletRadius:(CGFloat)bezelEarFilletRadius {
+    if (fabs(_bezelEarFilletRadius - bezelEarFilletRadius) < 0.05) return;
+    _bezelEarFilletRadius = bezelEarFilletRadius;
+    [self syncBezelEarShape];
+}
+
+- (void)setBezelEarStandaloneMode:(BOOL)bezelEarStandaloneMode {
+    if (_bezelEarStandaloneMode == bezelEarStandaloneMode) return;
+    _bezelEarStandaloneMode = bezelEarStandaloneMode;
+    [self syncBezelEarShape];
+}
+
+- (nullable CGPathRef)copyActiveUnifiedGlassPathForBounds:(CGRect)b CF_RETURNS_RETAINED {
+    if (b.size.width <= 2.0 || b.size.height <= 2.0) return NULL;
+    if (self.bezelEarStandaloneMode) {
+        CGFloat topR = (self.bezelEarCornerRadius > 0.5) ? self.bezelEarCornerRadius : 13.0;
+        CGFloat filletR = (self.bezelEarFilletRadius > 0.5) ? self.bezelEarFilletRadius : 12.0;
+        return [DKGlassFloorView createStandaloneBezelNotchPathForSize:b.size
+                                                       topCornerRadius:topR
+                                                          filletRadius:filletR];
+    }
+    if (self.bezelEarHeight > 0.5 && self.bezelEarWidth > 4.0) {
+        CGFloat dockH = MAX(1.0, b.size.height - self.bezelEarHeight);
+        CGFloat topR = (self.bezelEarCornerRadius > 0.5) ? self.bezelEarCornerRadius : 13.0;
+        CGFloat filletR = (self.bezelEarFilletRadius > 0.0) ? self.bezelEarFilletRadius : 12.0;
+        return [DKGlassFloorView createUnifiedDockPathForSize:b.size
+                                                   dockHeight:dockH
+                                             dockCornerRadius:self.cornerRadius
+                                                   earCenterX:self.bezelEarCenterX
+                                                     earWidth:self.bezelEarWidth
+                                                    earHeight:self.bezelEarHeight
+                                              earCornerRadius:topR
+                                              earFilletRadius:filletR];
+    }
+    return NULL;
+}
+
+- (void)syncBezelEarShape {
+    CGRect b = self.bounds;
+    BOOL wantsCustom = (self.bezelEarStandaloneMode || (self.bezelEarHeight > 0.5 && self.bezelEarWidth > 4.0));
+    if (!wantsCustom) {
+        if (self.customGlassPathActive) {
+            self.customGlassPathActive = NO;
+            if (self.glassView) {
+                DKSetGlassEffectPath(self.glassView, NULL);
+                DKSetGlassEffectCornerRadius(self.glassView, self.cornerRadius);
+            } else if (self.fallbackView.layer) {
+                self.fallbackView.layer.mask = nil;
+                self.fallbackView.layer.cornerRadius = self.cornerRadius;
+            }
+            [self updateRimGeometry];
+        }
+        return;
+    }
+
+    CGPathRef path = [self copyActiveUnifiedGlassPathForBounds:b];
+    if (!path) return;
+    self.customGlassPathActive = YES;
+    if (self.glassView) {
+        DKSetGlassEffectPath(self.glassView, path);
+    } else if (self.fallbackView.layer) {
+        self.fallbackView.layer.cornerRadius = 0.0;
+        self.fallbackMaskLayer.frame = b;
+        self.fallbackMaskLayer.path = path;
+        if (self.fallbackView.layer.mask != self.fallbackMaskLayer) {
+            self.fallbackView.layer.mask = self.fallbackMaskLayer;
+        }
+        [self updateRimGeometry];
+    }
+    CGPathRelease(path);
 }
 
 - (void)setDarkAppearance:(BOOL)darkAppearance {
@@ -436,36 +764,62 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 - (void)syncAppIconGlassAppearance {
     if (!self.glassView) return;
     if (self.glassStyle == DKGlassStyleAppIcon) {
-        self.glassView.style = NSGlassEffectViewStyleClear;
+        DKSetGlassEffectStyle(self.glassView, DKRuntimeGlassEffectStyleClear);
         NSAppearance *app = [NSAppearance appearanceNamed:(self.darkAppearance ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
         self.glassView.appearance = app;
-        if ([self.glassView respondsToSelector:@selector(setTintColor:)]) {
-            // Public NSGlassEffectViewStyleClear (without private _variant overrides) honors tintColor:
-            // - ClearLight: nil (crystal-clear luminous glass)
-            // - TintedLight: user's exact tint color (vibrant colored translucent glass)
-            // - ClearDark / TintedDark: deep translucent obsidian glass behind white/colored glyphs
-            NSColor *effectiveTint = self.glassTintColor;
-            if (!effectiveTint && self.darkAppearance) {
-                effectiveTint = [NSColor colorWithSRGBRed:0.055 green:0.062 blue:0.080 alpha:0.60];
-            }
-            self.glassView.tintColor = effectiveTint;
+        NSColor *effectiveTint = self.glassTintColor;
+        if (!effectiveTint && self.darkAppearance) {
+            effectiveTint = [NSColor colorWithSRGBRed:0.055 green:0.062 blue:0.080 alpha:0.60];
         }
+        DKSetGlassEffectTintColor(self.glassView, effectiveTint);
     } else if (self.glassStyle == DKGlassStyleLiquidSquircle) {
         // App Group tiles & pills harmonize seamlessly with Tinted Light icon glassTintColor when set!
         self.glassView.appearance = self.glassTintColor
             ? [NSAppearance appearanceNamed:(self.darkAppearance ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)]
             : nil;
-        if ([self.glassView respondsToSelector:@selector(setTintColor:)]) {
-            self.glassView.tintColor = self.glassTintColor;
-        }
+        DKSetGlassEffectTintColor(self.glassView, self.glassTintColor);
+    } else if (self.glassStyle == DKGlassStyleDockFloor) {
+        // Exact ModernFloorLayer (26.7.4 @ 0x1001aca74 & 27.2.1 @ 0x1000ea3b8):
+        // Explicit appearance ensures Dark Glass Floor is genuinely enforced when ClearLight or
+        // TintedLight icons are active under Light Mode!
+        self.glassView.appearance = [NSAppearance appearanceNamed:(self.darkAppearance ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+        DKSetGlassEffectTintColor(self.glassView, nil);
     } else {
         if (self.glassView.appearance != nil) {
             self.glassView.appearance = nil;
         }
-        if ([self.glassView respondsToSelector:@selector(setTintColor:)] && self.glassView.tintColor != nil) {
-            self.glassView.tintColor = nil;
-        }
+        DKSetGlassEffectTintColor(self.glassView, nil);
     }
+}
+
+- (void)applyAppIconPressedFilter {
+    if (!self.appIconForegroundView.layer) return;
+    if (!self.appIconPressed) {
+        self.appIconForegroundView.layer.filters = nil;
+        return;
+    }
+    Class caFilterCls = NSClassFromString(@"CAFilter");
+    SEL sel = sel_registerName("filterWithType:");
+    if (!caFilterCls || ![caFilterCls respondsToSelector:sel]) return;
+    id filter = ((id (*)(id, SEL, NSString *))objc_msgSend)(caFilterCls, sel, @"multiplyColor");
+    if (!filter) return;
+    @try {
+        [filter setValue:@"darken" forKey:@"name"];
+        CGColorRef gray40 = CGColorCreateGenericGray(0.4, 1.0);
+        if (gray40) {
+            [filter setValue:(__bridge id)gray40 forKey:@"inputColor"];
+            CGColorRelease(gray40);
+        }
+        self.appIconForegroundView.layer.filters = @[filter];
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+}
+
+- (void)setAppIconPressed:(BOOL)appIconPressed {
+    if (_appIconPressed == appIconPressed) return;
+    _appIconPressed = appIconPressed;
+    [self applyAppIconPressedFilter];
 }
 
 - (void)setAppIconForegroundImage:(nullable CGImageRef)cgImage
@@ -477,6 +831,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     if (!cgImage) {
         self.appIconForegroundView.hidden = YES;
         self.appIconForegroundView.layer.contents = nil;
+        self.appIconForegroundView.layer.filters = nil;
         return;
     }
     if (!self.appIconForegroundView) {
@@ -486,7 +841,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
         fgv.layer.contentsGravity = kCAGravityResizeAspect;
         fgv.layer.minificationFilter = DKAppIconMinificationFilter();
         fgv.layer.magnificationFilter = kCAFilterLinear;
-        fgv.layer.contentsScale = 2.0;
+        fgv.layer.contentsScale = DKGlassBackingScale(self.window);
         fgv.layer.actions = @{
             @"bounds": NSNull.null,
             @"position": NSNull.null,
@@ -497,7 +852,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
             @"hidden": NSNull.null,
             @"compositingFilter": NSNull.null,
         };
-        NSView *anchor = self.glassView ?: (NSView *)self.fallbackView;
+        NSView *anchor = self.glassView ?: self.rimOverlayView ?: (NSView *)self.fallbackView;
         if (anchor) {
             [self addSubview:fgv positioned:NSWindowAbove relativeTo:anchor];
         } else {
@@ -515,56 +870,149 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     if ([fg respondsToSelector:sel_registerName("setAllowsColorMatching:")]) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(fg, sel_registerName("setAllowsColorMatching:"), allowsColorMatching);
     }
-    if (@available(macOS 26.0, *)) {
-        if ([fg respondsToSelector:@selector(setPreferredDynamicRange:)]) {
-            fg.preferredDynamicRange = prefersHDR ? CADynamicRangeConstrainedHigh : CADynamicRangeStandard;
-        }
-    }
-    CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
-    fg.contentsScale = scale;
+    DKSetLayerDynamicRange(fg, prefersHDR);
+    fg.contentsScale = DKGlassBackingScale(self.window);
+    [self applyAppIconPressedFilter];
 }
 
 - (void)updateRimColors {
     if (self.usesNativeGlassEffectView) {
+        self.outerRimLayer.hidden = YES;
+        self.innerRimLayer.hidden = YES;
         self.rimGradientLayer.hidden = YES;
-        return;
-    }
-    self.rimGradientLayer.hidden = NO;
-    BOOL highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
-    if (highContrast) {
-        CGColorRef c = self.darkAppearance
-            ? [NSColor colorWithWhite:1.0 alpha:0.55].CGColor
-            : [NSColor colorWithWhite:0.0 alpha:0.45].CGColor;
-        self.rimGradientLayer.colors = @[(__bridge id)c, (__bridge id)c];
-        self.rimGradientLayer.locations = @[@0.0, @1.0];
+        self.layer.shadowOpacity = 0.0f;
+        self.layer.shadowPath = NULL;
         return;
     }
 
-    CGFloat topAlpha = self.darkAppearance ? 0.24 : 0.30;
-    CGFloat midAlpha = self.darkAppearance ? 0.06 : 0.05;
-    CGFloat botAlpha = self.darkAppearance ? 0.12 : 0.14;
-    self.rimGradientLayer.colors = @[
-        (__bridge id)[NSColor colorWithWhite:1.0 alpha:topAlpha].CGColor,
-        (__bridge id)[NSColor colorWithWhite:1.0 alpha:midAlpha].CGColor,
-        (__bridge id)[NSColor colorWithWhite:1.0 alpha:midAlpha * 0.7].CGColor,
-        (__bridge id)[NSColor colorWithWhite:1.0 alpha:botAlpha].CGColor,
-    ];
-    self.rimGradientLayer.locations = @[@0.0, @0.22, @0.80, @1.0];
+    NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+    BOOL highContrast = ws.accessibilityDisplayShouldIncreaseContrast;
+    BOOL reduceTransparency = ws.accessibilityDisplayShouldReduceTransparency;
+
+    if (self.fallbackView) {
+        self.fallbackView.appearance = [NSAppearance appearanceNamed:(self.darkAppearance ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+        self.fallbackView.material = self.darkAppearance ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialPopover;
+        self.fallbackView.layer.backgroundColor = reduceTransparency
+            ? [NSColor colorWithWhite:(self.darkAppearance ? 0.14 : 0.90) alpha:1.0].CGColor
+            : NSColor.clearColor.CGColor;
+    }
+
+    if (self.glassStyle == DKGlassStyleDockFloor) {
+        // Exact macOS 14.6.1 / 15.8.4 FloorLayer._shadowLayer (0x1001728a0):
+        // shadowOpacity = 0.25f, shadowRadius = 20.0, shadowOffset = (0, 0).
+        self.layer.shadowColor = NSColor.blackColor.CGColor;
+        self.layer.shadowOpacity = 0.25f;
+        self.layer.shadowRadius = 20.0;
+        self.layer.shadowOffset = CGSizeZero;
+    } else {
+        self.layer.shadowOpacity = 0.0f;
+        self.layer.shadowPath = NULL;
+    }
+
+    // Exact macOS 14.6.1 / 15.8.4 FloorLayer._innerRimLayer (0x100172948, 0x10017397c):
+    // 1.0pt solid white border at opacity 0.15 (normal & ReduceTransparency) or 0.70 (IncreaseContrast).
+    self.innerRimLayer.hidden = NO;
+    self.innerRimLayer.borderWidth = 1.0;
+    self.innerRimLayer.borderColor = NSColor.whiteColor.CGColor;
+    self.innerRimLayer.opacity = highContrast ? 0.70f : 0.15f;
+
+    // Exact macOS 14.6.1 / 15.8.4 FloorLayer._rim outer dark rim (0x1001729dc):
+    // - IncreaseContrast: solid black opacity 0.70, inset -1.0pt, cornerRadius r + 1.0
+    // - Dark normal:      solid black opacity 0.50, inset -0.5pt, cornerRadius r + 0.5
+    // - Light normal:     shadowOpacity 0.35, shadowRadius 0.625, inset 0
+    self.outerRimLayer.hidden = NO;
+    if (highContrast) {
+        self.outerRimLayer.borderWidth = 1.0;
+        self.outerRimLayer.borderColor = NSColor.blackColor.CGColor;
+        self.outerRimLayer.opacity = 0.70f;
+        self.outerRimLayer.shadowOpacity = 0.0f;
+    } else if (self.darkAppearance) {
+        self.outerRimLayer.borderWidth = 0.5;
+        self.outerRimLayer.borderColor = NSColor.blackColor.CGColor;
+        self.outerRimLayer.opacity = 0.50f;
+        self.outerRimLayer.shadowOpacity = 0.0f;
+    } else {
+        self.outerRimLayer.borderWidth = 0.5;
+        self.outerRimLayer.borderColor = [NSColor colorWithWhite:0.0 alpha:0.22].CGColor;
+        self.outerRimLayer.opacity = 1.0f;
+        self.outerRimLayer.shadowColor = NSColor.blackColor.CGColor;
+        self.outerRimLayer.shadowOpacity = 0.35f;
+        self.outerRimLayer.shadowRadius = 0.625;
+        self.outerRimLayer.shadowOffset = CGSizeZero;
+    }
+    self.rimGradientLayer.hidden = YES;
 }
 
 - (void)updateRimGeometry {
-    CGRect b = self.bounds;
+    if (!self.rimOverlayView) return;
+    CGRect b = self.rimOverlayView.bounds;
     if (b.size.width <= 2 || b.size.height <= 2) return;
-    CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
-    CGFloat lw = 1.5 / scale;
-    self.rimGradientLayer.frame = b;
-    self.rimGradientLayer.contentsScale = scale;
-    self.rimMaskLayer.lineWidth = lw;
+    CGFloat scale = DKGlassBackingScale(self.window);
     CGFloat clampedR = MIN(self.cornerRadius, MIN(b.size.width, b.size.height) * 0.5);
-    CGRect inset = CGRectInset(b, lw * 0.5, lw * 0.5);
-    CGPathRef p = CGPathCreateWithRoundedRect(inset, clampedR, clampedR, NULL);
-    self.rimMaskLayer.path = p;
-    CGPathRelease(p);
+    BOOL highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+
+    if (self.customGlassPathActive) {
+        CGPathRef unified = [self copyActiveUnifiedGlassPathForBounds:b];
+        if (unified) {
+            self.outerRimLayer.hidden = YES;
+            self.innerRimLayer.hidden = YES;
+            self.unifiedOuterRimLayer.hidden = NO;
+            self.unifiedInnerRimLayer.hidden = NO;
+
+            self.unifiedInnerRimLayer.contentsScale = scale;
+            self.unifiedInnerRimLayer.frame = b;
+            self.unifiedInnerRimLayer.path = unified;
+            self.unifiedInnerRimLayer.strokeColor = NSColor.whiteColor.CGColor;
+            self.unifiedInnerRimLayer.lineWidth = 1.0;
+            self.unifiedInnerRimLayer.opacity = highContrast ? 0.70f : 0.16f;
+
+            self.unifiedOuterRimLayer.contentsScale = scale;
+            self.unifiedOuterRimLayer.frame = b;
+            self.unifiedOuterRimLayer.path = unified;
+            self.unifiedOuterRimLayer.strokeColor = NSColor.blackColor.CGColor;
+            self.unifiedOuterRimLayer.lineWidth = highContrast ? 1.5 : 0.8;
+            self.unifiedOuterRimLayer.opacity = highContrast ? 0.70f : (self.darkAppearance ? 0.45f : 0.22f);
+
+            if (!self.usesNativeGlassEffectView && self.glassStyle == DKGlassStyleDockFloor) {
+                self.layer.shadowPath = unified;
+            } else {
+                self.layer.shadowPath = NULL;
+            }
+            CGPathRelease(unified);
+            return;
+        }
+    }
+
+    self.unifiedOuterRimLayer.hidden = YES;
+    self.unifiedInnerRimLayer.hidden = YES;
+    if (!self.usesNativeGlassEffectView) {
+        self.outerRimLayer.hidden = NO;
+        self.innerRimLayer.hidden = NO;
+    }
+
+    self.innerRimLayer.contentsScale = scale;
+    self.innerRimLayer.frame = b;
+    self.innerRimLayer.cornerRadius = clampedR;
+
+    CGFloat outerExpand = highContrast ? 1.0 : (self.darkAppearance ? 0.5 : 0.0);
+    self.outerRimLayer.contentsScale = scale;
+    self.outerRimLayer.frame = CGRectInset(b, -outerExpand, -outerExpand);
+    self.outerRimLayer.cornerRadius = clampedR + outerExpand;
+    if (!highContrast && !self.darkAppearance) {
+        CGPathRef op = CGPathCreateWithRoundedRect(self.outerRimLayer.bounds, clampedR, clampedR, NULL);
+        self.outerRimLayer.shadowPath = op;
+        CGPathRelease(op);
+    } else {
+        self.outerRimLayer.shadowPath = NULL;
+    }
+
+    if (!self.usesNativeGlassEffectView && self.glassStyle == DKGlassStyleDockFloor) {
+        CGPathRef sp = CGPathCreateWithRoundedRect(b, clampedR, clampedR, NULL);
+        self.layer.shadowPath = sp;
+        CGPathRelease(sp);
+    } else {
+        self.layer.shadowPath = NULL;
+    }
 }
 
 - (void)layout {
@@ -574,13 +1022,23 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     } else if (self.fallbackView) {
         self.fallbackView.frame = self.bounds;
     }
+    if (self.rimOverlayView) self.rimOverlayView.frame = self.bounds;
     if (self.appIconForegroundView && !self.appIconForegroundView.hidden) {
-        CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
         self.appIconForegroundView.frame = NSInsetRect(self.bounds, -self.appIconPadding, -self.appIconPadding);
-        self.appIconForegroundView.layer.contentsScale = scale;
+        self.appIconForegroundView.layer.contentsScale = DKGlassBackingScale(self.window);
     }
+    [self syncBezelEarShape];
     [self updateRimGeometry];
-    [self scheduleOpticsRefresh];
+    if (self.glassStyle != DKGlassStyleAppIcon &&
+        (!self.opticsTuned || !NSEqualSizes(self.bounds.size, self.lastTunedSize))) {
+        [self scheduleOpticsRefresh];
+    }
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    [self updateRimGeometry];
+    self.appIconForegroundView.layer.contentsScale = DKGlassBackingScale(self.window);
 }
 
 - (void)viewDidMoveToWindow {
@@ -603,12 +1061,16 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     }
     BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
                  isEqualToString:NSAppearanceNameDarkAqua];
+    if (self.glassStyle == DKGlassStyleDockFloor && self.usesNativeGlassEffectView) {
+        dark = [DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceMonitor.sharedMonitor.style
+                                                              darkDock:dark];
+    }
     self.darkAppearance = dark;
     [self scheduleOpticsRefresh];
 }
 
 - (void)scheduleOpticsRefresh {
-    if (!self.window || self.refreshQueued) return;
+    if (!self.window || !self.glassView || self.refreshQueued) return;
     self.refreshQueued = YES;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -623,6 +1085,8 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     if (_glassStyle == glassStyle) return;
     _glassStyle = glassStyle;
     [self syncAppIconGlassAppearance];
+    [self updateRimColors];
+    [self updateRimGeometry];
     [self scheduleOpticsRefresh];
 }
 
@@ -636,9 +1100,18 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
         self.opticsTuned = NO;
         return;
     }
-    BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
-                 isEqualToString:NSAppearanceNameDarkAqua];
-    self.opticsTuned = [DKGlassFloorView tuneGlassOpticsInLayerTree:self.glassView.layer darkAppearance:dark style:self.glassStyle];
+    // Honor self.darkAppearance directly so forced Dark Glass Floor (ClearLight / TintedLight on Light Mode)
+    // tunes backdrop optics to dark glass rather than clobbering back to the window's Aqua Light appearance.
+    // Hold nominal Dock floor depth steady while the bezel ear grows upward so refraction never shifts!
+    CGFloat depthOverride = 0.0;
+    if (self.glassStyle == DKGlassStyleDockFloor && self.bezelEarHeight > 0.5 && !self.bezelEarStandaloneMode) {
+        depthOverride = MAX(42.0, self.bounds.size.height - self.bezelEarHeight);
+    }
+    self.opticsTuned = [DKGlassFloorView tuneGlassOpticsInLayerTree:self.glassView.layer
+                                                     darkAppearance:self.darkAppearance
+                                                              style:self.glassStyle
+                                                opticsDepthOverride:depthOverride];
+    if (self.opticsTuned) self.lastTunedSize = self.bounds.size;
 }
 
 @end
@@ -653,31 +1126,48 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 
 @implementation DKLabelWindow
 
++ (CGFloat)minimumHeightForNativeGlass:(BOOL)nativeGlass {
+    // Exact ECCartoucheGlassLayerController (26/27: 26pt) vs ECCartoucheBackdropLayerController (14/15: 24pt).
+    return nativeGlass ? 26.0 : 24.0;
+}
+
++ (CGFloat)preferredCornerRadiusForHeight:(CGFloat)height
+                              hasSubtitle:(BOOL)hasSubtitle
+                              nativeGlass:(BOOL)nativeGlass {
+    if (!nativeGlass) {
+        // Exact Dock 14.6.1 / 15.8.4 LabelBackdropFactory @ 0x10007a420 (fmov d0, 4.0).
+        return 4.0;
+    }
+    // Exact Dock 26.7.4 / 27.2.1 ECCartoucheGlassLayerController size=1 (fmov d0, 13.0).
+    return hasSubtitle ? 13.0 : MIN(13.0, height * 0.5);
+}
+
 - (instancetype)init {
-    self = [super initWithContentRect:NSMakeRect(0, 0, 120, 28)
+    self = [super initWithContentRect:NSMakeRect(0, 0, 120, 26)
                             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                               backing:NSBackingStoreBuffered
                                 defer:YES];
     if (self) {
         self.opaque = NO;
         self.backgroundColor = NSColor.clearColor;
-        // Disable WindowServer drop-shadow so macOS does not paint a hard dark border around
-        // the Liquid Glass tooltip capsule (the native CASDFKeyFillHighlightEffect defines the soft rim).
-        self.hasShadow = NO;
         self.ignoresMouseEvents = YES;
         self.level = kCGDockWindowLevel + 6;
         self.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                   NSWindowCollectionBehaviorStationary |
                                   NSWindowCollectionBehaviorIgnoresCycle;
 
-        NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 28)];
+        NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 26)];
         root.wantsLayer = YES;
         self.contentView = root;
 
         _glassBg = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
         _glassBg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         _glassBg.glassStyle = DKGlassStyleTooltipPill;
-        _glassBg.cornerRadius = 14.0;
+        _glassBg.cornerRadius = [DKLabelWindow preferredCornerRadiusForHeight:26.0
+                                                                  hasSubtitle:NO
+                                                                  nativeGlass:_glassBg.usesNativeGlassEffectView];
+        self.hasShadow = (!_glassBg.usesNativeGlassEffectView ||
+                          NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency);
         [root addSubview:_glassBg];
 
         // Exact fonts from -[DOCKLabelLayer initWithOrientation:display:] @ 0x10003ee14..0x10003ee28:
@@ -716,6 +1206,8 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
                   bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
                  isEqualToString:NSAppearanceNameDarkAqua];
     self.glassBg.darkAppearance = dark;
+    self.hasShadow = (!self.glassBg.usesNativeGlassEffectView ||
+                      NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency);
     self.titleField.textColor = dark
         ? [NSColor colorWithWhite:1.0 alpha:0.95]
         : [NSColor colorWithWhite:0.08 alpha:0.94];
@@ -743,13 +1235,17 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
         self.subtitleField.hidden = YES;
     }
 
-    // Exact ECCartoucheGlassLayerController capsule geometry: 28pt single-line pill (radius 14pt)
-    CGFloat padX = 14.0;
-    CGFloat padY = hasSub ? 6.0 : 5.0;
+    // Exact era-calibrated tooltip geometry:
+    // - macOS 26/27 (ECCartoucheGlassLayerController): minH=26pt, radius=13pt capsule
+    // - macOS 14/15 (ECCartoucheBackdropLayerController @ 0x10007a420): minH=24pt, radius=4pt
+    BOOL nativeGlass = self.glassBg.usesNativeGlassEffectView;
+    CGFloat minH = [DKLabelWindow minimumHeightForNativeGlass:nativeGlass];
+    CGFloat padX = nativeGlass ? 13.0 : 10.0;
+    CGFloat padY = hasSub ? 5.0 : 4.0;
     CGFloat w = ceil(textW + 2.0 * padX);
-    CGFloat h = MAX(28.0, ceil(textH + subH + 2.0 * padY));
+    CGFloat h = MAX(minH, ceil(textH + subH + 2.0 * padY));
 
-    CGFloat gap = 16.0;
+    CGFloat gap = nativeGlass ? 16.0 : 12.0;
     CGFloat x = 0.0, y = 0.0;
     if (orientation == DKOrientationBottom) {
         x = round(NSMidX(tileScreenRect) - w * 0.5);
@@ -770,7 +1266,9 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     if (y + h > NSMaxY(sf) - 32.0) y = NSMaxY(sf) - 32.0 - h;
 
     [self setFrame:NSMakeRect(x, y, w, h) display:YES];
-    self.glassBg.cornerRadius = hasSub ? 14.0 : h * 0.5;
+    self.glassBg.cornerRadius = [DKLabelWindow preferredCornerRadiusForHeight:h
+                                                                  hasSubtitle:hasSub
+                                                                  nativeGlass:nativeGlass];
     self.glassBg.frame = NSMakeRect(0, 0, w, h);
 
     if (hasSub) {

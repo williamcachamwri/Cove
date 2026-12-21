@@ -3,6 +3,7 @@
 #import "DKTypes.h"
 #import "DKAnimatedProperty.h"
 #import "DKPreferences.h"
+#import "DKIconAppearanceMonitor.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -19,9 +20,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)updateAppearanceDark:(BOOL)dark;
 @end
 
-// Mirrors ECStatusLabelLayer (notification badge pill)
+// Mirrors ECStatusLabelLayer (notification badge pill, 27.2.1 @ 0x1000a1ae0)
 @interface DKStatusLabelLayer : CALayer
 @property (nonatomic, copy, nullable) NSString *text;
++ (NSColor *)badgeBackgroundColorForStyle:(DKIconAppearanceStyle)style
+                                tintColor:(nullable NSColor *)tintColor
+                           darkAppearance:(BOOL)dark
+                             highContrast:(BOOL)highContrast
+                       reduceTransparency:(BOOL)reduceTransparency
+                             outTextColor:(NSColor * _Nullable * _Nullable)outTextColor;
+- (void)updateAppearanceForStyle:(DKIconAppearanceStyle)style
+                       tintColor:(nullable NSColor *)tintColor
+                  darkAppearance:(BOOL)dark
+                    highContrast:(BOOL)highContrast
+              reduceTransparency:(BOOL)reduceTransparency;
 - (void)layoutForTileSize:(CGFloat)tileSize scale:(CGFloat)scale;
 @end
 
@@ -42,6 +54,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL isSeparator;
 @property (nonatomic, assign) BOOL isSpacer;
 @property (nonatomic, assign) DKOrientation orientation;
+@property (nonatomic, assign) CGFloat floorThickness;
 
 - (void)setIconImage:(nullable NSImage *)image;
 // Exact 0x10007faf0 press transform (scale + lift along orientation normal)
@@ -78,6 +91,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) DKStackShowAs showAs;
 @property (nonatomic, assign) DKStackDisplayAs displayAs;
 @property (nonatomic, assign) DKStackSortBy sortBy;
+@property (nonatomic, assign) NSInteger recentsListType;
+@property (nonatomic, copy, nullable) NSArray<NSURL *> * (^recentApplicationURLsProvider)(void);
 @property (nonatomic, assign) BOOL smallSpacer;
 
 // App Group metadata (for DKTileKindAppGroup)
@@ -120,6 +135,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Foreground glass-blended glyph image (IconServices iconDescription bg=1) used when
 // macOS 26 Clear / Tinted icon appearance renders on top of a live NSGlassEffectView.
 @property (nonatomic, strong, nullable) NSImage *glassForegroundIcon;
+// Borrowed; stays valid until the foreground image changes or the tile is deallocated.
+@property (nonatomic, assign, readonly, nullable) CGImageRef glassForegroundCGImage;
 @property (nonatomic, strong, readonly) DKTileLayer *layer;
 @property (nonatomic, assign) BOOL usesExternalLiquidGlass;
 

@@ -65,7 +65,7 @@ typedef struct DKLayoutResult {
     float barLeft;            // unwarped bar start along primary axis
     float barRight;           // unwarped bar end along primary axis
     float autoHideOffset;     // exact off-screen travel distance (0x100077ef4)
-    float floorCornerRadius;  // exact ModernFloorLayer corner radius (0x1000ea2b4)
+    float floorCornerRadius;  // exact ModernFloorLayer (26+) or Legacy FloorLayer (14/15) corner radius
     DKFloatRect floorFrame;   // warped floating Liquid Glass capsule rect (screen coords)
     DKFloatRect windowFrame;  // generous transparent host window frame enclosing max bounce/mag
 } DKLayoutResult;
@@ -73,8 +73,11 @@ typedef struct DKLayoutResult {
 // Exact 0x100078598: insets and effective tileSize for desiredTileSize
 DKFloorInsets DKComputeInsetsAndTileSize(float desiredTileSize, bool modernGlass);
 
-// Exact 0x1000ea2b4..0x1000ea310: ModernFloorLayer corner radius table
+// Exact 0x1000ea2b4..0x1000ea310: ModernFloorLayer corner radius table (macOS 26+)
 float DKModernFloorCornerRadius(float tileSize);
+
+// Exact macOS 14.6 (0x10017333c) & 15.8 (0x1002707e0) classic FloorLayer corner radius: round(tileSize * 5/16)
+float DKLegacyFloorCornerRadius(float tileSize);
 
 // Exact 0x10005bf08: fisheye animation duration in ms
 double DKFisheyeDurationMs(float targetTileSize, float tileSize, float currentFish, bool dragging);

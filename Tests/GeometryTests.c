@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include "DKTypes.h"
 #include "DKAnimatedProperty.h"
 #include "DKGeometry.h"
@@ -64,12 +65,62 @@ static void testExactInsetsAndCornerRadius(void) {
     assertNear(sm.distanceSides, 3.0, 1e-5, "sides 36");
     assertNear(sm.distanceTop, 5.0, 1e-5, "top 36");
 
-    // Verify 0x1000ea2b4 corner radius breakpoints
+    // Verify 0x1000ea2b4 corner radius breakpoints (macOS 26+ ModernFloorLayer)
     assertNear(DKModernFloorCornerRadius(130.0f), 48.0, 1e-5, "cr >127");
     assertNear(DKModernFloorCornerRadius(70.0f), 28.0, 1e-5, "cr >63");
     assertNear(DKModernFloorCornerRadius(54.0f), 22.0, 1e-5, "cr >47");
     assertNear(DKModernFloorCornerRadius(36.0f), 15.0, 1e-5, "cr >31");
     assertNear(DKModernFloorCornerRadius(24.0f), 12.0, 1e-5, "cr <=31");
+
+    // Verify Dock 14.6 (0x10017333c) & 15.8 (0x1002707e0) classic FloorLayer corner radius: round(tileSize * 5/16)
+    assertNear(DKLegacyFloorCornerRadius(128.0f), 40.0, 1e-5, "legacy cr 128");
+    assertNear(DKLegacyFloorCornerRadius(96.0f),  30.0, 1e-5, "legacy cr 96");
+    assertNear(DKLegacyFloorCornerRadius(64.0f),  20.0, 1e-5, "legacy cr 64");
+    assertNear(DKLegacyFloorCornerRadius(48.0f),  15.0, 1e-5, "legacy cr 48");
+    assertNear(DKLegacyFloorCornerRadius(16.0f),   5.0, 1e-5, "legacy cr 16");
+    assertNear(DKLegacyFloorCornerRadius(8.0f),    4.0, 1e-5, "legacy cr min clamp");
+
+    // Verify DKLayoutSolve selects modern vs legacy corner radius and shrinks on crowded Docks
+    DKTileLayoutInput row[40];
+    memset(row, 0, sizeof(row));
+    for (int i = 0; i < 40; ++i) {
+        row[i].scale = 1.0f;
+        row[i].squeeze = 1.0f;
+        row[i].positionUnit = (float)i;
+    }
+    DKLayoutParams lp = {
+        .orientation = DKOrientationBottom,
+        .screenX = 0.0f, .screenY = 0.0f, .screenWidth = 1512.0f, .screenHeight = 982.0f,
+        .desiredTileSize = 128.0f, .actualLargeSize = 128.0f,
+        .magnificationOn = false, .fishNow = 0.0f,
+        .cursorPrimary = 756.0f, .cursorValid = false,
+        .autoHideNow = 0.0f, .modernGlass = false, .isRTL = false,
+    };
+    DKLayoutResult rLegacyLg;
+    DKLayoutSolve(&lp, row, 6, NULL, &rLegacyLg);
+    assertNear(rLegacyLg.tileSize, 134.0, 1e-3, "legacy 128 effective tileSize");
+    assertNear(rLegacyLg.floorCornerRadius, 42.0, 1e-3, "legacy 128 unclipped cornerRadius");
+
+    lp.desiredTileSize = 64.0f;
+    DKLayoutResult rLegacyMed;
+    DKLayoutSolve(&lp, row, 6, NULL, &rLegacyMed);
+    assertNear(rLegacyMed.tileSize, 68.0, 1e-3, "legacy 64 effective tileSize");
+    assertNear(rLegacyMed.floorCornerRadius, 21.0, 1e-3, "legacy 64 cornerRadius");
+
+    // Crowded Dock shrinks tileSize below 32pt and proportionally shrinks legacy floorCornerRadius
+    lp.screenWidth = 1280.0f;
+    DKLayoutResult rLegacyCrowded;
+    DKLayoutSolve(&lp, row, 40, NULL, &rLegacyCrowded);
+    assert(rLegacyCrowded.tileSize < 32.0f);
+    assertNear(rLegacyCrowded.floorCornerRadius, DKLegacyFloorCornerRadius(rLegacyCrowded.tileSize), 1e-3,
+               "legacy crowded cornerRadius tracks clamped tileSize");
+    assert(rLegacyCrowded.floorCornerRadius < rLegacyMed.floorCornerRadius);
+
+    lp.modernGlass = true;
+    lp.desiredTileSize = 54.0f;
+    DKLayoutResult rModern;
+    DKLayoutSolve(&lp, row, 6, NULL, &rModern);
+    assertNear(rModern.floorCornerRadius, 22.0, 1e-3, "modern 54 cornerRadius");
 }
 
 static void testExactFisheyeWarpAndZeroGap(void) {

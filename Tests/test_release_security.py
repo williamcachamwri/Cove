@@ -6,6 +6,7 @@ XML escaping, and monotonic Sparkle build numbering.
 
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -242,6 +243,25 @@ class TestReleaseSecurity(unittest.TestCase):
             # Higher commit count wins when strictly greater than existing + 1
             b3 = update_appcast.compute_next_build_number(300, appcast, plist, extra_appcast_xml=extra_xml)
             self.assertEqual(b3, 300)
+
+    def test_fallback_app_icon_icns_has_full_resolutions(self):
+        icns_path = os.path.join(REPO_ROOT, "Resources", "AppIcon.icns")
+        with open(icns_path, "rb") as f:
+            data = f.read()
+        self.assertGreaterEqual(len(data), 16)
+        magic, total = struct.unpack(">4sI", data[:8])
+        self.assertEqual(magic, b"icns")
+        self.assertEqual(total, len(data))
+        chunks = set()
+        off = 8
+        while off + 8 <= len(data):
+            tag, sz = struct.unpack(">4sI", data[off : off + 8])
+            self.assertGreaterEqual(sz, 8)
+            chunks.add(tag.decode("latin1"))
+            off += sz
+        # macOS 14/15 fallback AppIcon.icns must include full Retina resolutions up to 1024px (ic10).
+        for required in ("ic07", "ic08", "ic09", "ic10", "ic11", "ic12", "ic13", "ic14"):
+            self.assertIn(required, chunks, f"Resources/AppIcon.icns missing {required} chunk")
 
 
 if __name__ == "__main__":

@@ -133,8 +133,34 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert([fMenu itemWithTag:DKMenuCommandSortName] != nil);
     assert([fMenu itemWithTag:DKMenuCommandDisplayAsFolder] != nil);
     assert([fMenu itemWithTag:DKMenuCommandShowAsGrid] != nil);
+    assert([actions executeCommand:DKMenuCommandSortDateModified forTile:folderTile]);
+    assert([actions executeCommand:DKMenuCommandDisplayAsFolder forTile:folderTile]);
     assert([actions executeCommand:DKMenuCommandShowAsGrid forTile:folderTile]);
-    assert(folderTile.showAs == DKStackShowAsGrid);
+
+    void (^assertFolderPreferencesAndIcons)(DKDockModel *) = ^(DKDockModel *checked) {
+        DKTile *folder = nil;
+        for (DKTile *t in checked.allTiles) {
+            if (t.kind == DKTileKindApplication || t.kind == DKTileKindFolder) {
+                assert(t.layer.imageLayer.contents != nil);
+            }
+            if (t.kind == DKTileKindFolder && [t.path isEqualToString:tempDir]) folder = t;
+        }
+        assert(folder != nil);
+        assert(folder.sortBy == DKStackSortByDateModified);
+        assert(folder.displayAs == DKStackDisplayAsFolder);
+        assert(folder.showAs == DKStackShowAsGrid);
+    };
+    assertFolderPreferencesAndIcons(model);
+    [model rebuildFromPreferences];
+    assertFolderPreferencesAndIcons(model);
+    cal = model.allTiles[1];
+    assert([cal.bundleIdentifier isEqualToString:@"com.apple.iCal"]);
+
+    DKPreferences *restoredFolderPrefs = [[DKPreferences alloc] initWithDomain:suite];
+    [restoredFolderPrefs load];
+    DKDockModel *restoredFolderModel = [[DKDockModel alloc] initWithPreferences:restoredFolderPrefs
+                                                                 trashMonitor:tm observeSystem:NO];
+    assertFolderPreferencesAndIcons(restoredFolderModel);
 
     // Running app context menu has Quit (1003) + Option-alternate Force Quit (1024)
     cal.running = YES;
@@ -529,23 +555,64 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(testIconMon.glassTintColor == nil);
     assert(testIconMon.iconCompositingFilterName == nil);
 
-    // Clear Light (glass backdrop + clearIconBlendMode + no tint)
+    // Clear Light (glass backdrop + clearIconBlendMode on macOS 27+, screenBlendMode on macOS 26)
+    NSString *expectedClearFilter = [DKIconAppearanceMonitor supportsClearIconBlendMode]
+        ? @"clearIconBlendMode"
+        : @"screenBlendMode";
     [testIconMon applyIconAppearanceTheme:4 tintColorName:9 otherTintColor:NULL appearanceTheme:1];
     assert(testIconMon.style == DKIconAppearanceStyleClearLight);
     assert(testIconMon.requiresGlassBackground == YES);
     assert(testIconMon.glassUsesDarkColorScheme == NO);
     assert(testIconMon.glassTintColor == nil);
-    assert([testIconMon.iconCompositingFilterName isEqualToString:@"clearIconBlendMode"]);
+    assert([testIconMon.iconCompositingFilterName isEqualToString:expectedClearFilter]);
     assert(testIconMon.allowsColorMatchingForGlassIcon == NO);
 
-    // Tinted Light + Blue (exact screenshot 2 state: glassTintColor non-nil + clearIconBlendMode)
+    // Tinted Light + Blue (glassTintColor non-nil + clearIconBlendMode on macOS 27+, screenBlendMode on macOS 26)
     [testIconMon applyIconAppearanceTheme:7 tintColorName:6 otherTintColor:NULL appearanceTheme:1];
     assert(testIconMon.style == DKIconAppearanceStyleTintedLight);
     assert(testIconMon.requiresGlassBackground == YES);
     assert(testIconMon.glassUsesDarkColorScheme == NO);
     assert(testIconMon.tintColor != nil);
     assert(testIconMon.glassTintColor != nil);
-    assert([testIconMon.iconCompositingFilterName isEqualToString:@"clearIconBlendMode"]);
+    assert([testIconMon.iconCompositingFilterName isEqualToString:expectedClearFilter]);
+
+    // Deterministic macOS 26 (no kCAFilterClearIconBlendMode) vs macOS 27 compositing filter mapping
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleClearLight supportsClearIconBlendMode:YES] isEqualToString:@"clearIconBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleClearDark supportsClearIconBlendMode:YES] isEqualToString:@"clearIconBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleTintedLight supportsClearIconBlendMode:YES] isEqualToString:@"clearIconBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleClearLight supportsClearIconBlendMode:NO] isEqualToString:@"screenBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleClearDark supportsClearIconBlendMode:NO] isEqualToString:@"screenBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleTintedLight supportsClearIconBlendMode:NO] isEqualToString:@"screenBlendMode"]);
+    assert([[DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleTintedDark supportsClearIconBlendMode:NO] isEqualToString:@"screenBlendMode"]);
+    assert([DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleDefaultLight supportsClearIconBlendMode:NO] == nil);
+    assert([DKIconAppearanceMonitor compositingFilterNameForStyle:DKIconAppearanceStyleDefaultDark supportsClearIconBlendMode:YES] == nil);
+
+    // macOS 14/15 fallback must stay Default Light (1) in both Light and Dark Mode
+    assert([DKIconAppearanceMonitor fallbackIconAppearanceThemeForDarkAppearance:NO supportsSystemIconAppearance:NO] == 1);
+    assert([DKIconAppearanceMonitor fallbackIconAppearanceThemeForDarkAppearance:YES supportsSystemIconAppearance:NO] == 1);
+    assert([DKIconAppearanceMonitor fallbackIconAppearanceThemeForDarkAppearance:YES supportsSystemIconAppearance:YES] == 2);
+
+    // Trash Dark Mode asset resolution across simulated macOS 14/15 (trash*2) and 26/27 (s-trash*2) directories
+    NSFileManager *trashFM = NSFileManager.defaultManager;
+    NSString *trashDir14 = [tempDir stringByAppendingPathComponent:@"dock-res-14"];
+    NSString *trashDir26 = [tempDir stringByAppendingPathComponent:@"dock-res-26"];
+    [trashFM createDirectoryAtPath:trashDir14 withIntermediateDirectories:YES attributes:nil error:nil];
+    [trashFM createDirectoryAtPath:trashDir26 withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *fn in @[@"trashempty@2x.png", @"trashempty2@2x.png", @"trashfull@2x.png", @"trashfull2@2x.png"]) {
+        [@"" writeToFile:[trashDir14 stringByAppendingPathComponent:fn] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [@"" writeToFile:[trashDir26 stringByAppendingPathComponent:fn] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    for (NSString *fn in @[@"s-trashempty@2x.png", @"s-trashempty2@2x.png", @"s-trashfull@2x.png", @"s-trashfull2@2x.png"]) {
+        [@"" writeToFile:[trashDir26 stringByAppendingPathComponent:fn] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir14 full:NO darkAppearance:NO].lastPathComponent isEqualToString:@"trashempty@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir14 full:NO darkAppearance:YES].lastPathComponent isEqualToString:@"trashempty2@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir14 full:YES darkAppearance:NO].lastPathComponent isEqualToString:@"trashfull@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir14 full:YES darkAppearance:YES].lastPathComponent isEqualToString:@"trashfull2@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir26 full:NO darkAppearance:NO].lastPathComponent isEqualToString:@"s-trashempty@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir26 full:NO darkAppearance:YES].lastPathComponent isEqualToString:@"s-trashempty2@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir26 full:YES darkAppearance:NO].lastPathComponent isEqualToString:@"s-trashfull@2x.png"]);
+    assert([[DKTrashMonitor resolvedTrashIconPathInDirectory:trashDir26 full:YES darkAppearance:YES].lastPathComponent isEqualToString:@"s-trashfull2@2x.png"]);
 
     // Tinted Dark + custom CGColor (glassTintColor nil + screenBlendMode + HDR)
     CGColorRef customPurple = CGColorCreateSRGB(0.58, 0.24, 0.92, 1.0);
@@ -560,14 +627,79 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert(testIconMon.allowsColorMatchingForGlassIcon == YES);
     assert(testIconMon.prefersHighDynamicRangeForGlassIcon == YES);
 
-    // Live IconServices render test on Notes.app (both mitigated bg=0 and glass bg=1)
+    // Live IconServices render test on Notes.app (both mitigated bg=0 and glass bg=1),
+    // verifying ISIcon class-cluster dispatch renders distinct Light vs Dark vs Tinted CGImages on macOS 26+.
     NSImage *notesMit = [testIconMon iconForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:NO];
     NSImage *notesGlass = [testIconMon iconForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:YES];
     assert(notesMit != nil && notesMit.size.width >= 120.0);
     assert(notesGlass != nil && notesGlass.size.width >= 120.0);
+    if (testIconMon.supportsSystemIconAppearance) {
+        [testIconMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0];
+        CGImageRef notesLightCG = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:NO];
+        [testIconMon applyIconAppearanceTheme:2 tintColorName:0 otherTintColor:NULL appearanceTheme:1];
+        CGImageRef notesDarkCG = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:NO];
+        [testIconMon applyIconAppearanceTheme:8 tintColorName:6 otherTintColor:NULL appearanceTheme:1];
+        CGImageRef notesTintedCG = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:NO];
+        assert(notesLightCG != NULL && notesDarkCG != NULL && notesTintedCG != NULL);
+        assert(notesLightCG != notesDarkCG);
+        assert(notesLightCG != notesTintedCG);
+        CGImageRelease(notesLightCG);
+        CGImageRelease(notesDarkCG);
+        CGImageRelease(notesTintedCG);
+    }
 
-    // Calendar & Clock custom renderers across Dark/Clear/Tinted styles
+    // Calendar & Clock custom renderers across Classic (macOS 14/15) and Solarium (macOS 26/27) styles
     DKIconAppearanceMonitor *sharedMon = DKIconAppearanceMonitor.sharedMonitor;
+    void (^sampleRGB)(NSImage *, NSInteger, NSInteger, unsigned char[4]) = ^(NSImage *img, NSInteger sx, NSInteger sy, unsigned char outRGBA[4]) {
+        const size_t dim = 256;
+        unsigned char *buf = calloc(dim * dim * 4, 1);
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(buf, dim, dim, 8, dim * 4, cs,
+                                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        NSRect proposed = NSMakeRect(0, 0, dim, dim);
+        CGImageRef cg = [img CGImageForProposedRect:&proposed context:nil hints:nil];
+        assert(cg != NULL);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, dim, dim), cg);
+        size_t off = ((size_t)sy * dim + (size_t)sx) * 4;
+        outRGBA[0] = buf[off];
+        outRGBA[1] = buf[off + 1];
+        outRGBA[2] = buf[off + 2];
+        outRGBA[3] = buf[off + 3];
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        free(buf);
+    };
+
+    NSCalendar *fixedCal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+    NSDateComponents *fixedComps = [[NSDateComponents alloc] init];
+    fixedComps.year = 2026; fixedComps.month = 12; fixedComps.day = 21;
+    fixedComps.hour = 10; fixedComps.minute = 10; fixedComps.second = 30;
+    NSDate *fixedDate = [fixedCal dateFromComponents:fixedComps];
+
+    // Even under Default Dark theme, classic macOS 14/15 Calendar has a red top header & white body,
+    // and classic macOS 14/15 Clock keeps a bright white dial.
+    [sharedMon applyIconAppearanceTheme:2 tintColorName:0 otherTintColor:NULL appearanceTheme:1];
+    NSImage *calClassic = [DKTrashMonitor calendarIconForDate:fixedDate size:256.0 modernStyle:NO];
+    NSImage *calModernDark = [DKTrashMonitor calendarIconForDate:fixedDate size:256.0 modernStyle:YES];
+    NSImage *clkClassic = [DKTrashMonitor clockIconForDate:fixedDate size:256.0 darkAppearance:YES modernStyle:NO];
+    NSImage *clkModernDark = [DKTrashMonitor clockIconForDate:fixedDate size:256.0 darkAppearance:YES modernStyle:YES];
+    unsigned char px[4] = {0};
+    sampleRGB(calClassic, 50, 42, px);
+    assert(px[0] > 180 && px[1] < 100 && px[2] < 100); // Classic Calendar red header bar
+    sampleRGB(calClassic, 46, 150, px);
+    assert(px[0] > 220 && px[1] > 220 && px[2] > 220); // Classic Calendar white lower body
+    sampleRGB(calModernDark, 50, 42, px);
+    assert(px[0] < 70 && px[1] < 70 && px[2] < 70); // Solarium Dark Calendar dark card
+    sampleRGB(clkClassic, 156, 148, px);
+    assert(px[0] > 220 && px[1] > 220 && px[2] > 220); // Classic Clock white dial
+    sampleRGB(clkModernDark, 156, 148, px);
+    assert(px[0] < 80 && px[1] < 80 && px[2] < 80); // Solarium Dark Clock dark dial
+
+    [sharedMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0];
+    NSImage *calModernLight = [DKTrashMonitor calendarIconForDate:fixedDate size:256.0 modernStyle:YES];
+    sampleRGB(calModernLight, 50, 42, px);
+    assert(px[0] > 220 && px[1] > 220 && px[2] > 220); // Solarium Light Calendar white borderless header
+
     [sharedMon applyIconAppearanceTheme:8 tintColorName:6 otherTintColor:NULL appearanceTheme:1];
     NSImage *calTintedDark = [DKTrashMonitor calendarIconForDate:NSDate.date size:256.0];
     NSImage *clkTintedDark = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:YES];
@@ -580,6 +712,199 @@ static void testPreferencesAndModel(NSString *tempDir) {
     assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleClearLight toStyle:DKIconAppearanceStyleClearDark] == YES);
     assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleDefaultLight toStyle:DKIconAppearanceStyleClearLight] == NO);
     assert([DKIconAppearanceMonitor transitionNeedsGlassOnlyFromStyle:DKIconAppearanceStyleTintedLight toStyle:DKIconAppearanceStyleTintedDark] == NO);
+
+    // macOS 14-27 capability-driven Era Profile, forced Dark Glass Floor, 1x/2x squircle insets,
+    // real Apple ISIcon Calendar & ISLayeredIcon Clock, 10-asset Trash pipeline, & adaptive badges
+    {
+        // 1. Era profile & default NSGlassTintAmount (0.0 on Classic/Tahoe 26, 0.5 on macOS 27)
+        assert([DKIconAppearanceMonitor eraForNativeGlass:NO systemIconAppearance:NO clearIconBlendMode:NO glassTintSetting:NO] == DKDockVisualEraClassic);
+        assert([DKIconAppearanceMonitor eraForNativeGlass:YES systemIconAppearance:YES clearIconBlendMode:NO glassTintSetting:NO] == DKDockVisualEraTahoe26);
+        assert([DKIconAppearanceMonitor eraForNativeGlass:YES systemIconAppearance:YES clearIconBlendMode:YES glassTintSetting:YES] == DKDockVisualEraMacOS27);
+        assert([DKIconAppearanceMonitor eraForNativeGlass:YES systemIconAppearance:YES clearIconBlendMode:YES glassTintSetting:NO] == DKDockVisualEraMacOS27);
+        assert(fabs([DKIconAppearanceMonitor defaultGlassTintAmountForEra:DKDockVisualEraClassic] - 0.0) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor defaultGlassTintAmountForEra:DKDockVisualEraTahoe26] - 0.0) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor defaultGlassTintAmountForEra:DKDockVisualEraMacOS27] - 0.5) < 1e-4);
+
+        // 2. Forced Dark Glass Floor for all 4 Clear/Tinted styles (Dock.app @ 0x10016a7f8: unsigned(style - 2) < 4)
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleClearLight] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleClearDark] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleTintedLight] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleTintedDark] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleDefaultLight] == NO);
+        assert([DKIconAppearanceMonitor requiresDarkGlassBackgroundForStyle:DKIconAppearanceStyleDefaultDark] == NO);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleClearLight darkDock:NO] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleTintedLight darkDock:NO] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleClearDark darkDock:NO] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleTintedDark darkDock:NO] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleDefaultLight darkDock:NO] == NO);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleDefaultLight darkDock:YES] == YES);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleDefaultDark darkDock:NO] == NO);
+        assert([DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceStyleDefaultDark darkDock:YES] == YES);
+
+        [testIconMon applyIconAppearanceTheme:4 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // ClearLight
+        assert(testIconMon.requiresDarkGlassBackground == YES);
+        [testIconMon applyIconAppearanceTheme:7 tintColorName:6 otherTintColor:NULL appearanceTheme:0]; // TintedLight
+        assert(testIconMon.requiresDarkGlassBackground == YES);
+        [testIconMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // DefaultLight
+        assert(testIconMon.requiresDarkGlassBackground == NO);
+
+        // 3. Exact 1x (0.09375) vs Retina 2x (0.09765625) live glass squircle inset (snapped to device pixels)
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:128.0 backingScale:1.0] - 12.0) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:128.0 backingScale:2.0] - 12.5) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:64.0 backingScale:1.0] - 6.0) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:64.0 backingScale:2.0] - 6.5) < 1e-4);
+        assert(fabs([DKIconAppearanceMonitor glassSquircleInsetForIconSide:128.0 backingScale:0.0] - 12.5) < 1e-4);
+
+        // 4. Calendar & Clock live glass backdrop eligibility + native ISIcon/ISLayeredIcon rendering
+        [testIconMon applyIconAppearanceTheme:4 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // ClearLight
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindApplication bundleIdentifier:@"com.apple.iCal" isBroken:NO festiveFinder:NO] == YES);
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindApplication bundleIdentifier:@"com.apple.clock" isBroken:NO festiveFinder:NO] == YES);
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindTrash bundleIdentifier:nil isBroken:NO festiveFinder:NO] == NO);
+        [testIconMon applyIconAppearanceTheme:1 tintColorName:0 otherTintColor:NULL appearanceTheme:0]; // DefaultLight
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindApplication bundleIdentifier:@"com.apple.iCal" isBroken:NO festiveFinder:NO] == NO);
+        assert([testIconMon shouldUseLiveGlassBackdropForTileKind:DKTileKindApplication bundleIdentifier:@"com.apple.clock" isBroken:NO festiveFinder:NO] == NO);
+
+        if (testIconMon.supportsSystemIconAppearance) {
+            [testIconMon applyIconAppearanceTheme:4 tintColorName:0 otherTintColor:NULL appearanceTheme:0];
+            NSImage *calGlassImg = [testIconMon calendarIconForDate:fixedDate size:128.0 forGlassBackdrop:YES];
+            NSImage *calMitImg = [testIconMon calendarIconForDate:fixedDate size:128.0 forGlassBackdrop:NO];
+            assert(calGlassImg != nil && calGlassImg.size.width >= 120.0);
+            assert(calMitImg != nil && calMitImg.size.width >= 120.0);
+
+            [testIconMon applyIconAppearanceTheme:2 tintColorName:0 otherTintColor:NULL appearanceTheme:1];
+            NSImage *clkNoSec = [testIconMon clockIconForDate:fixedDate size:128.0 showSecondHand:NO forGlassBackdrop:NO];
+            NSImage *clkWithSec = [testIconMon clockIconForDate:fixedDate size:128.0 showSecondHand:YES forGlassBackdrop:NO];
+            NSImage *clkGlass = [testIconMon clockIconForDate:fixedDate size:128.0 showSecondHand:NO forGlassBackdrop:YES];
+            assert(clkNoSec != nil && clkWithSec != nil && clkGlass != nil);
+            assert(clkGlass.size.width >= 120.0);
+        }
+
+        // 5. Full 10-asset Trash pipeline (s-trashfull-clear* + Rec.709 tinted paper inside untinted foreground basket)
+        NSString *modernTrashDir = [tempDir stringByAppendingPathComponent:@"dock-trash-modern"];
+        NSString *classicTrashDir = [tempDir stringByAppendingPathComponent:@"dock-trash-classic"];
+        [NSFileManager.defaultManager createDirectoryAtPath:modernTrashDir withIntermediateDirectories:YES attributes:nil error:nil];
+        [NSFileManager.defaultManager createDirectoryAtPath:classicTrashDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+        NSArray<NSString *> *modernAssets = @[
+            @"s-trashempty@2x.png", @"s-trashempty2@2x.png",
+            @"s-trashfull@2x.png", @"s-trashfull2@2x.png",
+            @"s-trashfull-clear@2x.png", @"s-trashfull-clear2@2x.png",
+            @"s-trashfull-background@2x.png",
+            @"s-trashfull-foreground@2x.png", @"s-trashfull-foreground2@2x.png"
+        ];
+        NSArray<NSString *> *classicAssets = @[
+            @"trashempty@2x.png", @"trashempty2@2x.png",
+            @"trashfull@2x.png", @"trashfull2@2x.png"
+        ];
+        NSData *tinyPNG = [[NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [NSColor.grayColor setFill];
+            NSRectFill(r);
+            return YES;
+        }] TIFFRepresentation];
+        NSBitmapImageRep *tinyRep = [NSBitmapImageRep imageRepWithData:tinyPNG];
+        NSData *pngBytes = [tinyRep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        assert(pngBytes.length > 0);
+        for (NSString *fn in modernAssets) {
+            [pngBytes writeToFile:[modernTrashDir stringByAppendingPathComponent:fn] atomically:YES];
+        }
+        for (NSString *fn in classicAssets) {
+            [pngBytes writeToFile:[classicTrashDir stringByAppendingPathComponent:fn] atomically:YES];
+        }
+
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:NO style:DKIconAppearanceStyleTintedLight darkAppearance:NO] lastPathComponent] isEqualToString:@"s-trashempty@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:NO style:DKIconAppearanceStyleTintedDark darkAppearance:YES] lastPathComponent] isEqualToString:@"s-trashempty2@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:YES style:DKIconAppearanceStyleClearLight darkAppearance:NO] lastPathComponent] isEqualToString:@"s-trashfull-clear@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:YES style:DKIconAppearanceStyleClearDark darkAppearance:YES] lastPathComponent] isEqualToString:@"s-trashfull-clear2@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:YES style:DKIconAppearanceStyleDefaultLight darkAppearance:NO] lastPathComponent] isEqualToString:@"s-trashfull@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:modernTrashDir full:YES style:DKIconAppearanceStyleDefaultDark darkAppearance:YES] lastPathComponent] isEqualToString:@"s-trashfull2@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:classicTrashDir full:NO style:DKIconAppearanceStyleDefaultLight darkAppearance:NO] lastPathComponent] isEqualToString:@"trashempty@2x.png"]);
+        assert([[[DKTrashMonitor resolvedTrashIconPathInDirectory:classicTrashDir full:YES style:DKIconAppearanceStyleDefaultDark darkAppearance:YES] lastPathComponent] isEqualToString:@"trashfull2@2x.png"]);
+
+        // Synthetic Rec.709 tinted paper + untinted white foreground basket verification
+        NSImage *paperBg = [NSImage imageWithSize:NSMakeSize(128, 128) flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [[NSColor colorWithSRGBRed:0.65 green:0.65 blue:0.65 alpha:1.0] setFill];
+            NSRectFill(NSInsetRect(r, 24, 24));
+            return YES;
+        }];
+        NSImage *basketFg = [NSImage imageWithSize:NSMakeSize(128, 128) flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [[NSColor colorWithSRGBRed:0.95 green:0.95 blue:0.95 alpha:1.0] setFill];
+            NSRectFill(NSMakeRect(0, 0, r.size.width, 20)); // untinted bottom basket rim
+            return YES;
+        }];
+        NSColor *vividBlue = [NSColor colorWithSRGBRed:0.05 green:0.42 blue:1.0 alpha:1.0];
+        NSImage *tintedTrash = [DKTrashMonitor tintedTrashPaperFromBackground:paperBg
+                                                                   foreground:basketFg
+                                                                    tintColor:vividBlue
+                                                               darkAppearance:NO];
+        assert(tintedTrash != nil);
+        unsigned char paperPx[4] = {0}, rimPx[4] = {0};
+        sampleRGB(tintedTrash, 128, 128, paperPx); // center: tinted paper
+        sampleRGB(tintedTrash, 128, 244, rimPx);   // bottom rim (y flipped in CG bitmap): untinted neutral foreground
+        assert((int)paperPx[2] - (int)paperPx[0] > 35); // paper tinted strongly blue
+        assert(abs((int)rimPx[0] - (int)rimPx[2]) < 15 && rimPx[0] > 210); // foreground basket stays neutral bright!
+
+        NSImage *dirTintedTrash = [DKTrashMonitor trashIconInDirectory:modernTrashDir
+                                                                  full:YES
+                                                                 style:DKIconAppearanceStyleTintedLight
+                                                             tintColor:vividBlue
+                                                        darkAppearance:NO];
+        assert(dirTintedTrash != nil);
+
+        // 6. Adaptive ECStatusLabelLayer badge colors across all 6 styles + IncreaseContrast/ReduceTransparency
+        NSColor *txtCol = nil;
+        NSColor *defBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleDefaultLight
+                                                                 tintColor:nil
+                                                            darkAppearance:NO
+                                                              highContrast:NO
+                                                        reduceTransparency:NO
+                                                              outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(defBg.redComponent > 0.90 && defBg.greenComponent < 0.35 && defBg.blueComponent < 0.30);
+        assert([[txtCol colorUsingColorSpace:NSColorSpace.sRGBColorSpace] redComponent] > 0.95);
+
+        NSColor *clrBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleClearLight
+                                                                 tintColor:nil
+                                                            darkAppearance:NO
+                                                              highContrast:NO
+                                                        reduceTransparency:NO
+                                                              outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(clrBg.redComponent > 0.90 && clrBg.greenComponent > 0.90 && clrBg.blueComponent > 0.90);
+        assert([[txtCol colorUsingColorSpace:NSColorSpace.sRGBColorSpace] redComponent] < 0.25);
+
+        NSColor *tintLightBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleTintedLight
+                                                                       tintColor:vividBlue
+                                                                  darkAppearance:NO
+                                                                    highContrast:NO
+                                                              reduceTransparency:NO
+                                                                    outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        NSColor *tintLightTxt = [txtCol colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(tintLightBg.redComponent >= 0.89 && tintLightBg.blueComponent > tintLightBg.redComponent);
+        assert(tintLightTxt.blueComponent > tintLightTxt.redComponent && tintLightTxt.redComponent < 0.25);
+
+        NSColor *tintDarkBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleTintedDark
+                                                                      tintColor:vividBlue
+                                                                 darkAppearance:YES
+                                                                   highContrast:NO
+                                                             reduceTransparency:NO
+                                                                   outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(tintDarkBg.blueComponent > tintDarkBg.redComponent && tintDarkBg.blueComponent > 0.95);
+        assert([[txtCol colorUsingColorSpace:NSColorSpace.sRGBColorSpace] redComponent] > 0.95);
+
+        NSColor *hcLightBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleDefaultLight
+                                                                     tintColor:nil
+                                                                darkAppearance:NO
+                                                                  highContrast:YES
+                                                            reduceTransparency:NO
+                                                                  outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(hcLightBg.redComponent > 0.95 && hcLightBg.greenComponent < 0.30 && hcLightBg.alphaComponent > 0.99);
+
+        NSColor *rtDarkBg = [[DKStatusLabelLayer badgeBackgroundColorForStyle:DKIconAppearanceStyleDefaultDark
+                                                                    tintColor:nil
+                                                               darkAppearance:YES
+                                                                 highContrast:NO
+                                                           reduceTransparency:YES
+                                                                 outTextColor:&txtCol] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(rtDarkBg.redComponent > 0.80 && rtDarkBg.redComponent < 0.88 && rtDarkBg.greenComponent < 0.02 && rtDarkBg.alphaComponent > 0.99);
+    }
 
     CGImageRef cgA = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:YES];
     CGImageRef cgB = [testIconMon copyCGImageForFilePath:@"/System/Applications/Notes.app" size:128.0 forGlassBackdrop:YES];
@@ -611,6 +936,16 @@ static void testPreferencesAndModel(NSString *tempDir) {
     [model stop];
     [sharedMon refreshNow];
 
+    NSString *weatherSuite = [@"com.william.cove.tests.weather." stringByAppendingString:NSUUID.UUID.UUIDString];
+    DKPreferences *freshWeather = [[DKPreferences alloc] initWithDomain:weatherSuite];
+    [freshWeather load];
+    assert(!freshWeather.showWeatherWidget);
+    NSUserDefaults *legacyWeather = [[NSUserDefaults alloc] initWithSuiteName:weatherSuite];
+    [legacyWeather setBool:YES forKey:@"show-weather-widget"];
+    [freshWeather load];
+    assert(!freshWeather.showWeatherWidget);
+    [legacyWeather removePersistentDomainForName:weatherSuite];
+
     // Weather preferences persistence round-trip
     prefs.showWeatherWidget = YES;
     prefs.weatherDisplayStyle = DKWeatherDisplayStylePopover;
@@ -641,6 +976,231 @@ static void testPreferencesAndModel(NSString *tempDir) {
     printf("ModelAndActionsTests: ALL PASSED\n");
 }
 
+static void testImportedRecentsAndLauncher(void) {
+    DKPreferences *prefs = [[DKPreferences alloc] initWithDomain:@"com.william.cove.tests.recents"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *apps = @"/System/Applications/Apps.app";
+    NSString *launchpad = @"/System/Applications/Launchpad.app";
+    NSString *source = [fm fileExistsAtPath:apps] ? launchpad : apps;
+    NSString *alternate = [source isEqualToString:apps] ? launchpad : apps;
+    NSString *expected = (![fm fileExistsAtPath:source] && [fm fileExistsAtPath:alternate]) ? alternate : source;
+    NSDictionary *dockFixture = @{
+        @"persistent-apps": @[@{@"tile-type": @"file-tile", @"tile-data": @{
+            @"file-data": @{@"_CFURLString": source}
+        }}],
+        @"persistent-others": @[@{@"tile-type": @"recents-tile", @"tile-data": @{
+            @"list-type": @2, @"showas": @2
+        }}]
+    };
+    assert([prefs importDockDictionary:dockFixture replacingLayout:YES]);
+    assert([prefs.persistentApps.firstObject.path isEqualToString:expected]);
+    DKTileRecord *record = prefs.persistentOthers.firstObject;
+    assert(record.recentsListType == 2);
+    assert(record.showAs == DKStackShowAsGrid);
+    DKTileRecord *roundTrip = [DKTileRecord fromDictionary:[[DKTile tileFromRecord:record] toRecord].toDictionary];
+    assert(roundTrip.recentsListType == 2 && roundTrip.showAs == DKStackShowAsGrid);
+    assert([DKActions resolvedItemsForStackTile:[DKTile tileFromRecord:roundTrip]] != nil);
+}
+
+static void testMenuBarAndDockLifecycle(NSString *tempDir) {
+    NSString *suite = [@"com.william.cove.tests.menubar." stringByAppendingString:NSUUID.UUID.UUIDString];
+    DKPreferences *prefs = [[DKPreferences alloc] initWithDomain:suite];
+    [prefs load];
+    prefs.showRecents = YES;
+    prefs.persistentApps = @[];
+    prefs.persistentOthers = @[];
+    [prefs save];
+
+    // 1. Verify exact -[DockBar _isBackgroundString:] parity (Dock 14/15/26/27)
+    assert([DKDockModel isBackgroundApplicationTypeString:@"Foreground"] == NO);
+    assert([DKDockModel isBackgroundApplicationTypeString:@"UIElement"] == YES);
+    assert([DKDockModel isBackgroundApplicationTypeString:@"BackgroundOnly"] == YES);
+    assert([DKDockModel isBackgroundApplicationTypeString:@""] == YES);
+    assert([DKDockModel isBackgroundApplicationTypeString:nil] == YES);
+
+    // 2. Verify Info.plist 4-key background/UIElement inspection (NSBGOnly, LSBackgroundOnly, LSUIElement, NSUIElement)
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *bundlesRoot = [tempDir stringByAppendingPathComponent:@"menubar-bundles"];
+    [fm createDirectoryAtPath:bundlesRoot withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSString *(^makeBundle)(NSString *, NSDictionary *) = ^NSString *(NSString *name, NSDictionary *plist) {
+        NSString *appPath = [bundlesRoot stringByAppendingPathComponent:name];
+        NSString *contents = [appPath stringByAppendingPathComponent:@"Contents"];
+        [fm createDirectoryAtPath:contents withIntermediateDirectories:YES attributes:nil error:nil];
+        [plist writeToFile:[contents stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+        return appPath;
+    };
+
+    NSString *uiElemApp = makeBundle(@"Snapzy.app", @{ @"CFBundleIdentifier": @"com.test.snapzy", @"LSUIElement": @YES });
+    NSString *bgOnlyApp = makeBundle(@"Daemon.app", @{ @"CFBundleIdentifier": @"com.test.daemon", @"LSBackgroundOnly": @"1" });
+    NSString *nsUIApp   = makeBundle(@"LegacyUI.app", @{ @"CFBundleIdentifier": @"com.test.nsui", @"NSUIElement": @"true" });
+    NSString *nsBGApp   = makeBundle(@"LegacyBG.app", @{ @"CFBundleIdentifier": @"com.test.nsbg", @"NSBGOnly": @YES });
+    NSString *regularApp = makeBundle(@"Regular.app", @{ @"CFBundleIdentifier": @"com.test.regular", @"LSUIElement": @NO });
+
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:uiElemApp] == YES);
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:bgOnlyApp] == YES);
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:nsUIApp] == YES);
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:nsBGApp] == YES);
+    assert([DKDockModel bundleAtPathIsBackgroundOrUIElement:regularApp] == NO);
+
+    // 3. Verify stock Dock recent-locs filtering & menu-bar Recents exclusion
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/Applications/Safari.app"] == YES);
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/System/Applications/Notes.app"] == YES);
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/System/Applications/Utilities/Terminal.app"] == YES);
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/System/Library/CoreServices/Finder.app"] == NO);
+    assert([DKDockModel bundlePathIsAllowedInRecentApps:@"/tmp/NotInApps.app"] == NO);
+
+    assert([DKDockModel shouldKeepUnpinnedTileAsRecentWithPath:uiElemApp
+                                              bundleIdentifier:@"com.test.snapzy"
+                                                   showRecents:YES
+                                       hasOtherRunningSameBID:NO
+                                      transformedToBackground:NO
+                                            doNotAddToRecents:NO
+                                         enforceRecentLocations:NO] == NO);
+    assert([DKDockModel shouldKeepUnpinnedTileAsRecentWithPath:regularApp
+                                              bundleIdentifier:@"com.test.regular"
+                                                   showRecents:YES
+                                       hasOtherRunningSameBID:NO
+                                      transformedToBackground:YES
+                                            doNotAddToRecents:NO
+                                         enforceRecentLocations:NO] == NO);
+    assert([DKDockModel shouldKeepUnpinnedTileAsRecentWithPath:regularApp
+                                              bundleIdentifier:@"com.test.regular"
+                                                   showRecents:YES
+                                       hasOtherRunningSameBID:NO
+                                      transformedToBackground:NO
+                                            doNotAddToRecents:YES
+                                         enforceRecentLocations:NO] == NO);
+    assert([DKDockModel shouldKeepUnpinnedTileAsRecentWithPath:regularApp
+                                              bundleIdentifier:@"com.test.regular"
+                                                   showRecents:YES
+                                       hasOtherRunningSameBID:NO
+                                      transformedToBackground:NO
+                                            doNotAddToRecents:NO
+                                         enforceRecentLocations:NO] == YES);
+
+    // 4. Verify live UIElement <-> Foreground transitions on DKDockModel (1:1 Dock 14-27)
+    DKDockModel *model = [[DKDockModel alloc] initWithPreferences:prefs trashMonitor:nil observeSystem:NO];
+    [model rebuildFromPreferences];
+
+    // Background <-> Background (UIElement -> BackgroundOnly) is a strict no-op
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"BackgroundOnly"
+                                            pid:42420
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:1000.0];
+    assert([model tileForBundleIdentifier:@"com.test.snapzy"] == nil);
+
+    // Menu-bar app opens Settings -> UIElement -> Foreground: appears immediately, running=YES, NO launch bounce!
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"Foreground"
+                                            pid:42421
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:1100.0];
+    DKTile *transient = [model tileForBundleIdentifier:@"com.test.snapzy"];
+    assert(transient != nil);
+    assert(transient.pinned == NO);
+    assert(transient.running == YES);
+    assert(transient.launching == NO);
+    assert(transient.bounceMode == DKBounceModeNone);
+    assert(transient.processPID == 42421);
+    assert(transient.kind == DKTileKindApplication);
+
+    // Duplicate Foreground notification does not duplicate the Dock tile
+    NSUInteger countBeforeDup = model.allTiles.count;
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"Foreground"
+                                            pid:42421
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:1150.0];
+    assert(model.allTiles.count == countBeforeDup);
+
+    // Menu-bar app closes Settings -> Foreground -> UIElement: smoothly exits and NEVER pollutes Recents!
+    [model handleApplicationTypeChangedFromType:@"Foreground"
+                                         toType:@"UIElement"
+                                            pid:42421
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:1500.0];
+    assert([model hasExitingTiles] == YES);
+    assert([model pruneCompletedExitingTilesAtMs:2200.0] == YES);
+    assert([model tileForBundleIdentifier:@"com.test.snapzy"] == nil);
+    NSUInteger recentCount = 0;
+    for (DKTile *t in model.allTiles) {
+        if (t.kind == DKTileKindRecentApp) recentCount++;
+    }
+    assert(recentCount == 0);
+
+    // 5. Pinned menu-bar app lights up indicator on Foreground and clears indicator on UIElement without removing tile
+    DKTile *pinnedMenuApp = [model addFileURL:[NSURL fileURLWithPath:uiElemApp] atOverallIndex:0];
+    assert(pinnedMenuApp != nil && pinnedMenuApp.pinned == YES);
+    assert(pinnedMenuApp.running == NO);
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"Foreground"
+                                            pid:42422
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:2500.0];
+    assert(pinnedMenuApp.running == YES);
+    assert(pinnedMenuApp.processPID == 42422);
+    assert(pinnedMenuApp.bounceMode == DKBounceModeNone);
+    [model handleApplicationTypeChangedFromType:@"Foreground"
+                                         toType:@"UIElement"
+                                            pid:42422
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:2600.0];
+    assert(pinnedMenuApp.running == NO);
+    assert(pinnedMenuApp.processPID == 0);
+    assert([model tileForBundleIdentifier:@"com.test.snapzy"] == pinnedMenuApp);
+
+    // 6. App Group containing a menu-bar app lights up & clears running indicator cleanly
+    assert([model removeTile:pinnedMenuApp]);
+    DKTileRecord *grpRec = [[DKTileRecord alloc] init];
+    grpRec.kind = DKTileKindApplication;
+    grpRec.path = uiElemApp;
+    grpRec.bundleIdentifier = @"com.test.snapzy";
+    grpRec.label = @"Snapzy";
+    DKTile *grp = [model createAppGroupNamed:@"Menu Bar Tools" withApps:@[grpRec] atPinnedIndex:0 style:DKAppGroupOpenStyleDefault];
+    assert(grp != nil && grp.running == NO);
+    [model handleApplicationTypeChangedFromType:@"UIElement"
+                                         toType:@"Foreground"
+                                            pid:42423
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:2700.0];
+    assert(grp.running == YES);
+    [model handleApplicationTypeChangedFromType:@"Foreground"
+                                         toType:@"UIElement"
+                                            pid:42423
+                               bundleIdentifier:@"com.test.snapzy"
+                                           path:uiElemApp
+                                          label:@"Snapzy"
+                              doNotAddToRecents:NO
+                                           atMs:2800.0];
+    assert(grp.running == NO);
+
+    [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
+    printf("MenuBarAndDockLifecycleTests: ALL PASSED\n");
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSString *dir = (argc > 1)
@@ -648,6 +1208,8 @@ int main(int argc, const char *argv[]) {
             : [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
         testPreferencesAndModel(dir);
+        testImportedRecentsAndLauncher();
+        testMenuBarAndDockLifecycle(dir);
     }
     return 0;
 }

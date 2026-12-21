@@ -38,6 +38,7 @@ NS_ASSUME_NONNULL_BEGIN
                                     standalone:(BOOL)standalone;
 
 - (BOOL)containsContentHitLocalPoint:(CGPoint)localPoint;
+- (BOOL)containsIconHitLocalPoint:(CGPoint)localPoint;
 
 @end
 

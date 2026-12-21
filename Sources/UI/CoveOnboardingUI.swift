@@ -914,6 +914,7 @@ private struct CoveWelcomeOrbSwirlCore: View, Animatable {
 
     @ViewBuilder
     private func swirlField(at time: TimeInterval) -> some View {
+#if compiler(>=6.0)
         if #available(macOS 15.0, *) {
             let t = Float(time)
             let p11x = 0.333 + sin(t * 1.35) * 0.052
@@ -950,19 +951,26 @@ private struct CoveWelcomeOrbSwirlCore: View, Animatable {
             )
             .rotationEffect(.degrees(time * 34))
         } else {
-            AngularGradient(
-                colors: [
-                    CoveWelcomePalette.pureBlack.color,
-                    CoveWelcomePalette.silverMist.color,
-                    CoveWelcomePalette.pureWhite.color,
-                    CoveWelcomePalette.charcoalMid.color,
-                    CoveWelcomePalette.pureBlack.color,
-                ],
-                center: .center,
-                angle: .degrees(time * 34)
-            )
-            .blur(radius: 28)
+            classicSwirlField(at: time)
         }
+#else
+        classicSwirlField(at: time)
+#endif
+    }
+
+    private func classicSwirlField(at time: TimeInterval) -> some View {
+        AngularGradient(
+            colors: [
+                CoveWelcomePalette.pureBlack.color,
+                CoveWelcomePalette.silverMist.color,
+                CoveWelcomePalette.pureWhite.color,
+                CoveWelcomePalette.charcoalMid.color,
+                CoveWelcomePalette.pureBlack.color,
+            ],
+            center: .center,
+            angle: .degrees(time * 34)
+        )
+        .blur(radius: 28)
     }
 
     private func causticRibbons(at time: TimeInterval) -> some View {
@@ -1008,23 +1016,32 @@ private final class CoveWelcomeAuroraClock {
 private struct CoveWelcomeAuroraBackdrop: View {
     var drifts: Bool
     var body: some View {
+#if compiler(>=6.0)
         if #available(macOS 15.0, *) {
             CoveWelcomeMesh5x5Backdrop(drifts: drifts)
         } else {
-            LinearGradient(
-                colors: [
-                    Color(white: 0.96),
-                    Color(white: 0.54),
-                    Color(white: 0.14),
-                    Color(white: 0.05),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            classicBackdrop
         }
+#else
+        classicBackdrop
+#endif
+    }
+
+    private var classicBackdrop: some View {
+        LinearGradient(
+            colors: [
+                Color(white: 0.96),
+                Color(white: 0.54),
+                Color(white: 0.14),
+                Color(white: 0.05),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 }
 
+#if compiler(>=6.0)
 @available(macOS 15.0, *)
 private struct CoveWelcomeMesh5x5Backdrop: View {
     var drifts: Bool
@@ -1128,6 +1145,7 @@ private struct CoveWelcomeMesh5x5Backdrop: View {
         )
     }
 }
+#endif
 
 private struct CoveWelcomeFilmGrainOverlay: View {
     private static let tileImage: CGImage? = makeGrainTile(size: 512)

@@ -12,5 +12,7 @@
 #import "DKWeatherPillLayer.h"
 #import "DKDropShelfController.h"
 #import "DKAppGroupController.h"
+#import "DKSystemHUDMonitor.h"
+#import "DKBezelHUDLayer.h"
 #import "DKDockBarController.h"
 #import "DKSparkleUpdater.h"

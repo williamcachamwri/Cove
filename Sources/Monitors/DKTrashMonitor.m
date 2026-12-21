@@ -1,11 +1,13 @@
 #import "DKTrashMonitor.h"
 #import "DKIconAppearanceMonitor.h"
+#import <CoreImage/CoreImage.h>
 #import <fcntl.h>
 #import <unistd.h>
 
 @interface DKTrashMonitor ()
 @property (nonatomic, copy) NSString *trashPath;
 @property (nonatomic, assign) BOOL readSystemDockFlag;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, dispatch_source_t> *volumeSources;
 @property (nonatomic, assign, readwrite) BOOL trashFull;
 @property (nonatomic, assign) int trashFD;
 @property (nonatomic, strong, nullable) dispatch_source_t vnodeSource;
@@ -26,6 +28,7 @@
             ? [trashPath copy]
             : [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
         _readSystemDockFlag = readDockFlag;
+        _volumeSources = [NSMutableDictionary dictionary];
         _trashFD = -1;
         _trashFull = NO;
         _hasObservedState = NO;
@@ -37,8 +40,76 @@
     [self stop];
 }
 
+- (NSArray<NSString *> *)mountedVolumeTrashPaths {
+    if (!self.readSystemDockFlag || ![self.trashPath isEqualToString:[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]) return @[];
+    NSArray<NSURL *> *volumes = [NSFileManager.defaultManager
+        mountedVolumeURLsIncludingResourceValuesForKeys:@[NSURLVolumeIsLocalKey]
+                                               options:NSVolumeEnumerationSkipHiddenVolumes];
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSString *uid = [NSString stringWithFormat:@"%u", (unsigned)getuid()];
+    for (NSURL *volume in volumes) {
+        NSNumber *local = nil;
+        if (![volume getResourceValue:&local forKey:NSURLVolumeIsLocalKey error:NULL] ||
+            !local.boolValue || ![volume.path hasPrefix:@"/Volumes/"]) continue;
+        [paths addObject:[[volume.path stringByAppendingPathComponent:@".Trashes"] stringByAppendingPathComponent:uid]];
+    }
+    return paths;
+}
+
+- (void)syncMountedVolumeSources {
+    NSArray<NSString *> *paths = [self mountedVolumeTrashPaths];
+    for (NSString *path in self.volumeSources.allKeys) {
+        if (![paths containsObject:path]) {
+            dispatch_source_cancel(self.volumeSources[path]);
+            [self.volumeSources removeObjectForKey:path];
+        }
+    }
+    for (NSString *path in paths) {
+        if (self.volumeSources[path]) continue;
+        int fd = open(path.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)fd,
+            DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB |
+            DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE, dispatch_get_main_queue());
+        if (!source) {
+            close(fd);
+            continue;
+        }
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(source, ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            dispatch_source_t current = strongSelf.volumeSources[path];
+            if (!current) return;
+            unsigned long flags = dispatch_source_get_data(current);
+            if (flags & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE)) {
+                dispatch_source_cancel(current);
+                [strongSelf.volumeSources removeObjectForKey:path];
+            }
+            [strongSelf refreshNow];
+        });
+        dispatch_source_set_cancel_handler(source, ^{ close(fd); });
+        self.volumeSources[path] = source;
+        dispatch_resume(source);
+    }
+}
+
+- (void)mountedVolumesDidChange:(NSNotification *)notification {
+    (void)notification;
+    [self syncMountedVolumeSources];
+    [self refreshNow];
+}
+
 - (BOOL)probeTrashFullWithValidFlag:(BOOL *)outValid {
     if (outValid) *outValid = NO;
+
+    for (NSString *path in [self mountedVolumeTrashPaths]) {
+        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:NULL]) {
+            if (![name isEqualToString:@".DS_Store"] && ![name isEqualToString:@".localized"]) {
+                if (outValid) *outValid = YES;
+                return YES;
+            }
+        }
+    }
 
     // 1. Try direct directory emptiness check if path is readable (works for test dirs & permitted ~/.Trash)
     if (!self.readSystemDockFlag || ![self.trashPath isEqualToString:[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]) {
@@ -104,6 +175,12 @@
 
 - (void)start {
     [self stop];
+    if (self.readSystemDockFlag) {
+        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+        [center addObserver:self selector:@selector(mountedVolumesDidChange:) name:NSWorkspaceDidMountNotification object:nil];
+        [center addObserver:self selector:@selector(mountedVolumesDidChange:) name:NSWorkspaceDidUnmountNotification object:nil];
+        [self syncMountedVolumeSources];
+    }
     [self refreshNow];
 
     // Watch directory via O_EVTONLY vnode source (no directory listing needed to watch)
@@ -141,6 +218,7 @@
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)intervalNs), intervalNs, leewayNs);
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(timer, ^{
+        [weakSelf syncMountedVolumeSources];
         [weakSelf refreshNow];
     });
     self.pollTimer = timer;
@@ -148,6 +226,13 @@
 }
 
 - (void)stop {
+    if (self.readSystemDockFlag) {
+        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+        [center removeObserver:self name:NSWorkspaceDidMountNotification object:nil];
+        [center removeObserver:self name:NSWorkspaceDidUnmountNotification object:nil];
+    }
+    for (dispatch_source_t source in self.volumeSources.allValues) dispatch_source_cancel(source);
+    [self.volumeSources removeAllObjects];
     if (self.vnodeSource) {
         dispatch_source_cancel(self.vnodeSource);
         self.vnodeSource = nil;
@@ -171,27 +256,185 @@
     }
 }
 
-+ (NSImage *)trashIconForFull:(BOOL)full darkAppearance:(BOOL)dark {
-    // Load system Dock.app runtime assets (never bundled inside DockClone)
-    NSString *resDir = @"/System/Library/CoreServices/Dock.app/Contents/Resources";
-    NSString *base = full ? @"s-trashfull" : @"s-trashempty";
-    NSArray<NSString *> *candidates = dark
-        ? @[ [NSString stringWithFormat:@"%@-dark@2x.png", base],
-             [NSString stringWithFormat:@"%@-dark.png", base],
-             [NSString stringWithFormat:@"%@@2x.png", base],
-             [NSString stringWithFormat:@"%@.png", base] ]
-        : @[ [NSString stringWithFormat:@"%@@2x.png", base],
-             [NSString stringWithFormat:@"%@.png", base] ];
-
-    for (NSString *file in candidates) {
-        NSString *fullPath = [resDir stringByAppendingPathComponent:file];
-        if ([NSFileManager.defaultManager fileExistsAtPath:fullPath]) {
-            NSImage *img = [[NSImage alloc] initWithContentsOfFile:fullPath];
-            if (img && img.size.width > 0) {
-                return img;
++ (nullable NSString *)resolvedAssetPathInDirectory:(NSString *)resourcesDir
+                                              bases:(NSArray<NSString *> *)bases
+                                     darkAppearance:(BOOL)dark {
+    if (resourcesDir.length == 0 || bases.count == 0) return nil;
+    NSArray<NSString *> *suffixes = dark ? @[@"2@2x.png", @"2.png", @"@2x.png", @".png"] : @[@"@2x.png", @".png"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *base in bases) {
+        for (NSString *suffix in suffixes) {
+            NSString *path = [resourcesDir stringByAppendingPathComponent:[base stringByAppendingString:suffix]];
+            if ([fm fileExistsAtPath:path]) {
+                return path;
             }
         }
     }
+    return nil;
+}
+
++ (nullable NSString *)resolvedTrashIconPathInDirectory:(NSString *)resourcesDir
+                                                   full:(BOOL)full
+                                         darkAppearance:(BOOL)dark {
+    return [self resolvedTrashIconPathInDirectory:resourcesDir
+                                             full:full
+                                            style:(dark ? DKIconAppearanceStyleDefaultDark : DKIconAppearanceStyleDefaultLight)
+                                   darkAppearance:dark];
+}
+
++ (nullable NSString *)resolvedTrashIconPathInDirectory:(NSString *)resourcesDir
+                                                   full:(BOOL)full
+                                                  style:(DKIconAppearanceStyle)style
+                                         darkAppearance:(BOOL)dark {
+    if (resourcesDir.length == 0) return nil;
+    // Verified across macOS 14.6.1, 15.8.4, 26.7.4, and 27.2.1 Dock.app:
+    // - Dark Mode Trash assets use suffix "2" (s-trashfull2@2x.png / trashfull2@2x.png), never "-dark".
+    // - macOS 26/27 ClearLight (2) & ClearDark (3) full Trash use s-trashfull-clear / s-trashfull-clear2.
+    BOOL isClear = (style == DKIconAppearanceStyleClearLight || style == DKIconAppearanceStyleClearDark);
+    BOOL effectiveDark = dark || (style == DKIconAppearanceStyleDefaultDark ||
+                                  style == DKIconAppearanceStyleClearDark ||
+                                  style == DKIconAppearanceStyleTintedDark);
+    if (full && isClear) {
+        NSString *clearPath = [self resolvedAssetPathInDirectory:resourcesDir
+                                                           bases:@[@"s-trashfull-clear"]
+                                                  darkAppearance:effectiveDark];
+        if (clearPath.length > 0) return clearPath;
+    }
+    NSArray<NSString *> *bases = full ? @[@"s-trashfull", @"trashfull"] : @[@"s-trashempty", @"trashempty"];
+    return [self resolvedAssetPathInDirectory:resourcesDir bases:bases darkAppearance:effectiveDark];
+}
+
++ (nullable NSImage *)tintedTrashPaperFromBackground:(NSImage *)background
+                                          foreground:(NSImage *)foreground
+                                           tintColor:(NSColor *)tintColor
+                                      darkAppearance:(BOOL)dark {
+    if (!background || !foreground || !tintColor) return nil;
+    NSRect proposed = NSMakeRect(0.0, 0.0, 256.0, 256.0);
+    NSAffineTransform *scale2x = [NSAffineTransform transform];
+    [scale2x scaleBy:2.0];
+    CGImageRef bgCG = [background CGImageForProposedRect:&proposed context:nil hints:@{ NSImageHintCTM: scale2x }];
+    if (!bgCG) bgCG = [background CGImageForProposedRect:&proposed context:nil hints:nil];
+    CGImageRef fgCG = [foreground CGImageForProposedRect:&proposed context:nil hints:@{ NSImageHintCTM: scale2x }];
+    if (!fgCG) fgCG = [foreground CGImageForProposedRect:&proposed context:nil hints:nil];
+    if (!bgCG || !fgCG) return nil;
+
+    // Exact Dock 26.7.4 / 27.2.1 DOCKTrashTile pipeline (0x1000090ac & 0x1000e255c):
+    // Rec.709 luminance (0.2126, 0.7152, 0.0722) + 1.5x saturation tint applied ONLY to
+    // s-trashfull-background (the crumpled paper inside), then untinted s-trashfull-foreground[2]
+    // glass basket composited strictly on top!
+    NSColor *srgb = [tintColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: tintColor;
+    CGFloat tr = srgb.redComponent;
+    CGFloat tg = srgb.greenComponent;
+    CGFloat tb = srgb.blueComponent;
+    // Slight dark/light luminance lift matching Apple's YCbCr saturation 1.5 tint curve
+    CGFloat gain = dark ? 1.12 : 1.05;
+    CGFloat bias = dark ? 0.04 : 0.14;
+
+    CIImage *bgCI = [CIImage imageWithCGImage:bgCG];
+    CIFilter *mat = [CIFilter filterWithName:@"CIColorMatrix"];
+    [mat setValue:bgCI forKey:kCIInputImageKey];
+    [mat setValue:[CIVector vectorWithX:0.2126 * tr * gain Y:0.7152 * tr * gain Z:0.0722 * tr * gain W:0.0] forKey:@"inputRVector"];
+    [mat setValue:[CIVector vectorWithX:0.2126 * tg * gain Y:0.7152 * tg * gain Z:0.0722 * tg * gain W:0.0] forKey:@"inputGVector"];
+    [mat setValue:[CIVector vectorWithX:0.2126 * tb * gain Y:0.7152 * tb * gain Z:0.0722 * tb * gain W:0.0] forKey:@"inputBVector"];
+    [mat setValue:[CIVector vectorWithX:0.0 Y:0.0 Z:0.0 W:1.0] forKey:@"inputAVector"];
+    [mat setValue:[CIVector vectorWithX:tr * bias Y:tg * bias Z:tb * bias W:0.0] forKey:@"inputBiasVector"];
+
+    CIImage *tintedPaper = mat.outputImage ?: bgCI;
+    CIFilter *sat = [CIFilter filterWithName:@"CIColorControls"];
+    [sat setValue:tintedPaper forKey:kCIInputImageKey];
+    [sat setValue:@1.5 forKey:kCIInputSaturationKey];
+    if (sat.outputImage) tintedPaper = sat.outputImage;
+
+    CIImage *fgCI = [CIImage imageWithCGImage:fgCG];
+    CIFilter *over = [CIFilter filterWithName:@"CISourceOverCompositing"];
+    [over setValue:fgCI forKey:kCIInputImageKey];
+    [over setValue:tintedPaper forKey:kCIInputBackgroundImageKey];
+    CIImage *composed = over.outputImage ?: fgCI;
+
+    static CIContext *trashCIContext = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        trashCIContext = [CIContext contextWithOptions:@{ kCIContextUseSoftwareRenderer: @NO }];
+    });
+    CGRect extent = CGRectUnion(bgCI.extent, fgCI.extent);
+    CGImageRef outCG = [trashCIContext createCGImage:composed fromRect:extent];
+    if (!outCG) return nil;
+
+    NSSize logicalSz = background.size.width > 1.0 ? background.size : NSMakeSize(128.0, 128.0);
+    NSImage *result = [[NSImage alloc] initWithCGImage:outCG size:logicalSz];
+    CGImageRelease(outCG);
+    return result;
+}
+
++ (nullable NSImage *)trashIconInDirectory:(NSString *)resourcesDir
+                                      full:(BOOL)full
+                                     style:(DKIconAppearanceStyle)style
+                                 tintColor:(nullable NSColor *)tintColor
+                            darkAppearance:(BOOL)dark {
+    if (resourcesDir.length == 0) return nil;
+    BOOL isTinted = (style == DKIconAppearanceStyleTintedLight || style == DKIconAppearanceStyleTintedDark);
+    BOOL effectiveDark = dark || (style == DKIconAppearanceStyleDefaultDark ||
+                                  style == DKIconAppearanceStyleClearDark ||
+                                  style == DKIconAppearanceStyleTintedDark);
+
+    // Full Trash in TintedLight / TintedDark: tint ONLY s-trashfull-background paper, keep basket untinted!
+    if (full && isTinted && tintColor != nil) {
+        NSString *bgPath = [self resolvedAssetPathInDirectory:resourcesDir
+                                                        bases:@[@"s-trashfull-background"]
+                                               darkAppearance:NO];
+        NSString *fgPath = [self resolvedAssetPathInDirectory:resourcesDir
+                                                        bases:@[@"s-trashfull-foreground"]
+                                               darkAppearance:effectiveDark];
+        if (bgPath.length > 0 && fgPath.length > 0) {
+            NSImage *bgImg = [[NSImage alloc] initWithContentsOfFile:bgPath];
+            NSImage *fgImg = [[NSImage alloc] initWithContentsOfFile:fgPath];
+            NSImage *composed = [self tintedTrashPaperFromBackground:bgImg
+                                                          foreground:fgImg
+                                                           tintColor:tintColor
+                                                      darkAppearance:effectiveDark];
+            if (composed && composed.size.width > 0) {
+                return composed;
+            }
+        }
+    }
+
+    NSString *path = [self resolvedTrashIconPathInDirectory:resourcesDir
+                                                       full:full
+                                                      style:style
+                                             darkAppearance:effectiveDark];
+    if (path.length > 0) {
+        NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
+        if (img.size.width > 0) return img;
+    }
+    return nil;
+}
+
++ (NSImage *)trashIconForFull:(BOOL)full darkAppearance:(BOOL)dark {
+    return [self trashIconForFull:full
+                            style:(dark ? DKIconAppearanceStyleDefaultDark : DKIconAppearanceStyleDefaultLight)
+                        tintColor:nil
+                   darkAppearance:dark];
+}
+
++ (NSImage *)trashIconForFull:(BOOL)full
+                        style:(DKIconAppearanceStyle)style
+                    tintColor:(nullable NSColor *)tintColor
+               darkAppearance:(BOOL)dark {
+    // Load system Dock.app runtime assets (never bundled inside Cove)
+    NSString *resDir = @"/System/Library/CoreServices/Dock.app/Contents/Resources";
+    NSImage *native = [self trashIconInDirectory:resDir
+                                            full:full
+                                           style:style
+                                       tintColor:tintColor
+                                  darkAppearance:dark];
+    if (native && native.size.width > 0) {
+        return native;
+    }
+
+    NSString *coreTypes = @"/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources";
+    NSString *coreIcon = full ? @"FullTrashIcon.icns" : @"TrashIcon.icns";
+    NSImage *systemImage = [[NSImage alloc] initWithContentsOfFile:[coreTypes stringByAppendingPathComponent:coreIcon]];
+    if (systemImage.size.width > 0) return systemImage;
 
     NSImageName fallbackName = full ? NSImageNameTrashFull : NSImageNameTrashEmpty;
     NSImage *fallback = [NSImage imageNamed:fallbackName];
@@ -223,8 +466,119 @@
 }
 
 + (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size {
+    return [self calendarIconForDate:date
+                                size:size
+                         modernStyle:DKIconAppearanceMonitor.sharedMonitor.supportsSystemIconAppearance];
+}
+
++ (NSImage *)calendarIconForDate:(NSDate *)date size:(CGFloat)size modernStyle:(BOOL)modernStyle {
     CGFloat pt = (size >= 128.0) ? size : 256.0;
+    NSDate *targetDate = date ?: NSDate.date;
+
+    // When requested era matches the running OS, prefer Apple's genuine CalendarUIKit CUIKIcon
+    // (Calendar.docktileplugin @ 0xec8: [[ISIcon alloc] initWithDate:calendar:format:0]) so
+    // macOS 14/15 and 26/27 render 100% authentic Apple Calendar typography, shading, and themes.
     DKIconAppearanceMonitor *mon = DKIconAppearanceMonitor.sharedMonitor;
+    if (modernStyle == mon.supportsSystemIconAppearance) {
+        NSImage *nativeCal = [mon calendarIconForDate:targetDate size:pt forGlassBackdrop:NO];
+        if (nativeCal && nativeCal.size.width > 0) {
+            return nativeCal;
+        }
+    }
+
+    if (!modernStyle) {
+        // Authentic macOS 14 Sonoma / 15 Sequoia Calendar icon:
+        // White squircle with solid crimson-red top month bar + bold white abbreviated month + dark day numeral.
+        return [NSImage imageWithSize:NSMakeSize(pt, pt) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+            CGFloat w = dstRect.size.width;
+            CGFloat h = dstRect.size.height;
+            CGFloat pad = w * 0.095;
+            NSRect card = NSMakeRect(pad, pad, w - 2.0 * pad, h - 2.0 * pad);
+            CGFloat radius = card.size.width * 0.225;
+            NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:card xRadius:radius yRadius:radius];
+
+            [NSGraphicsContext saveGraphicsState];
+            NSShadow *shadow = [[NSShadow alloc] init];
+            shadow.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.24];
+            shadow.shadowOffset = NSMakeSize(0.0, -w * 0.018);
+            shadow.shadowBlurRadius = w * 0.035;
+            [shadow set];
+
+            NSGradient *bodyGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.945 green:0.948 blue:0.960 alpha:1.0]];
+            [bodyGrad drawInBezierPath:cardPath angle:-90.0];
+            [NSGraphicsContext restoreGraphicsState];
+
+            [NSGraphicsContext saveGraphicsState];
+            [cardPath addClip];
+
+            CGFloat headerH = card.size.height * 0.295;
+            NSRect headerRect = NSMakeRect(card.origin.x, NSMaxY(card) - headerH, card.size.width, headerH);
+            NSGradient *headerGrad = [[NSGradient alloc]
+                initWithStartingColor:[NSColor colorWithSRGBRed:0.945 green:0.275 blue:0.243 alpha:1.0]
+                          endingColor:[NSColor colorWithSRGBRed:0.845 green:0.155 blue:0.130 alpha:1.0]];
+            [headerGrad drawInRect:headerRect angle:-90.0];
+
+            [[NSColor colorWithSRGBRed:0.60 green:0.08 blue:0.07 alpha:0.24] setFill];
+            NSRectFillUsingOperation(NSMakeRect(card.origin.x, NSMinY(headerRect), card.size.width, MAX(1.0, w * 0.006)),
+                                     NSCompositingOperationSourceOver);
+
+            NSDateFormatter *mf = [[NSDateFormatter alloc] init];
+            mf.locale = NSLocale.currentLocale;
+            mf.dateFormat = @"MMM";
+            NSString *monthStr = [[mf stringFromDate:targetDate] uppercaseStringWithLocale:NSLocale.currentLocale];
+
+            NSDateFormatter *df = [[NSDateFormatter alloc] init];
+            df.locale = NSLocale.currentLocale;
+            df.dateFormat = @"d";
+            NSString *dayStr = [df stringFromDate:targetDate];
+
+            NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+            para.alignment = NSTextAlignmentCenter;
+
+            CGFloat maxMonthW = card.size.width * 0.82;
+            CGFloat monthFontSize = headerH * 0.56;
+            NSDictionary *monthAttrs = nil;
+            NSSize msz = NSZeroSize;
+            for (int tries = 0; tries < 6; ++tries) {
+                monthAttrs = @{
+                    NSFontAttributeName: [NSFont systemFontOfSize:monthFontSize weight:NSFontWeightBold],
+                    NSForegroundColorAttributeName: NSColor.whiteColor,
+                    NSParagraphStyleAttributeName: para,
+                };
+                msz = [monthStr sizeWithAttributes:monthAttrs];
+                if (msz.width <= maxMonthW) break;
+                monthFontSize *= (maxMonthW / msz.width) * 0.96;
+            }
+            NSRect mRect = NSMakeRect(card.origin.x + (card.size.width - maxMonthW) * 0.5,
+                                      NSMinY(headerRect) + (headerH - msz.height) * 0.46,
+                                      maxMonthW,
+                                      msz.height + 2.0);
+            [monthStr drawInRect:mRect withAttributes:monthAttrs];
+
+            CGFloat bodyH = card.size.height - headerH;
+            NSDictionary *dayAttrs = @{
+                NSFontAttributeName: [NSFont systemFontOfSize:card.size.height * 0.50 weight:NSFontWeightRegular],
+                NSForegroundColorAttributeName: [NSColor colorWithWhite:0.12 alpha:1.0],
+                NSParagraphStyleAttributeName: para,
+            };
+            NSSize dsz = [dayStr sizeWithAttributes:dayAttrs];
+            NSRect dRect = NSMakeRect(card.origin.x,
+                                      card.origin.y + (bodyH - dsz.height) * 0.52,
+                                      card.size.width,
+                                      dsz.height);
+            [dayStr drawInRect:dRect withAttributes:dayAttrs];
+
+            [[NSColor colorWithWhite:0.0 alpha:0.10] setStroke];
+            cardPath.lineWidth = MAX(1.0, w * 0.008);
+            [cardPath stroke];
+
+            [NSGraphicsContext restoreGraphicsState];
+            return YES;
+        }];
+    }
+
     DKIconAppearanceStyle style = mon.style;
     NSColor *tint = mon.tintColor;
     NSImage *image = [NSImage imageWithSize:NSMakeSize(pt, pt) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
@@ -365,14 +719,51 @@
 }
 
 + (NSImage *)clockIconForDate:(NSDate *)date size:(CGFloat)size darkAppearance:(BOOL)dark {
+    return [self clockIconForDate:date
+                             size:size
+                   darkAppearance:dark
+                      modernStyle:DKIconAppearanceMonitor.sharedMonitor.supportsSystemIconAppearance];
+}
+
++ (NSImage *)clockIconForDate:(NSDate *)date size:(CGFloat)size darkAppearance:(BOOL)dark modernStyle:(BOOL)modernStyle {
     (void)dark;
     CGFloat pt = (size >= 128.0) ? size : 256.0;
+    NSDate *targetDate = date ?: NSDate.date;
     DKIconAppearanceMonitor *mon = DKIconAppearanceMonitor.sharedMonitor;
-    DKIconAppearanceStyle style = mon.style;
-    NSColor *tint = mon.tintColor;
+
+    // On macOS 26/27 Solarium, render Apple's genuine ISLayeredIcon ("com.apple.application-icon.clock.base")
+    // with real HourHand/MinuteHand assets from ClockDockTile.docktileplugin (matching Dock.app 1:1).
+    if (modernStyle && mon.supportsSystemIconAppearance) {
+        BOOL showSec = [DKIconAppearanceMonitor clockShowsSecondHand];
+        NSImage *nativeClk = [mon clockIconForDate:targetDate size:pt showSecondHand:showSec forGlassBackdrop:NO];
+        if (nativeClk && nativeClk.size.width > 0) {
+            return nativeClk;
+        }
+    }
+
+    // On macOS 14/15 Classic, prefer Apple's real ClockFace.icns from ClockDockTile.docktileplugin
+    // as the dial backdrop and overlay crisp analog hour/minute/second hands.
+    NSImage *classicClockFace = nil;
+    if (!modernStyle) {
+        static NSImage *cachedClassicFace = nil;
+        static BOOL classicFaceChecked = NO;
+        if (!classicFaceChecked) {
+            classicFaceChecked = YES;
+            NSString *resPath = @"/System/Applications/Clock.app/Contents/PlugIns/ClockDockTile.docktileplugin/Contents/Resources";
+            NSString *facePath = [resPath stringByAppendingPathComponent:@"ClockFace.icns"];
+            if ([NSFileManager.defaultManager fileExistsAtPath:facePath]) {
+                NSImage *loaded = [[NSImage alloc] initWithContentsOfFile:facePath];
+                if (loaded && loaded.size.width > 0) cachedClassicFace = loaded;
+            }
+        }
+        classicClockFace = cachedClassicFace;
+    }
+
+    DKIconAppearanceStyle style = modernStyle ? mon.style : DKIconAppearanceStyleDefaultLight;
+    NSColor *tint = modernStyle ? mon.tintColor : nil;
     NSCalendar *cal = NSCalendar.currentCalendar;
     NSDateComponents *comps = [cal components:(NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond | NSCalendarUnitNanosecond)
-                                     fromDate:date ?: NSDate.date];
+                                     fromDate:targetDate];
     double sec  = (double)comps.second + (double)comps.nanosecond / 1e9;
     double min  = (double)comps.minute + sec / 60.0;
     double hour = (double)(comps.hour % 12) + min / 60.0;
@@ -394,6 +785,9 @@
         NSColor *handColor = [NSColor colorWithWhite:0.08 alpha:1.0];
         NSColor *secondColor = [NSColor colorWithSRGBRed:1.0 green:0.58 blue:0.0 alpha:1.0];
 
+        if (classicClockFace) {
+            [classicClockFace drawInRect:dstRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+        } else {
         if (style == DKIconAppearanceStyleDefaultDark) {
             bezelGrad = [[NSGradient alloc]
                 initWithStartingColor:[NSColor colorWithSRGBRed:0.15 green:0.155 blue:0.17 alpha:1.0]
@@ -501,6 +895,7 @@
             CGFloat ny = cy + (CGFloat)sin(ang) * numR - sz.height * 0.5;
             [s drawAtPoint:NSMakePoint(nx, ny) withAttributes:numAttrs];
         }
+        } // end synthetic dial fallback when classicClockFace is absent
 
         // Helper to draw a rounded hand from center at clockwise angle (0 = 12 o'clock)
         void (^drawHand)(double angleRad, CGFloat length, CGFloat tail, CGFloat width, NSColor *color) =

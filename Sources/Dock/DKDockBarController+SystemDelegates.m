@@ -682,6 +682,8 @@
     }
     [self syncCalendarWidgetState];
     [self syncWeatherWidgetState];
+    [self syncBezelHUDMonitorState];
+    [self.model refreshRecentsVisibilityAnimated:YES];
     [self applyLiveBadgesAndLayout:NO];
     [self relayoutImmediate];
 }
@@ -769,6 +771,7 @@
     self.springBlinkTimer = nil;
     if (self.springTargetTile) {
         [self.springTargetTile.layer setPressedDimmed:NO animated:NO];
+        if (self.springTargetTile.identifier) self.iconGlassViews[self.springTargetTile.identifier].appIconPressed = NO;
     }
     self.springTargetTile = nil;
     self.springBlinkStep = 0;
@@ -829,10 +832,12 @@
         s.springBlinkStep++;
         BOOL dim = (s.springBlinkStep % 2 == 1);
         [t.layer setPressedDimmed:dim animated:NO];
+        if (t.identifier) s.iconGlassViews[t.identifier].appIconPressed = dim;
         if (s.springBlinkStep >= 6) { // 3 full on/off blinks
             [timer invalidate];
             s.springBlinkTimer = nil;
             [t.layer setPressedDimmed:NO animated:NO];
+            if (t.identifier) s.iconGlassViews[t.identifier].appIconPressed = NO;
             [s executeSpringActionForTile:t];
         }
     }];

@@ -44,6 +44,7 @@ extern void DKShowPoofAtScreenPoint(NSPoint screenPt);
 @property (nonatomic, readonly) CALayer *tilesContainerLayer;
 @property (nonatomic, weak, nullable) NSView *floorHitView;
 @property (nonatomic, assign) NSRect interactiveHitRect;
+@property (nonatomic, assign) NSRect bezelHUDHitRect;
 @end
 
 
@@ -54,6 +55,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
     DKDraggedWidgetPillMiniPlayer = 1,
     DKDraggedWidgetPillWeather    = 2,
     DKDraggedWidgetPillCalendar   = 3,
+    DKDraggedWidgetPillMessages   = 4,
 };
 
 @interface DKDockBarController ()
@@ -73,6 +75,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, strong, readwrite) DKMessagesPillLayer *messagesPillLayer;
 @property (nonatomic, strong, readwrite) DKCalendarPillLayer *calendarPillLayer;
 @property (nonatomic, strong, readwrite) DKWeatherPillLayer *weatherPillLayer;
+@property (nonatomic, strong, readwrite) DKSystemHUDMonitor *systemHUDMonitor;
+@property (nonatomic, strong, readwrite) DKBezelHUDLayer *bezelHUDLayer;
 @property (nonatomic, strong, readwrite) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readwrite) NSPanel *dockWindow;
 @property (nonatomic, strong) DKDockHostView *hostView;
@@ -133,12 +137,32 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign, readwrite) CGRect weatherPillCurrentFrame;
 @property (nonatomic, assign) BOOL pointerInsideWeatherPill;
 @property (nonatomic, assign) BOOL weatherPillPressed;
+
+// Dock-anchored Liquid Glass Bezel HUD (Volume / Brightness / Keyboard Backlight)
+@property (nonatomic, assign) double bezelHUDSpringPos;
+@property (nonatomic, assign) double bezelHUDSpringVel;
+@property (nonatomic, assign) double bezelHUDTarget;
+@property (nonatomic, assign, readwrite) CGRect bezelHUDCurrentFrame;
+@property (nonatomic, strong, nullable) NSTimer *bezelHUDDismissTimer;
+@property (nonatomic, assign) BOOL pointerInsideBezelHUD;
+@property (nonatomic, assign) BOOL scrubbingBezelHUD;
+@property (nonatomic, strong, nullable) NSPanel *bezelStandaloneWindow;
+@property (nonatomic, strong, nullable) DKGlassFloorView *bezelStandaloneGlassView;
+@property (nonatomic, strong, nullable) DKBezelHUDLayer *bezelStandaloneHUDLayer;
+@property (nonatomic, assign) NSRect lastLocalDockBaseFloorRect;
 @property (nonatomic, assign) BOOL messagesPillBodyPressed;
 @property (nonatomic, assign) DKDraggedWidgetPill draggedWidgetPill;
 @property (nonatomic, assign) BOOL draggingWidgetAttachedTile;
 @property (nonatomic, assign) NSUInteger lastMPInsertIdx;
 @property (nonatomic, assign) NSUInteger lastCalStandaloneInsertIdx;
 @property (nonatomic, assign) NSUInteger lastWeatherStandaloneInsertIdx;
+@property (nonatomic, assign) NSUInteger lastMsgStandaloneInsertIdx;
+@property (nonatomic, assign) float lastMPUnits;
+@property (nonatomic, assign) float lastCalUnits;
+@property (nonatomic, assign) float lastWeatherUnits;
+@property (nonatomic, assign) float lastMsgUnits;
+@property (nonatomic, copy) NSArray<NSNumber *> *lastSteadyTileCenters;
+@property (nonatomic, assign) BOOL lastSteadyPrimaryIncreasing;
 
 // Live system observer snapshots (badges + progress + modal/attention bounce PIDs)
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *liveBadgesByBundleID;
@@ -158,6 +182,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign) DKFloatAnim autoHideAnim;  // 0 visible .. 1 hidden
 @property (nonatomic, assign) DKLayoutResult lastLayout;
 @property (nonatomic, assign) BOOL pointerInsideDock;
+@property (nonatomic, assign) BOOL handlingMouseMove;
 @property (nonatomic, assign) NSPoint lastScreenMouse;
 @property (nonatomic, assign) NSPoint frozenMouseScreenPt;
 @property (nonatomic, assign) BOOL contextMenuOpen;
@@ -185,6 +210,9 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, strong, nullable) NSTimer *mergeDwellTimer;
 @property (nonatomic, assign) BOOL draggingSeparatorResize;
 @property (nonatomic, assign) float resizeStartTileSize;
+@property (nonatomic, assign) NSPoint lastDragScreenPt;
+@property (nonatomic, assign) double lastDragTimestampSec;
+@property (nonatomic, assign) CGFloat smoothedDragSpeed;
 
 // External drag-to-pin live gap preview & drop-target highlight state
 @property (nonatomic, assign) BOOL externalDragGapActive;
@@ -214,6 +242,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, strong, nullable) id localMouseMonitor;
 @property (nonatomic, assign) BOOL autoHideRevealed;
 @property (nonatomic, assign) BOOL fullscreenActive;
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSNumber *, NSDictionary *> *fullscreenAXCache;
 @property (nonatomic, strong, nullable) NSTimer *fullscreenPollTimer;
 @property (nonatomic, assign) BOOL previewOpenFreeze;
 @property (nonatomic, assign) BOOL calendarPeekOpenFreeze;
@@ -287,6 +316,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (void)scheduleAutoHideIfNeeded;
 - (CGFloat)calendarPillRevealProgress;
 - (CGFloat)weatherPillRevealProgress;
+- (CGFloat)bezelHUDRevealProgress;
+- (NSRect)bezelHUDScreenRect;
 @end
 
 // Mirrors Dock.app's AXDockItem subclasses (AXApplicationDockItem, AXFolderDockItem,
@@ -348,6 +379,16 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (void)scheduleHoverPreviewDismiss;
 - (void)scheduleHoverStackForTile:(DKTile *)tile;
 - (void)scheduleHoverStackDismiss;
+- (void)syncBezelHUDMonitorState;
+- (void)setBezelHUDVisible:(BOOL)visible;
+- (void)scheduleBezelHUDDismissAfterDelay:(NSTimeInterval)delay;
+- (void)updateStandaloneBezelHUDWithProgress:(CGFloat)progress
+                                      screen:(NSScreen *)screen
+                              darkAppearance:(BOOL)darkAppearance
+                                       scale:(CGFloat)scale
+                                   useFused:(BOOL)useFused;
+- (void)hideStandaloneBezelHUDWindow;
+- (void)systemHUDMonitor:(DKSystemHUDMonitor *)monitor didReceiveEvent:(DKSystemHUDEvent *)event;
 - (BOOL)isPointAtAutohideTriggerEdge:(NSPoint)screenPt screen:(NSScreen *)screen;
 - (void)handleGlobalMouseMoved:(NSPoint)screenPt;
 @end

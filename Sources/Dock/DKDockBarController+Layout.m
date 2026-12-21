@@ -17,6 +17,15 @@
     NSScreen *screen = [self targetScreen];
     if (!screen) return;
 
+    CGFloat scale = screen.backingScaleFactor;
+    if (scale <= 0.0) scale = NSScreen.mainScreen.backingScaleFactor;
+    if (scale <= 0.0) scale = 2.0;
+    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
+    if (iconMon.backingScaleFactor != scale) {
+        iconMon.backingScaleFactor = scale;
+        [self.model refreshAllIcons];
+    }
+
     double nowSec = nowMs / 1000.0;
     double dt = (self.lastFrameTimeSec > 0.0) ? (nowSec - self.lastFrameTimeSec) : (1.0 / 60.0);
     if (dt < 0.001 || dt > 0.05) dt = 1.0 / 60.0;
@@ -163,6 +172,42 @@
         }
     }
 
+    // Advance crisp organic spring for Dock-anchored Liquid Glass Bezel HUD ear
+    if (fabs(self.bezelHUDSpringPos - self.bezelHUDTarget) > 0.0008 || fabs(self.bezelHUDSpringVel) > 0.002) {
+        BOOL opening = (self.bezelHUDTarget > 0.5);
+        double stiffness = opening ? 360.0 : 275.0;
+        double damping   = opening ? 29.0  : 28.0;
+        double subDt = dt / 4.0;
+        for (int step = 0; step < 4; ++step) {
+            double force = -stiffness * (self.bezelHUDSpringPos - self.bezelHUDTarget) - damping * self.bezelHUDSpringVel;
+            self.bezelHUDSpringVel += force * subDt;
+            self.bezelHUDSpringPos += self.bezelHUDSpringVel * subDt;
+        }
+        if (self.bezelHUDSpringPos < 0.0) {
+            self.bezelHUDSpringPos = 0.0;
+            if (self.bezelHUDTarget <= 0.001) self.bezelHUDSpringVel = 0.0;
+        } else if (self.bezelHUDSpringPos > 1.0) {
+            self.bezelHUDSpringPos = 1.0;
+            if (self.bezelHUDTarget >= 0.999) self.bezelHUDSpringVel = 0.0;
+        }
+        if (fabs(self.bezelHUDSpringPos - self.bezelHUDTarget) < 0.0012 && fabs(self.bezelHUDSpringVel) < 0.003) {
+            self.bezelHUDSpringPos = self.bezelHUDTarget;
+            self.bezelHUDSpringVel = 0.0;
+        } else {
+            anyAnimating = YES;
+        }
+    }
+    if (self.bezelHUDSpringPos > 0.004 || self.bezelHUDTarget > 0.5) {
+        if ([self.bezelHUDLayer tickVisualsWithDeltaSeconds:dt]) {
+            anyAnimating = YES;
+        }
+        if (self.bezelStandaloneHUDLayer && !self.bezelStandaloneHUDLayer.hidden) {
+            if ([self.bezelStandaloneHUDLayer tickVisualsWithDeltaSeconds:dt]) {
+                anyAnimating = YES;
+            }
+        }
+    }
+
     // Pause live 1-second Clock updates while asleep/locked or completely auto-hidden to keep 0% idle CPU
     [self.model setLiveClockPaused:(self.systemAsleepOrLocked || self.autoHideAnim.now >= 0.99f)];
 
@@ -201,35 +246,50 @@
         ? self.messagesPillLayer.threads.count
         : self.lastMessagesDisplayedCount;
     BOOL includeMessagesPill = prefs.showMessagesPill &&
-                               (msgTileIdx != NSNotFound) &&
+                               (msgTileIdx != NSNotFound || prefs.messagesPillDockIndex >= 0) &&
                                (msgAvatarCount > 0) &&
                                (self.messagesPillSpringPos > 0.002 || self.messagesPillTarget > 0.5);
+    BOOL messagesPillStandalone = includeMessagesPill && ((msgTileIdx == NSNotFound) || (prefs.messagesPillDockIndex >= 0));
+    BOOL suppressMsgTile = messagesPillStandalone && (msgTileIdx != NSNotFound);
     float msgSqueeze = (float)fmin(1.0, fmax(0.0, self.messagesPillSpringPos));
 
     BOOL includeCalendarPill = (self.calendarPillSpringPos > 0.002 || self.calendarPillTarget > 0.5);
-    BOOL calendarPillStandalone = (calTileIdx == NSNotFound);
+    BOOL calendarPillStandalone = includeCalendarPill && ((calTileIdx == NSNotFound) || (prefs.calendarPillDockIndex >= 0));
+    BOOL suppressCalTile = calendarPillStandalone && (calTileIdx != NSNotFound);
     float calSqueeze = (float)fmin(1.0, fmax(0.0, self.calendarPillSpringPos));
 
     BOOL includeWeatherPill = (self.weatherPillSpringPos > 0.002 || self.weatherPillTarget > 0.5);
-    BOOL weatherPillStandalone = (weatherTileIdx == NSNotFound);
+    BOOL weatherPillStandalone = includeWeatherPill && ((weatherTileIdx == NSNotFound) || (prefs.weatherPillDockIndex >= 0));
+    BOOL suppressWeatherTile = weatherPillStandalone && (weatherTileIdx != NSNotFound);
     float weatherSqueeze = (float)fmin(1.0, fmax(0.0, self.weatherPillSpringPos));
 
+    if (suppressMsgTile) {
+        baseSteadyUnits -= tiles[msgTileIdx].scaleAnim.to * tiles[msgTileIdx].squeezeAnim.to;
+    }
+    if (suppressCalTile) {
+        baseSteadyUnits -= tiles[calTileIdx].scaleAnim.to * tiles[calTileIdx].squeezeAnim.to;
+    }
+    if (suppressWeatherTile) {
+        baseSteadyUnits -= tiles[weatherTileIdx].scaleAnim.to * tiles[weatherTileIdx].squeezeAnim.to;
+    }
+
+    BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
     CGFloat screenPrimary = (prefs.orientation == DKOrientationBottom) ? screen.frame.size.width : screen.frame.size.height;
     float prefCalScale = 0.0f, prefWeatherScale = 0.0f;
     if (prefs.orientation == DKOrientationBottom && (includeCalendarPill || includeWeatherPill)) {
-        DKFloorInsets estInsets = DKComputeInsetsAndTileSize(prefs.tileSize, true);
+        DKFloorInsets estInsets = DKComputeInsetsAndTileSize(prefs.tileSize, useNativeGlass);
         float estEffTileF = estInsets.effectiveTileSize;
         float roughUnits = baseSteadyUnits + 2.0f +
                            (includeMiniPlayer ? DK_MINI_PLAYER_SCALE_H : 0.0f) +
-                           (includeMessagesPill ? ((float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.28f) : 0.0f) +
+                           (includeMessagesPill ? ((float)MIN((NSUInteger)3, MAX((NSUInteger)1, msgAvatarCount)) * 0.96f + 0.28f + (messagesPillStandalone ? 1.0f : 0.0f)) : 0.0f) +
                            (includeCalendarPill ? (calendarPillStandalone ? (DK_CALENDAR_PILL_SCALE_H + 0.95f) : DK_CALENDAR_PILL_SCALE_H) : 0.0f) +
                            (includeWeatherPill ? (weatherPillStandalone ? (DK_WEATHER_PILL_SCALE_H + 0.95f) : DK_WEATHER_PILL_SCALE_H) : 0.0f);
         if (roughUnits > 0.0f && roughUnits * estEffTileF > (float)screenPrimary + 12.0f) {
             estEffTileF = fmaxf(DK_TILE_SIZE_MIN, ((float)screenPrimary + 12.0f) / roughUnits);
             float baseTile = fmaxf(12.0f, estEffTileF - 2.0f * estInsets.tileInset);
-            estInsets = DKComputeInsetsAndTileSize(baseTile, true);
+            estInsets = DKComputeInsetsAndTileSize(baseTile, useNativeGlass);
         }
-        CGFloat estEffTile = MAX(32.0, (CGFloat)estEffTileF);
+        CGFloat estEffTile = MAX(20.0, (CGFloat)estEffTileF);
         if (includeCalendarPill) {
             CGFloat calW = [self.calendarPillLayer preferredHorizontalWidthForTileSize:estEffTile
                                                                            tileInset:estInsets.tileInset
@@ -261,15 +321,22 @@
                                                          outMsgScale:&msgScale
                                                          outCalScale:&calBaseScale
                                                      outWeatherScale:&weatherBaseScale];
+    if (messagesPillStandalone) {
+        msgScale += 1.0f; // Integrated Messages.app icon inside the standalone capsule
+    }
     float mpLiveUnits = includeMiniPlayer ? (mpScale * mpSqueeze) : 0.0f;
     float msgLiveUnits = includeMessagesPill ? (msgScale * msgSqueeze) : 0.0f;
     float calLiveUnits = includeCalendarPill ? (calBaseScale * calSqueeze) : 0.0f;
     float weatherLiveUnits = includeWeatherPill ? (weatherBaseScale * weatherSqueeze) : 0.0f;
+    self.lastMPUnits = mpLiveUnits;
+    self.lastMsgUnits = msgLiveUnits;
+    self.lastCalUnits = calLiveUnits;
+    self.lastWeatherUnits = weatherLiveUnits;
 
-    // Resolve user-draggable Dock insertion indices for standalone widget pills (Calendar, Weather, Mini Player)
+    // Resolve user-draggable Dock insertion indices for standalone widget pills (Messages, Calendar, Weather, Mini Player)
     NSUInteger sepIdx = [tiles indexOfObject:self.model.mainSeparatorTile];
     size_t defaultPreSepIdx = (sepIdx != NSNotFound) ? (size_t)sepIdx : (count > 1 ? count - 1 : count);
-    size_t maxInsertIdx = (count > 1) ? (count - 1) : count;
+    size_t maxInsertIdx = count;
 
     size_t (^resolveStandaloneIdx)(NSInteger) = ^size_t(NSInteger prefIdx) {
         if (prefIdx < 0) return defaultPreSepIdx;
@@ -294,9 +361,18 @@
         float liveUnits;
     } DKStandalonePillSlot;
 
-    DKStandalonePillSlot standaloneSlots[3];
+    DKStandalonePillSlot standaloneSlots[4];
     size_t standaloneCount = 0;
 
+    if (includeMessagesPill && messagesPillStandalone) {
+        size_t idx = resolveStandaloneIdx(prefs.messagesPillDockIndex);
+        self.lastMsgStandaloneInsertIdx = idx;
+        standaloneSlots[standaloneCount++] = (DKStandalonePillSlot){
+            DKDraggedWidgetPillMessages, idx, orderRankForKey(@"messages"), msgScale, msgSqueeze, msgLiveUnits
+        };
+    } else {
+        self.lastMsgStandaloneInsertIdx = NSNotFound;
+    }
     if (includeCalendarPill && calendarPillStandalone) {
         size_t idx = resolveStandaloneIdx(prefs.calendarPillDockIndex);
         self.lastCalStandaloneInsertIdx = idx;
@@ -325,7 +401,7 @@
         self.lastMPInsertIdx = NSNotFound;
     }
 
-    // Insertion-sort up to 3 standalone pills by (insertIdx, widgetPillOrder rank)
+    // Insertion-sort up to 4 standalone pills by (insertIdx, widgetPillOrder rank)
     for (size_t a = 1; a < standaloneCount; ++a) {
         DKStandalonePillSlot keySlot = standaloneSlots[a];
         size_t b = a;
@@ -338,7 +414,8 @@
         standaloneSlots[b] = keySlot;
     }
 
-    size_t totalSlots = count + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeCalendarPill ? 1 : 0) + (includeWeatherPill ? 1 : 0) + (includeDragGap ? 1 : 0);
+    size_t suppressedCount = (suppressMsgTile ? 1 : 0) + (suppressCalTile ? 1 : 0) + (suppressWeatherTile ? 1 : 0);
+    size_t totalSlots = (count - suppressedCount) + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeCalendarPill ? 1 : 0) + (includeWeatherPill ? 1 : 0) + (includeDragGap ? 1 : 0);
 
     DKTileLayoutInput *inputs = (DKTileLayoutInput *)calloc(totalSlots, sizeof(DKTileLayoutInput));
     DKTileLayoutOutput *outputs = (DKTileLayoutOutput *)calloc(totalSlots, sizeof(DKTileLayoutOutput));
@@ -350,7 +427,7 @@
 
     size_t slot = 0;
     float extraUnitsSoFar = 0.0f;
-    float insertUnitPos = 0.0f;
+    float trailingUnitPos = 0.0f;
     for (size_t i = 0; i < count; ++i) {
         if (includeDragGap && i == dragGapIdx) {
             DKTile *refTile = tiles[i];
@@ -366,7 +443,7 @@
         for (size_t sp = 0; sp < standaloneCount; ++sp) {
             if (standaloneSlots[sp].insertIdx != i) continue;
             DKTile *refTile = tiles[i];
-            insertUnitPos = refTile.positionUnitAnim.now + extraUnitsSoFar;
+            float insertUnitPos = refTile.positionUnitAnim.now + extraUnitsSoFar;
             inputs[slot].scale = standaloneSlots[sp].scale;
             inputs[slot].squeeze = standaloneSlots[sp].squeeze;
             inputs[slot].positionUnit = insertUnitPos;
@@ -380,9 +457,18 @@
         if ([t tickAnimationsAtMs:nowMs]) {
             anyAnimating = YES;
         }
-        float tilePosUnit = t.positionUnitAnim.now + extraUnitsSoFar;
+        BOOL suppressedTile = (suppressMsgTile && i == (size_t)msgTileIdx) ||
+                              (suppressCalTile && i == (size_t)calTileIdx) ||
+                              (suppressWeatherTile && i == (size_t)weatherTileIdx);
         float liveW = t.scaleAnim.now * t.squeezeAnim.now;
         float steadyW = t.scaleAnim.to * t.squeezeAnim.to;
+        if (suppressedTile) {
+            // Tile is hosted inside its standalone Dock pill elsewhere; remove its 1-unit footprint cleanly.
+            extraUnitsSoFar -= steadyW;
+            continue;
+        }
+        float tilePosUnit = t.positionUnitAnim.now + extraUnitsSoFar;
+        trailingUnitPos = tilePosUnit + liveW;
         inputs[slot].scale = t.scaleAnim.now;
         inputs[slot].squeeze = t.squeezeAnim.now;
         inputs[slot].positionUnit = tilePosUnit;
@@ -393,8 +479,8 @@
         // Seamless 0.0px-jump offset for growing (350ms launch) & shrinking (500ms death/evict) tiles
         extraUnitsSoFar += (liveW - steadyW);
 
-        if (includeMessagesPill && i == (size_t)msgTileIdx) {
-            float msgAvPos = tilePosUnit + liveW;
+        if (includeMessagesPill && !messagesPillStandalone && i == (size_t)msgTileIdx) {
+            float msgAvPos = trailingUnitPos;
             inputs[slot].scale = msgScale;
             inputs[slot].squeeze = msgSqueeze;
             inputs[slot].positionUnit = msgAvPos;
@@ -403,9 +489,10 @@
             inputs[slot].fixedCrossSize = true;
             slot++;
             extraUnitsSoFar += msgLiveUnits;
+            trailingUnitPos += msgLiveUnits;
         }
         if (includeCalendarPill && !calendarPillStandalone && i == (size_t)calTileIdx) {
-            float calPos = tilePosUnit + liveW;
+            float calPos = trailingUnitPos;
             inputs[slot].scale = calBaseScale;
             inputs[slot].squeeze = calSqueeze;
             inputs[slot].positionUnit = calPos;
@@ -414,9 +501,10 @@
             inputs[slot].fixedCrossSize = true;
             slot++;
             extraUnitsSoFar += calLiveUnits;
+            trailingUnitPos += calLiveUnits;
         }
         if (includeWeatherPill && !weatherPillStandalone && i == (size_t)weatherTileIdx) {
-            float wPos = tilePosUnit + liveW;
+            float wPos = trailingUnitPos;
             inputs[slot].scale = weatherBaseScale;
             inputs[slot].squeeze = weatherSqueeze;
             inputs[slot].positionUnit = wPos;
@@ -425,23 +513,28 @@
             inputs[slot].fixedCrossSize = true;
             slot++;
             extraUnitsSoFar += weatherLiveUnits;
+            trailingUnitPos += weatherLiveUnits;
         }
     }
+    if (count == 0) trailingUnitPos = extraUnitsSoFar;
     if (includeDragGap && dragGapIdx == count) {
         inputs[slot].scale = 1.0f;
         inputs[slot].squeeze = dragGapSqueeze;
-        inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
+        inputs[slot].positionUnit = trailingUnitPos;
         inputs[slot].fixedCrossSize = false;
         slot++;
+        trailingUnitPos += dragGapUnits;
+        extraUnitsSoFar += dragGapUnits;
     }
     for (size_t sp = 0; sp < standaloneCount; ++sp) {
         if (standaloneSlots[sp].insertIdx != count) continue;
         inputs[slot].scale = standaloneSlots[sp].scale;
         inputs[slot].squeeze = standaloneSlots[sp].squeeze;
-        inputs[slot].positionUnit = insertUnitPos + extraUnitsSoFar;
+        inputs[slot].positionUnit = trailingUnitPos;
         inputs[slot].fixedCrossSize = true;
         slot++;
         extraUnitsSoFar += standaloneSlots[sp].liveUnits;
+        trailingUnitPos += standaloneSlots[sp].liveUnits;
     }
 
     NSRect sf = screen.frame;
@@ -460,7 +553,7 @@
     lp.cursorPrimary = (prefs.orientation == DKOrientationBottom) ? (float)effectiveMouse.x : (float)effectiveMouse.y;
     lp.cursorValid = frozen ? (self.fishAnim.now > 0.001f) : (self.pointerInsideDock || (self.fishAnim.now > 0.001f));
     lp.autoHideNow = self.autoHideAnim.now;
-    lp.modernGlass = YES;
+    lp.modernGlass = self.floorView.usesNativeGlassEffectView;
     lp.isRTL = (NSApp.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft);
 
     DKLayoutResult res;
@@ -478,6 +571,58 @@
         [self.dockWindow setFrame:winRect display:NO];
     }
 
+    // Compute animation-free, fisheye-free steady-state centers in local dockWindow coords for every tile
+    // so live drag-reorder & widget-pill reorder never ping-pong or flicker while neighbors slide!
+    {
+        BOOL isHoriz = (prefs.orientation == DKOrientationBottom);
+        BOOL primaryInc = (isHoriz && !lp.isRTL);
+        CGFloat stageSpan = isHoriz ? sf.size.width : sf.size.height;
+        CGFloat stageOrigin = isHoriz ? sf.origin.x : sf.origin.y;
+        CGFloat stageCenter = stageOrigin + 0.5 * stageSpan;
+        CGFloat barLeft = stageCenter - 0.5 * (CGFloat)res.barWidth;
+        CGFloat barRight = barLeft + (CGFloat)res.barWidth;
+        CGFloat winOriginPrimary = isHoriz ? winRect.origin.x : winRect.origin.y;
+
+        NSMutableArray<NSNumber *> *steadyCenters = [NSMutableArray arrayWithCapacity:count];
+        double steadyU = 0.0;
+        for (size_t i = 0; i < count; ++i) {
+            if (includeDragGap && i == dragGapIdx) {
+                steadyU += (double)dragGapUnits;
+            }
+            for (size_t sp = 0; sp < standaloneCount; ++sp) {
+                if (standaloneSlots[sp].insertIdx == i) {
+                    steadyU += (double)standaloneSlots[sp].liveUnits;
+                }
+            }
+            DKTile *st = tiles[i];
+            BOOL isSup = (suppressMsgTile && i == (size_t)msgTileIdx) ||
+                         (suppressCalTile && i == (size_t)calTileIdx) ||
+                         (suppressWeatherTile && i == (size_t)weatherTileIdx);
+            if (isSup) {
+                [steadyCenters addObject:@(-1e9)];
+                continue;
+            }
+            double span = (double)(st.scaleAnim.to * st.squeezeAnim.to);
+            if (includeMessagesPill && !messagesPillStandalone && i == (size_t)msgTileIdx) {
+                span += (double)msgLiveUnits;
+            }
+            if (includeCalendarPill && !calendarPillStandalone && i == (size_t)calTileIdx) {
+                span += (double)calLiveUnits;
+            }
+            if (includeWeatherPill && !weatherPillStandalone && i == (size_t)weatherTileIdx) {
+                span += (double)weatherLiveUnits;
+            }
+            double midU = steadyU + 0.5 * span;
+            CGFloat localCenter = primaryInc
+                ? (CGFloat)(barLeft + midU * (double)res.tileSize - winOriginPrimary)
+                : (CGFloat)(barRight - midU * (double)res.tileSize - winOriginPrimary);
+            [steadyCenters addObject:@(localCenter)];
+            steadyU += span;
+        }
+        self.lastSteadyTileCenters = steadyCenters;
+        self.lastSteadyPrimaryIncreasing = primaryInc;
+    }
+
     // Update Liquid Glass floor view in host-local coordinates
     NSRect localFloor = NSMakeRect(
         res.floorFrame.x0 - winRect.origin.x,
@@ -486,15 +631,62 @@
         DKFloatRectHeight(res.floorFrame)
     );
 
+    self.lastLocalDockBaseFloorRect = localFloor;
+
     BOOL dark = [self isDarkAppearance];
-    CGFloat scale = screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 2.0;
+    // Exact ModernFloorLayer (26.7.4 @ 0x1001aca74 & 27.2.1 @ 0x1000ea3b8):
+    // Dock floor forces dark Liquid Glass in ALL Clear & Tinted icon modes (even on Light Mode).
+    BOOL floorDark = useNativeGlass
+        ? [DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:iconMon.style darkDock:dark]
+        : dark;
+
+    CGFloat earProgress = (CGFloat)fmin(1.0, fmax(0.0, self.bezelHUDSpringPos));
+    BOOL useFusedFloorEar = (earProgress > 0.004 &&
+                             prefs.orientation == DKOrientationBottom &&
+                             self.autoHideAnim.now < 0.35f);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
-    self.floorView.darkAppearance = dark;
+    self.floorView.darkAppearance = floorDark;
     self.floorView.cornerRadius = res.floorCornerRadius;
-    self.floorView.frame = localFloor;
+    if (useFusedFloorEar) {
+        CGFloat earW = [DKBezelHUDLayer preferredEarWidthForDockWidth:localFloor.size.width];
+        CGFloat earH = [DKBezelHUDLayer preferredEarHeight] * earProgress;
+        CGFloat earFillet = 13.0 * MIN(1.0, earProgress * 1.45);
+        CGFloat earTopR = 13.0 * MIN(1.0, earProgress * 1.35);
+        NSRect fusedFloor = NSMakeRect(localFloor.origin.x,
+                                       localFloor.origin.y,
+                                       localFloor.size.width,
+                                       localFloor.size.height + earH);
+        self.floorView.bezelEarStandaloneMode = NO;
+        self.floorView.bezelEarCenterX = localFloor.size.width * 0.5;
+        self.floorView.bezelEarWidth = earW;
+        self.floorView.bezelEarHeight = earH;
+        self.floorView.bezelEarCornerRadius = earTopR;
+        self.floorView.bezelEarFilletRadius = earFillet;
+        self.floorView.frame = fusedFloor;
+
+        CGRect earRect = CGRectMake(localFloor.origin.x + (localFloor.size.width - earW) * 0.5,
+                                    NSMaxY(localFloor),
+                                    earW,
+                                    earH);
+        self.bezelHUDCurrentFrame = earRect;
+        self.bezelHUDLayer.revealProgress = earProgress;
+        [self.bezelHUDLayer layoutForEarRect:earRect darkAppearance:floorDark scale:scale];
+    } else {
+        self.floorView.bezelEarStandaloneMode = NO;
+        self.floorView.bezelEarHeight = 0.0;
+        self.floorView.frame = localFloor;
+        self.bezelHUDCurrentFrame = CGRectZero;
+        self.bezelHUDLayer.revealProgress = 0.0;
+        self.bezelHUDLayer.hidden = YES;
+    }
+    [self updateStandaloneBezelHUDWithProgress:earProgress
+                                        screen:screen
+                                darkAppearance:floorDark
+                                         scale:scale
+                                     useFused:useFusedFloorEar];
     self.widgetGlassHostView.frame = self.hostView.bounds;
     self.hostView.tilesOverlayView.frame = self.hostView.bounds;
 
@@ -503,8 +695,6 @@
     BOOL laidOutMessagesPill = NO;
     BOOL laidOutCalendarPill = NO;
     BOOL laidOutWeatherPill = NO;
-    BOOL useNativeGlass = self.floorView.usesNativeGlassEffectView;
-    DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
     BOOL useLiveGlassIcons = useNativeGlass && iconMon.requiresGlassBackground;
     NSMutableSet<NSString *> *activeGroupTileIDs = useNativeGlass ? [NSMutableSet set] : nil;
     NSMutableSet<NSString *> *activeIconGlassIDs = useLiveGlassIcons ? [NSMutableSet set] : nil;
@@ -521,7 +711,21 @@
                 DKFloatRectWidth(sfr),
                 DKFloatRectHeight(sfr)
             );
-            if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
+            if (standaloneSlots[sp].kind == DKDraggedWidgetPillMessages) {
+                self.messagesPillCurrentFrame = localSlotRect;
+                self.messagesPillLayer.standaloneMode = YES;
+                self.messagesPillLayer.revealProgress = (CGFloat)self.messagesPillSpringPos;
+                [self.messagesPillLayer layoutForPillRect:localSlotRect
+                                        messagesTileFrame:CGRectZero
+                                                tileInset:outputs[outIdx].tileInset
+                                              orientation:prefs.orientation
+                                           darkAppearance:floorDark
+                                                    scale:scale];
+                if (self.draggedWidgetPill == DKDraggedWidgetPillMessages) {
+                    self.messagesPillLayer.opacity *= 0.24f;
+                }
+                laidOutMessagesPill = YES;
+            } else if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
                 self.calendarPillCurrentFrame = localSlotRect;
                 self.calendarPillLayer.standaloneMode = YES;
                 self.calendarPillLayer.revealProgress = (CGFloat)self.calendarPillSpringPos;
@@ -529,7 +733,7 @@
                                         calendarTileFrame:CGRectZero
                                                 tileInset:outputs[outIdx].tileInset
                                               orientation:prefs.orientation
-                                           darkAppearance:dark
+                                           darkAppearance:floorDark
                                                     scale:scale];
                 if (self.draggedWidgetPill == DKDraggedWidgetPillCalendar) {
                     self.calendarPillLayer.opacity *= 0.24f;
@@ -543,7 +747,7 @@
                                         weatherTileFrame:CGRectZero
                                                tileInset:outputs[outIdx].tileInset
                                              orientation:prefs.orientation
-                                          darkAppearance:dark
+                                          darkAppearance:floorDark
                                                    scale:scale];
                 if (self.draggedWidgetPill == DKDraggedWidgetPillWeather) {
                     self.weatherPillLayer.opacity *= 0.24f;
@@ -555,7 +759,7 @@
                 [self.miniPlayerLayer layoutForCardRect:localSlotRect
                                               tileInset:outputs[outIdx].tileInset
                                             orientation:prefs.orientation
-                                         darkAppearance:dark
+                                         darkAppearance:floorDark
                                                   scale:scale];
                 if (self.draggedWidgetPill == DKDraggedWidgetPillMiniPlayer) {
                     self.miniPlayerLayer.opacity *= 0.24f;
@@ -566,6 +770,18 @@
         }
 
         DKTile *t = tiles[i];
+        BOOL suppressedTile = (suppressMsgTile && i == (size_t)msgTileIdx) ||
+                              (suppressCalTile && i == (size_t)calTileIdx) ||
+                              (suppressWeatherTile && i == (size_t)weatherTileIdx);
+        if (suppressedTile) {
+            t.currentFrame = CGRectZero;
+            t.layer.hidden = YES;
+            if (t.identifier) {
+                self.iconGlassViews[t.identifier].hidden = YES;
+            }
+            continue;
+        }
+        t.layer.hidden = NO;
         DKFloatRect fr = outputs[outIdx].frame;
         CGRect localTileRect = CGRectMake(
             fr.x0 - winRect.origin.x,
@@ -580,11 +796,15 @@
         t.layer.opacity = (t == self.draggedTile) ? 0.18f : t.blendAnim.now;
 
         CGFloat tileInsetVal = outputs[outIdx].tileInset;
+        CGFloat floorCross = (prefs.orientation == DKOrientationBottom)
+            ? DKFloatRectHeight(res.floorFrame)
+            : DKFloatRectWidth(res.floorFrame);
+        t.layer.floorThickness = floorCross;
         [t.layer layoutForTileRect:localTileRect
                          tileInset:tileInsetVal
                       baseTileSize:res.tileSize
                        orientation:prefs.orientation
-                    darkAppearance:dark
+                    darkAppearance:floorDark
                              scale:scale];
 
         float ps = prefs.enablePressScale ? t.pressScaleAnim.now : 1.0f;
@@ -645,7 +865,7 @@
             CGRect iconRect = CGRectInset(localTileRect, iconInset, iconInset);
             CGFloat mergeMul = t.layer.mergeTargetHighlighted ? 1.12 : 1.0;
             CGFloat iconSide = MIN(iconRect.size.width, iconRect.size.height) * (CGFloat)ps * mergeMul;
-            CGFloat glassPad = MAX(0.0, round(iconSide * 0.09765625) - 0.5);
+            CGFloat glassPad = [DKIconAppearanceMonitor glassSquircleInsetForIconSide:iconSide backingScale:scale];
             CGFloat glassSide = MAX(4.0, iconSide - 2.0 * glassPad);
             CGFloat cx = CGRectGetMidX(iconRect);
             CGFloat cy = CGRectGetMidY(iconRect);
@@ -663,27 +883,20 @@
             igv.alphaValue = combinedAlpha;
             igv.hidden = (glassSide < 6.0 || combinedAlpha <= 0.01);
 
-            NSRect proposed = NSMakeRect(0.0, 0.0, 256.0, 256.0);
-            NSAffineTransform *scale2x = [NSAffineTransform transform];
-            [scale2x scaleBy:2.0];
-            CGImageRef fgCG = [t.glassForegroundIcon CGImageForProposedRect:&proposed
-                                                                    context:nil
-                                                                      hints:@{ NSImageHintCTM: scale2x }];
-            if (!fgCG) {
-                fgCG = [t.glassForegroundIcon CGImageForProposedRect:&proposed context:nil hints:nil];
-            }
+            CGImageRef fgCG = t.glassForegroundCGImage;
             [igv setAppIconForegroundImage:fgCG
                          compositingFilter:iconMon.iconCompositingFilterName
                        allowsColorMatching:iconMon.allowsColorMatchingForGlassIcon
                         prefersHighDynamic:iconMon.prefersHighDynamicRangeForGlassIcon
                                iconPadding:glassPad];
+            igv.appIconPressed = t.layer.pressed;
             t.layer.imageLayer.hidden = (fgCG != NULL);
         } else {
             t.layer.imageLayer.hidden = NO;
         }
         outIdx++;
 
-        if (includeMessagesPill && i == (size_t)msgTileIdx) {
+        if (includeMessagesPill && !messagesPillStandalone && i == (size_t)msgTileIdx) {
             DKFloatRect afr = outputs[outIdx].frame;
             CGRect localAvRect = CGRectMake(
                 afr.x0 - winRect.origin.x,
@@ -693,12 +906,13 @@
             );
             CGRect pillUnion = CGRectUnion(localTileRect, localAvRect);
             self.messagesPillCurrentFrame = pillUnion;
+            self.messagesPillLayer.standaloneMode = NO;
             self.messagesPillLayer.revealProgress = (CGFloat)self.messagesPillSpringPos;
             [self.messagesPillLayer layoutForPillRect:pillUnion
                                     messagesTileFrame:localTileRect
                                             tileInset:outputs[outIdx].tileInset
                                           orientation:prefs.orientation
-                                       darkAppearance:dark
+                                       darkAppearance:floorDark
                                                 scale:scale];
             laidOutMessagesPill = YES;
             outIdx++;
@@ -720,7 +934,7 @@
                                     calendarTileFrame:localTileRect
                                             tileInset:outputs[outIdx].tileInset
                                           orientation:prefs.orientation
-                                       darkAppearance:dark
+                                       darkAppearance:floorDark
                                                 scale:scale];
             laidOutCalendarPill = YES;
             outIdx++;
@@ -742,7 +956,7 @@
                                     weatherTileFrame:localTileRect
                                            tileInset:outputs[outIdx].tileInset
                                          orientation:prefs.orientation
-                                      darkAppearance:dark
+                                      darkAppearance:floorDark
                                                scale:scale];
             laidOutWeatherPill = YES;
             outIdx++;
@@ -760,7 +974,19 @@
             DKFloatRectWidth(sfr),
             DKFloatRectHeight(sfr)
         );
-        if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
+        if (standaloneSlots[sp].kind == DKDraggedWidgetPillMessages) {
+            self.messagesPillCurrentFrame = localSlotRect;
+            self.messagesPillLayer.standaloneMode = YES;
+            self.messagesPillLayer.revealProgress = (CGFloat)self.messagesPillSpringPos;
+            [self.messagesPillLayer layoutForPillRect:localSlotRect
+                                    messagesTileFrame:CGRectZero
+                                            tileInset:outputs[outIdx].tileInset
+                                          orientation:prefs.orientation
+                                       darkAppearance:floorDark
+                                                scale:scale];
+            if (self.draggedWidgetPill == DKDraggedWidgetPillMessages) self.messagesPillLayer.opacity *= 0.24f;
+            laidOutMessagesPill = YES;
+        } else if (standaloneSlots[sp].kind == DKDraggedWidgetPillCalendar) {
             self.calendarPillCurrentFrame = localSlotRect;
             self.calendarPillLayer.standaloneMode = YES;
             self.calendarPillLayer.revealProgress = (CGFloat)self.calendarPillSpringPos;
@@ -768,7 +994,7 @@
                                     calendarTileFrame:CGRectZero
                                             tileInset:outputs[outIdx].tileInset
                                           orientation:prefs.orientation
-                                       darkAppearance:dark
+                                       darkAppearance:floorDark
                                                 scale:scale];
             if (self.draggedWidgetPill == DKDraggedWidgetPillCalendar) self.calendarPillLayer.opacity *= 0.24f;
             laidOutCalendarPill = YES;
@@ -780,7 +1006,7 @@
                                     weatherTileFrame:CGRectZero
                                            tileInset:outputs[outIdx].tileInset
                                          orientation:prefs.orientation
-                                      darkAppearance:dark
+                                      darkAppearance:floorDark
                                                scale:scale];
             if (self.draggedWidgetPill == DKDraggedWidgetPillWeather) self.weatherPillLayer.opacity *= 0.24f;
             laidOutWeatherPill = YES;
@@ -790,7 +1016,7 @@
             [self.miniPlayerLayer layoutForCardRect:localSlotRect
                                           tileInset:outputs[outIdx].tileInset
                                         orientation:prefs.orientation
-                                     darkAppearance:dark
+                                     darkAppearance:floorDark
                                               scale:scale];
             if (self.draggedWidgetPill == DKDraggedWidgetPillMiniPlayer) self.miniPlayerLayer.opacity *= 0.24f;
             laidOutMiniPlayer = YES;
@@ -826,7 +1052,7 @@
                             msgBox.size.width >= 6.0 && msgBox.size.height >= 6.0;
         self.messagesGlassView.hidden = !showMsgGlass;
         if (showMsgGlass) {
-            self.messagesGlassView.darkAppearance = dark;
+            self.messagesGlassView.darkAppearance = floorDark;
             self.messagesGlassView.cornerRadius = self.messagesPillLayer.capsuleCornerRadius;
             self.messagesGlassView.frame = NSRectFromCGRect(msgBox);
             self.messagesGlassView.alphaValue = self.messagesPillLayer.opacity;
@@ -838,7 +1064,7 @@
                             calBox.size.width >= 6.0 && calBox.size.height >= 6.0;
         self.calendarGlassView.hidden = !showCalGlass;
         if (showCalGlass) {
-            self.calendarGlassView.darkAppearance = dark;
+            self.calendarGlassView.darkAppearance = floorDark;
             self.calendarGlassView.cornerRadius = self.calendarPillLayer.capsuleCornerRadius;
             self.calendarGlassView.frame = NSRectFromCGRect(calBox);
             self.calendarGlassView.alphaValue = self.calendarPillLayer.opacity;
@@ -850,7 +1076,7 @@
                                 wBox.size.width >= 6.0 && wBox.size.height >= 6.0;
         self.weatherGlassView.hidden = !showWeatherGlass;
         if (showWeatherGlass) {
-            self.weatherGlassView.darkAppearance = dark;
+            self.weatherGlassView.darkAppearance = floorDark;
             self.weatherGlassView.cornerRadius = self.weatherPillLayer.capsuleCornerRadius;
             self.weatherGlassView.frame = NSRectFromCGRect(wBox);
             self.weatherGlassView.alphaValue = self.weatherPillLayer.opacity;
@@ -862,7 +1088,7 @@
                            mpBox.size.width >= 6.0 && mpBox.size.height >= 6.0;
         self.miniPlayerGlassView.hidden = !showMpGlass;
         if (showMpGlass) {
-            self.miniPlayerGlassView.darkAppearance = dark;
+            self.miniPlayerGlassView.darkAppearance = floorDark;
             self.miniPlayerGlassView.cornerRadius = self.miniPlayerLayer.cardCornerRadius;
             self.miniPlayerGlassView.frame = NSRectFromCGRect(mpBox);
             self.miniPlayerGlassView.alphaValue = self.miniPlayerLayer.opacity;
@@ -892,6 +1118,9 @@
     self.hostView.interactiveHitRect = NSIsEmptyRect(screenHit)
         ? NSZeroRect
         : NSOffsetRect(screenHit, -winRect.origin.x, -winRect.origin.y);
+    self.hostView.bezelHUDHitRect = (self.bezelHUDSpringPos > 0.12 && !CGRectIsEmpty(self.bezelHUDCurrentFrame))
+        ? NSRectFromCGRect(self.bezelHUDCurrentFrame)
+        : NSZeroRect;
     [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
 
     // Keep tooltip pinned to hovered tile, hovered unread Messages avatar, or vertical Mini Player
@@ -925,7 +1154,11 @@
         }
     } else if (self.hoveredTile && self.pointerInsideDock && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && !self.appGroupController.isExpanded && !self.windowPreviewController.isVisible && !self.calendarPeekController.isVisible && !self.weatherPeekController.isVisible && self.autoHideAnim.now < 0.2f) {
         NSRect screenTile = NSOffsetRect(self.hoveredTile.currentFrame, winRect.origin.x, winRect.origin.y);
-        [self.labelWindow showLabel:self.hoveredTile.label
+        NSString *tooltipLabel = self.hoveredTile.label;
+        if (self.hoveredTile.kind == DKTileKindAppGroup && tooltipLabel.length == 0) {
+            tooltipLabel = NSLocalizedString(@"App Group", nil);
+        }
+        [self.labelWindow showLabel:tooltipLabel
                      secondaryLabel:self.hoveredTile.secondaryLabel
                         forTileRect:screenTile
                         orientation:prefs.orientation
@@ -971,7 +1204,13 @@
 }
 
 - (BOOL)isLocalPointInFloor:(NSPoint)localPt {
-    return NSPointInRect(localPt, self.floorView.frame);
+    NSRect baseFloor = NSIsEmptyRect(self.lastLocalDockBaseFloorRect) ? self.floorView.frame : self.lastLocalDockBaseFloorRect;
+    if (NSPointInRect(localPt, baseFloor)) return YES;
+    if (self.bezelHUDSpringPos > 0.12 && !CGRectIsEmpty(self.bezelHUDCurrentFrame) &&
+        CGRectContainsPoint(self.bezelHUDCurrentFrame, localPt)) {
+        return YES;
+    }
+    return NO;
 }
 
 
@@ -1110,6 +1349,53 @@
     if (outMsgScale) *outMsgScale = msgScale;
     if (outCalScale) *outCalScale = calScale;
     if (outWeatherScale) *outWeatherScale = weatherScale;
+}
+
+#pragma mark - Exact Dock.app Separator Drag-Resize & Interactive Bounds
+
++ (float)minimumInteractiveTileSizeWithInlinePills:(BOOL)hasInlinePills {
+    // Stock Dock.app allows 16pt for plain icons, while Cove enforces a crisp minimum floor
+    // (28pt standard, 40pt when rich inline pills are active) so avatars, text & controls never crush.
+    return hasInlinePills ? 40.0f : 28.0f;
+}
+
++ (float)maximumFitTileSizeForScreenPrimary:(CGFloat)screenPrimary
+                                 totalUnits:(float)totalUnits
+                                modernGlass:(BOOL)modernGlass {
+    if (screenPrimary <= 100.0 || totalUnits <= 0.1f) {
+        return DK_TILE_SIZE_MAX;
+    }
+    // Mirrors Dock.app DKLayoutSolve (0x100011638..0x100011690): maxSpan = stageSpan + 12, paddedUnits = totalUnits + 2
+    float paddedUnits = totalUnits + 2.0f;
+    float maxSpan = (float)screenPrimary + 12.0f;
+    float maxEff = fminf(DK_TILE_SIZE_MAX, maxSpan / paddedUnits);
+    DKFloorInsets approx = DKComputeInsetsAndTileSize(fmaxf(12.0f, maxEff - 2.0f), modernGlass);
+    float maxDesired = floorf(maxEff - 2.0f * approx.tileInset);
+    return fminf(DK_TILE_SIZE_MAX, fmaxf(DK_TILE_SIZE_MIN, maxDesired));
+}
+
++ (float)clampedInteractiveResizeTileSizeForRawSize:(float)rawSize
+                                     hasInlinePills:(BOOL)hasInlinePills
+                                      screenPrimary:(CGFloat)screenPrimary
+                                         totalUnits:(float)totalUnits
+                                        modernGlass:(BOOL)modernGlass
+                                         optionHeld:(BOOL)optionHeld {
+    float minDesired = [self minimumInteractiveTileSizeWithInlinePills:hasInlinePills];
+    float maxFit = [self maximumFitTileSizeForScreenPrimary:screenPrimary
+                                                 totalUnits:totalUnits
+                                                modernGlass:modernGlass];
+    // Never force minDesired above what physically fits on a narrow screen with many apps.
+    float effMin = fminf(minDesired, maxFit);
+    float effMax = fmaxf(effMin, fminf(DK_TILE_SIZE_MAX, maxFit));
+
+    // Exact Dock 15.8 / 26.7 / 27.2 -[DockBarMouseEventHandler _handleResizeDockEvent:type:] (0x100083374):
+    // floorf(clamp(rawSize, min, max)), and Option-drag snaps to 16pt increments (floor(s / 16) * 16).
+    float clamped = floorf(fminf(effMax, fmaxf(effMin, rawSize)));
+    if (optionHeld) {
+        float snapped = floorf(clamped / 16.0f) * 16.0f;
+        clamped = fminf(effMax, fmaxf(effMin, snapped));
+    }
+    return clamped;
 }
 
 @end

@@ -1,8 +1,10 @@
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <assert.h>
 #import <math.h>
 #import <sqlite3.h>
 #import <stdio.h>
+#import <string.h>
 #import <unistd.h>
 #import "DKWindowMinimizeManager.h"
 #import "DKNowPlayingMonitor.h"
@@ -16,6 +18,14 @@
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *hiddenAppsRecoveryByPID;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *restoreRetryCountByWID;
 @property (nonatomic, strong) dispatch_queue_t syncQueue;
+- (BOOL)handleTappedKeyEvent:(CGEventRef)event;
+- (BOOL)handleTappedMouseUpEvent:(CGEventRef)event;
+- (void)armMinimizePressForWindowID:(CGWindowID)windowID
+                                pid:(pid_t)pid
+                              title:(nullable NSString *)title
+                       windowBounds:(CGRect)windowBounds
+                       buttonBounds:(CGRect)buttonBounds
+                              flags:(CGEventFlags)flags;
 - (void)recordPendingRecoveryForWindowID:(CGWindowID)wid
                                      pid:(pid_t)pid
                         bundleIdentifier:(nullable NSString *)bid
@@ -76,6 +86,71 @@
 static void drainMainAndQueue(dispatch_queue_t q) {
     dispatch_sync(q, ^{});
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+}
+
+@interface DKTestMinimizeManager : DKWindowMinimizeManager
+@property (nonatomic, assign) NSUInteger minimizeCount;
+@property (nonatomic, assign) BOOL minimizeShiftHeld;
+@end
+
+@implementation DKTestMinimizeManager
+- (BOOL)minimizeWindowWithID:(CGWindowID)wid
+                         pid:(pid_t)pid
+                       title:(nullable NSString *)title
+                 fallbackRect:(CGRect)rect
+                   shiftHeld:(BOOL)shiftHeld
+                 controlHeld:(BOOL)controlHeld
+                  optionHeld:(BOOL)optionHeld
+                 commandHeld:(BOOL)commandHeld {
+    assert(wid == 123 && pid == 456);
+    assert([title isEqualToString:@"Test window"]);
+    assert(CGRectEqualToRect(rect, CGRectMake(100, 90, 800, 600)));
+    assert(!controlHeld && !optionHeld && !commandHeld);
+    self.minimizeShiftHeld = shiftHeld;
+    self.minimizeCount++;
+    return YES;
+}
+@end
+
+static void testMinimizeInput(void) {
+    DKTestMinimizeManager *mgr = [[DKTestMinimizeManager alloc] init];
+    CGEventRef key = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_M, true);
+    assert(key);
+    const CGEventFlags modified[] = {
+        kCGEventFlagMaskShift,
+        kCGEventFlagMaskAlternate,
+        kCGEventFlagMaskControl,
+    };
+    for (NSUInteger i = 0; i < sizeof(modified) / sizeof(modified[0]); ++i) {
+        CGEventSetFlags(key, kCGEventFlagMaskCommand | modified[i]);
+        assert(![mgr handleTappedKeyEvent:key]);
+    }
+    CFRelease(key);
+
+    CGRect button = CGRectMake(130, 100, 12, 12);
+    CGRect window = CGRectMake(100, 90, 800, 600);
+    CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp,
+                                           CGPointMake(147, 106), kCGMouseButtonLeft);
+    assert(up);
+    assert(![mgr handleTappedMouseUpEvent:up]);
+    [mgr armMinimizePressForWindowID:123 pid:456 title:@"Test window"
+                        windowBounds:window buttonBounds:button flags:kCGEventFlagMaskShift];
+    // A long hold must neither minimize on down nor expire the matching release.
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.65]];
+    assert(mgr.minimizeCount == 0);
+    assert([mgr handleTappedMouseUpEvent:up]); // Just outside the button, inside 6pt tolerance.
+    assert(![mgr handleTappedMouseUpEvent:up]); // No duplicate swallow or action.
+    drainMainAndQueue(mgr.syncQueue);
+    assert(mgr.minimizeCount == 1 && mgr.minimizeShiftHeld);
+
+    [mgr armMinimizePressForWindowID:123 pid:456 title:@"Test window"
+                        windowBounds:window buttonBounds:button flags:0];
+    CGEventSetLocation(up, CGPointMake(149, 106)); // Drag-out release beyond 6pt.
+    assert([mgr handleTappedMouseUpEvent:up]);
+    drainMainAndQueue(mgr.syncQueue);
+    assert(mgr.minimizeCount == 1);
+    CFRelease(up);
+    printf("  Minimize keyboard and paired mouse event tests passed\n");
 }
 
 #pragma mark - Window Recovery Tests
@@ -359,7 +434,7 @@ static void insertBlobMessage(sqlite3 *db, int rowid, int handleID, const char *
 static void testMessagesDatabaseAndParser(void) {
     NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
                         [NSString stringWithFormat:@"cove-msg-test-%@", NSUUID.UUID.UUIDString]];
-    [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:NULL];
     NSString *dbPath = [tmpDir stringByAppendingPathComponent:@"chat.db"];
 
     sqlite3 *db = NULL;
@@ -460,7 +535,7 @@ static void testMessagesDatabaseAndParser(void) {
     // SQLite error handling: corrupt DB path must preserve existing unreadThreads (NOT wipe to @[])
     NSUInteger prevCount = mon.unreadThreads.count;
     NSString *badDBPath = [tmpDir stringByAppendingPathComponent:@"corrupt.db"];
-    [@"not a sqlite database" writeToFile:badDBPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"not a sqlite database" writeToFile:badDBPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     mon.customDBPath = badDBPath;
     dispatch_sync(mon.workerQueue, ^{
         [mon refreshOnWorker];
@@ -496,7 +571,7 @@ static void testMessagesDatabaseAndParser(void) {
     assert(mon.monitoringGeneration > genBefore);
 
     sqlite3_close(db);
-    [NSFileManager.defaultManager removeItemAtPath:tmpDir error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:tmpDir error:NULL];
     printf("  Messages SQLite WAL, tie-break, group identity, typedstream & error tests passed\n");
 }
 
@@ -505,6 +580,7 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        testMinimizeInput();
         testWindowRecoverySafety();
         testNowPlayingHardening();
         testMessagesDatabaseAndParser();

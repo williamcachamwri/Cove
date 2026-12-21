@@ -1,7 +1,80 @@
 #import "DKDockModel.h"
 #import "DKIconAppearanceMonitor.h"
+#import <dlfcn.h>
 #import <fcntl.h>
 #import <unistd.h>
+
+// Exact LaunchServices private notification ABI verified across macOS 14.6.1, 15.8.4, 26.7.4, and 27.2.1 Dock.app:
+// - _LSScheduleNotificationOnQueueWithBlock(-2, NULL, queue, block)
+// - _LSModifyNotification(notifID, addCount, addCodes, removeCount, removeCodes, NULL, NULL)
+// - _LSUnscheduleNotificationFunction(notifID)  (1 argument!)
+// - _LSCopyApplicationInformation(-2, asn, NULL)
+typedef void *DKLSNotificationID;
+typedef void (^DKLSNotificationBlock)(uint32_t code,
+                                      double time,
+                                      CFTypeRef _Nullable data,
+                                      CFTypeRef _Nullable asn,
+                                      void * _Nullable ctx,
+                                      uint32_t notifID);
+typedef DKLSNotificationID (*DKLSScheduleNotificationOnQueueWithBlockFn)(int32_t sessionID,
+                                                                         void * _Nullable ctx,
+                                                                         dispatch_queue_t queue,
+                                                                         DKLSNotificationBlock block);
+typedef int32_t (*DKLSModifyNotificationFn)(DKLSNotificationID notifID,
+                                            uint32_t addCount,
+                                            const uint32_t * _Nullable addCodes,
+                                            uint32_t removeCount,
+                                            const uint32_t * _Nullable removeCodes,
+                                            CFTypeRef _Nullable asnFilter,
+                                            void * _Nullable reserved);
+typedef int32_t (*DKLSUnscheduleNotificationFn)(DKLSNotificationID notifID);
+typedef CFDictionaryRef _Nullable (*DKLSCopyApplicationInformationFn)(int32_t sessionID,
+                                                                      CFTypeRef asn,
+                                                                      CFArrayRef _Nullable keys);
+
+static const int32_t kDKLSDefaultSessionID = -2;
+static const uint32_t kDKLSNotifyApplicationDeath = 0x102;
+static const uint32_t kDKLSNotifyApplicationChildDeath = 0x10d;
+static const uint32_t kDKLSNotifyApplicationTypeChanged = 0x231;
+
+static void *DKLaunchServicesHandle(void) {
+    static void *handle = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        handle = dlopen("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/LaunchServices", RTLD_LAZY);
+        if (!handle) {
+            handle = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+        }
+    });
+    return handle;
+}
+
+static NSString * _Nullable DKReadLSStringSymbol(const char *symName, NSString * _Nullable fallback) {
+    void *h = DKLaunchServicesHandle();
+    void *sym = h ? dlsym(h, symName) : dlsym(RTLD_DEFAULT, symName);
+    if (sym) {
+        CFTypeRef ref = *(CFTypeRef *)sym;
+        if (ref && CFGetTypeID(ref) == CFStringGetTypeID()) {
+            return (__bridge NSString *)ref;
+        }
+    }
+    return fallback;
+}
+
+static BOOL DKPlistObjectIsTruthy(id _Nullable obj) {
+    if (!obj) return NO;
+    if ([obj isKindOfClass:NSNumber.class]) {
+        return [(NSNumber *)obj boolValue];
+    }
+    if ([obj isKindOfClass:NSString.class]) {
+        NSString *s = [(NSString *)obj stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+        return [s isEqualToString:@"1"] || [s isEqualToString:@"true"] || [s isEqualToString:@"yes"];
+    }
+    return NO;
+}
+
+static void *kDKRunningAppsKVOContext = &kDKRunningAppsKVOContext;
+static void *kDKActivationPolicyKVOContext = &kDKActivationPolicyKVOContext;
 
 static BOOL DKFilenameIsPartialDownload(NSString *name) {
     NSString *lower = name.lowercaseString;
@@ -63,6 +136,7 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
 @property (nonatomic, strong) NSMutableArray<DKTile *> *otherTiles;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *minimizedWindowTiles;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *minimizedHiddenPIDs;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *doNotAddToRecentsPIDs;
 @property (nonatomic, strong) NSMutableArray<DKTile *> *composedTiles;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DKFolderWatcherEntry *> *folderWatchersByTileID;
 @property (nonatomic, strong, nullable) NSTimer *calendarTimer;
@@ -71,6 +145,9 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
 @property (nonatomic, assign) BOOL liveClockPaused;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) NSInteger lastCalendarDay;
+@property (nonatomic, assign) DKLSNotificationID lsNotificationID;
+@property (nonatomic, assign) BOOL observingWorkspaceRunningApps;
+@property (nonatomic, strong) NSMutableArray<NSRunningApplication *> *observedRunningApps;
 @end
 
 @implementation DKDockModel
@@ -91,8 +168,10 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
         _otherTiles = [NSMutableArray array];
         _minimizedWindowTiles = [NSMutableArray array];
         _minimizedHiddenPIDs = [NSMutableSet set];
+        _doNotAddToRecentsPIDs = [NSMutableSet set];
         _composedTiles = [NSMutableArray array];
         _folderWatchersByTileID = [NSMutableDictionary dictionary];
+        _observedRunningApps = [NSMutableArray array];
         _lastCalendarDay = [NSCalendar.currentCalendar component:NSCalendarUnitDay fromDate:NSDate.date];
 
         // Finder tile (always index 0, non-removable, matching DOCKDesktopTile)
@@ -158,6 +237,7 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
                                                selector:@selector(iconAppearanceDidChange:)
                                                    name:DKIconAppearanceDidChangeNotification
                                                  object:nil];
+        [self startApplicationTypeObservers];
         [self syncRunningApplications];
     }
 
@@ -201,6 +281,7 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
     [self.exitPruneTimer invalidate];
     self.exitPruneTimer = nil;
     if (self.observeSystem) {
+        [self stopApplicationTypeObservers];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
         [NSNotificationCenter.defaultCenter removeObserver:self name:DKIconAppearanceDidChangeNotification object:nil];
     }
@@ -467,10 +548,19 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
     }
     if (self.clockTimer && self.clockTimer.isValid) return;
     __weak typeof(self) weakSelf = self;
+    __block NSInteger lastClockMinuteKey = -1;
     self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
         (void)timer;
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || s.liveClockPaused) return;
+        // On macOS 26/27 Solarium without second hand enabled, only re-render Clock when the minute rolls over!
+        BOOL showSec = [DKIconAppearanceMonitor clockShowsSecondHand];
+        if (!showSec && DKIconAppearanceMonitor.sharedMonitor.supportsSystemIconAppearance) {
+            NSDateComponents *c = [NSCalendar.currentCalendar components:(NSCalendarUnitHour | NSCalendarUnitMinute) fromDate:NSDate.date];
+            NSInteger minuteKey = c.hour * 60 + c.minute;
+            if (minuteKey == lastClockMinuteKey) return;
+            lastClockMinuteKey = minuteKey;
+        }
         BOOL updated = NO;
         for (DKTile *t in s.composedTiles) {
             if ([t.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
@@ -594,6 +684,16 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
     for (DKTileRecord *rec in self.preferences.persistentOthers) {
         DKTile *t = [DKTile tileFromRecord:rec];
         t.pinned = YES;
+        if (t.recentsListType > 0) {
+            __weak typeof(self) weakSelf = self;
+            t.recentApplicationURLsProvider = ^NSArray<NSURL *> *{
+                NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+                for (DKTile *recent in weakSelf.recentAppTiles) {
+                    if (recent.path.length > 0) [urls addObject:[NSURL fileURLWithPath:recent.path]];
+                }
+                return urls;
+            };
+        }
         [self.otherTiles addObject:t];
     }
 
@@ -602,10 +702,29 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
     } else {
         [self recomposeTilesAndNotifyAnimate:NO];
     }
+    [self refreshAllIcons];
+    // Recomposition already synchronizes folder watchers and guards on self.started.
+    if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
 }
 
 - (void)recomposeTilesAndNotifyAnimate:(BOOL)animate {
     [self recomposeTilesAndNotifyAnimate:animate slidePositions:NO];
+}
+
+- (void)refreshRecentsVisibilityAnimated:(BOOL)animate {
+    BOOL showingAnyRecent = NO;
+    for (DKTile *t in self.composedTiles) {
+        if (t.kind == DKTileKindRecentApp) {
+            showingAnyRecent = YES;
+            break;
+        }
+    }
+    BOOL shouldShowRecents = self.preferences.showRecents && (self.recentAppTiles.count > 0);
+    if (showingAnyRecent != shouldShowRecents) {
+        [self recomposeTilesAndNotifyAnimate:animate slidePositions:NO];
+    }
 }
 
 - (void)recomposeTilesAndNotifyAnimate:(BOOL)animate slidePositions:(BOOL)slidePositions {
@@ -706,12 +825,579 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
     }
 }
 
+#pragma mark - Exact Dock.app LaunchServices & Menu-Bar App Lifecycle (macOS 14-27)
+
++ (BOOL)isBackgroundApplicationTypeString:(nullable NSString *)typeString {
+    // Exact -[DockBar _isBackgroundString:] across Dock 14.6.1, 15.8.4, 26.7.4, and 27.2.1:
+    // Anything other than _kLSApplicationForegroundTypeKey ("Foreground") is treated as background/UIElement.
+    if (typeString.length == 0) return YES;
+    static NSString *fgKey = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fgKey = [DKReadLSStringSymbol("_kLSApplicationForegroundTypeKey", @"Foreground") copy];
+    });
+    return ![typeString isEqualToString:fgKey];
+}
+
++ (BOOL)bundleAtPathIsBackgroundOrUIElement:(nullable NSString *)bundlePath {
+    if (bundlePath.length == 0) return NO;
+    static NSCache<NSString *, NSNumber *> *plistCache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        plistCache = [[NSCache alloc] init];
+        plistCache.countLimit = 256;
+    });
+    NSString *infoPath = [bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"];
+    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:infoPath error:nil];
+    if (!attrs) return NO;
+    NSDate *modDate = attrs[NSFileModificationDate];
+    long long ts = modDate ? (long long)llround(modDate.timeIntervalSince1970) : 0;
+    NSString *cacheKey = [NSString stringWithFormat:@"%@|%lld", infoPath, ts];
+    NSNumber *cached = [plistCache objectForKey:cacheKey];
+    if (cached != nil) return cached.boolValue;
+
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:infoPath];
+    // Exact 4 keys checked by Dock 14.6.1 / 15.8.4 (@ 0x1000e3568) / 26.7.4 (@ 0x1000f1a70):
+    BOOL isBG = DKPlistObjectIsTruthy(info[@"NSBGOnly"]) ||
+                DKPlistObjectIsTruthy(info[@"LSBackgroundOnly"]) ||
+                DKPlistObjectIsTruthy(info[@"LSUIElement"]) ||
+                DKPlistObjectIsTruthy(info[@"NSUIElement"]);
+    [plistCache setObject:@(isBG) forKey:cacheKey];
+    return isBG;
+}
+
++ (BOOL)bundlePathIsAllowedInRecentApps:(nullable NSString *)bundlePath {
+    if (bundlePath.length == 0) return NO;
+    NSString *std = bundlePath.stringByStandardizingPath;
+    NSMutableArray<NSString *> *prefixes = [NSMutableArray arrayWithObjects:
+        @"/Applications/",
+        @"/System/Applications/",
+        @"/System/Volumes/Preboot/Cryptexes/App/System/Applications/",
+        @"/AppleInternal/Applications/",
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/"],
+        nil];
+
+    // Respect user/enterprise com.apple.dock recent-locs override (Dock 27.2.1 @ 0x1000fe84c)
+    CFPropertyListRef customLocs = CFPreferencesCopyAppValue(CFSTR("recent-locs"), CFSTR("com.apple.dock"));
+    if (customLocs) {
+        if (CFGetTypeID(customLocs) == CFArrayGetTypeID()) {
+            for (id item in (__bridge NSArray *)customLocs) {
+                if ([item isKindOfClass:NSString.class] && [(NSString *)item length] > 0) {
+                    NSString *p = [(NSString *)item stringByExpandingTildeInPath].stringByStandardizingPath;
+                    if (![p hasSuffix:@"/"]) p = [p stringByAppendingString:@"/"];
+                    [prefixes addObject:p];
+                }
+            }
+        }
+        CFRelease(customLocs);
+    }
+
+    for (NSString *prefix in prefixes) {
+        if ([std hasPrefix:prefix]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
++ (BOOL)shouldKeepUnpinnedTileAsRecentWithPath:(nullable NSString *)path
+                              bundleIdentifier:(nullable NSString *)bundleID
+                                   showRecents:(BOOL)showRecents
+                        hasOtherRunningSameBID:(BOOL)hasOtherRunning
+                       transformedToBackground:(BOOL)transformedToBackground
+                             doNotAddToRecents:(BOOL)doNotAddToRecents
+                        enforceRecentLocations:(BOOL)enforceRecentLocations {
+    if (!showRecents || hasOtherRunning || transformedToBackground || doNotAddToRecents) return NO;
+    if (path.length == 0) return NO;
+    if ([bundleID isEqualToString:@"com.apple.dock"]) return NO;
+    NSString *mainBID = NSBundle.mainBundle.bundleIdentifier;
+    if (mainBID.length > 0 && [bundleID isEqualToString:mainBID]) return NO;
+    // Menu-bar-only (LSUIElement / LSBackgroundOnly) apps are "Just a process tile" on stock Dock.app
+    // and must never pollute the Recent Applications section when closed or returned to the menu bar.
+    if ([self bundleAtPathIsBackgroundOrUIElement:path]) return NO;
+    if (enforceRecentLocations && ![self bundlePathIsAllowedInRecentApps:path]) return NO;
+    return YES;
+}
+
+- (void)startApplicationTypeObservers {
+    // 1. Primary (1:1 Dock.app macOS 14-27): Subscribe to LaunchServices notifications for
+    //    kLSNotifyApplicationTypeChanged (0x231), kLSNotifyApplicationDeath (0x102), and
+    //    kLSNotifyApplicationChildDeath (0x10d) on the main queue.
+    if (!self.lsNotificationID) {
+        void *h = DKLaunchServicesHandle();
+        DKLSScheduleNotificationOnQueueWithBlockFn scheduleFn = (DKLSScheduleNotificationOnQueueWithBlockFn)(h ? dlsym(h, "_LSScheduleNotificationOnQueueWithBlock") : dlsym(RTLD_DEFAULT, "_LSScheduleNotificationOnQueueWithBlock"));
+        DKLSModifyNotificationFn modifyFn = (DKLSModifyNotificationFn)(h ? dlsym(h, "_LSModifyNotification") : dlsym(RTLD_DEFAULT, "_LSModifyNotification"));
+        if (scheduleFn && modifyFn) {
+            __weak typeof(self) weakSelf = self;
+            DKLSNotificationID nid = scheduleFn(kDKLSDefaultSessionID, NULL, dispatch_get_main_queue(),
+                ^(uint32_t code, double time, CFTypeRef _Nullable data, CFTypeRef _Nullable asn, void * _Nullable ctx, uint32_t notifID) {
+                    (void)time; (void)ctx; (void)notifID;
+                    __strong typeof(weakSelf) s = weakSelf;
+                    if (!s || !s.started) return;
+                    [s handleLaunchServicesNotificationCode:code data:data asn:asn];
+                });
+            if (nid) {
+                const uint32_t codes[3] = {
+                    kDKLSNotifyApplicationTypeChanged,
+                    kDKLSNotifyApplicationDeath,
+                    kDKLSNotifyApplicationChildDeath,
+                };
+                modifyFn(nid, 3, codes, 0, NULL, NULL, NULL);
+                self.lsNotificationID = nid;
+            }
+        }
+    }
+
+    // 2. Public AppKit KVO fallback: observe NSWorkspace.runningApplications + each app's activationPolicy
+    //    so menu-bar Accessory <-> Regular transitions fire immediately even without private LS symbols.
+    if (!self.observingWorkspaceRunningApps) {
+        self.observingWorkspaceRunningApps = YES;
+        [NSWorkspace.sharedWorkspace addObserver:self
+                                      forKeyPath:@"runningApplications"
+                                         options:(NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew)
+                                         context:kDKRunningAppsKVOContext];
+    }
+}
+
+- (void)stopApplicationTypeObservers {
+    if (self.lsNotificationID) {
+        void *h = DKLaunchServicesHandle();
+        DKLSUnscheduleNotificationFn unschedFn = (DKLSUnscheduleNotificationFn)(h ? dlsym(h, "_LSUnscheduleNotificationFunction") : dlsym(RTLD_DEFAULT, "_LSUnscheduleNotificationFunction"));
+        if (unschedFn) {
+            unschedFn(self.lsNotificationID);
+        }
+        self.lsNotificationID = NULL;
+    }
+    if (self.observingWorkspaceRunningApps) {
+        self.observingWorkspaceRunningApps = NO;
+        @try {
+            [NSWorkspace.sharedWorkspace removeObserver:self forKeyPath:@"runningApplications" context:kDKRunningAppsKVOContext];
+        } @catch (NSException *ex) { (void)ex; }
+    }
+    for (NSRunningApplication *app in [self.observedRunningApps copy]) {
+        @try {
+            [app removeObserver:self forKeyPath:@"activationPolicy" context:kDKActivationPolicyKVOContext];
+        } @catch (NSException *ex) { (void)ex; }
+    }
+    [self.observedRunningApps removeAllObjects];
+}
+
+- (void)syncActivationPolicyKVOForRunningApplications:(NSArray<NSRunningApplication *> *)running {
+    if (!self.observingWorkspaceRunningApps) return;
+    NSSet<NSRunningApplication *> *liveSet = [NSSet setWithArray:(running ?: @[])];
+    for (NSInteger i = (NSInteger)self.observedRunningApps.count - 1; i >= 0; --i) {
+        NSRunningApplication *existing = self.observedRunningApps[(NSUInteger)i];
+        if (![liveSet containsObject:existing]) {
+            @try {
+                [existing removeObserver:self forKeyPath:@"activationPolicy" context:kDKActivationPolicyKVOContext];
+            } @catch (NSException *ex) { (void)ex; }
+            [self.observedRunningApps removeObjectAtIndex:(NSUInteger)i];
+        }
+    }
+    NSSet<NSRunningApplication *> *currentlyObserved = [NSSet setWithArray:self.observedRunningApps];
+    for (NSRunningApplication *app in running) {
+        if (![currentlyObserved containsObject:app]) {
+            [self.observedRunningApps addObject:app];
+            [app addObserver:self
+                  forKeyPath:@"activationPolicy"
+                     options:(NSKeyValueObservingOptionOld | NSKeyValueObservingOptionNew)
+                     context:kDKActivationPolicyKVOContext];
+        }
+    }
+}
+
+- (void)observeValueForKeyPath:(nullable NSString *)keyPath
+                      ofObject:(nullable id)object
+                        change:(nullable NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(nullable void *)context {
+    if (context == kDKRunningAppsKVOContext) {
+        NSArray<NSRunningApplication *> *apps = NSWorkspace.sharedWorkspace.runningApplications;
+        if ([NSThread isMainThread]) {
+            [self syncActivationPolicyKVOForRunningApplications:apps];
+        } else {
+            __weak typeof(self) weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s && s.started) {
+                    [s syncActivationPolicyKVOForRunningApplications:NSWorkspace.sharedWorkspace.runningApplications];
+                }
+            });
+        }
+        return;
+    }
+    if (context == kDKActivationPolicyKVOContext) {
+        NSRunningApplication *app = [object isKindOfClass:NSRunningApplication.class] ? (NSRunningApplication *)object : nil;
+        if (!app) return;
+        NSApplicationActivationPolicy oldPol = [change[NSKeyValueChangeOldKey] isKindOfClass:NSNumber.class]
+            ? (NSApplicationActivationPolicy)[change[NSKeyValueChangeOldKey] integerValue]
+            : app.activationPolicy;
+        NSApplicationActivationPolicy newPol = [change[NSKeyValueChangeNewKey] isKindOfClass:NSNumber.class]
+            ? (NSApplicationActivationPolicy)[change[NSKeyValueChangeNewKey] integerValue]
+            : app.activationPolicy;
+        if (oldPol == newPol) return;
+
+        BOOL wasRegular = (oldPol == NSApplicationActivationPolicyRegular);
+        BOOL isRegular = (newPol == NSApplicationActivationPolicyRegular);
+        if (wasRegular == isRegular) return;
+
+        pid_t pid = app.processIdentifier;
+        NSString *bid = app.bundleIdentifier;
+        NSString *path = app.bundleURL.path;
+        NSString *label = app.localizedName ?: app.bundleURL.lastPathComponent.stringByDeletingPathExtension;
+        __weak typeof(self) weakSelf = self;
+        dispatch_block_t applyBlock = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s || !s.started) return;
+            double nowMs = CACurrentMediaTime() * 1000.0;
+            if (isRegular) {
+                [s handleApplicationBecameForegroundWithPID:pid
+                                           bundleIdentifier:bid
+                                                       path:path
+                                                      label:label
+                                          doNotAddToRecents:NO
+                                                       atMs:nowMs];
+                [s applyFrontmostApplication:NSWorkspace.sharedWorkspace.frontmostApplication notify:YES];
+            } else {
+                [s handleApplicationBecameBackgroundWithPID:pid
+                                           bundleIdentifier:bid
+                                                       atMs:nowMs];
+            }
+        };
+        if ([NSThread isMainThread]) {
+            applyBlock();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), applyBlock);
+        }
+        return;
+    }
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
+
+- (void)handleLaunchServicesNotificationCode:(uint32_t)code
+                                        data:(CFTypeRef _Nullable)dataRef
+                                         asn:(CFTypeRef _Nullable)asnRef {
+    NSDictionary *data = (dataRef && CFGetTypeID(dataRef) == CFDictionaryGetTypeID())
+        ? (__bridge NSDictionary *)dataRef
+        : nil;
+    double nowMs = CACurrentMediaTime() * 1000.0;
+
+    if (code == kDKLSNotifyApplicationTypeChanged) {
+        if (!data || !asnRef) return;
+        NSString *prevKey = DKReadLSStringSymbol("_kLSPreviousValueKey", @"LSPreviousValue");
+        NSString *typeKey = DKReadLSStringSymbol("_kLSApplicationTypeKey", @"ApplicationType");
+        NSString *prevType = [data[prevKey] isKindOfClass:NSString.class] ? data[prevKey] : nil;
+        NSString *currType = [data[typeKey] isKindOfClass:NSString.class] ? data[typeKey] : nil;
+        if (!prevType || !currType) return;
+        if ([DKDockModel isBackgroundApplicationTypeString:prevType] ==
+            [DKDockModel isBackgroundApplicationTypeString:currType]) {
+            return;
+        }
+
+        // Exact Dock.app 0x10004c6ac: query full application info dictionary for this ASN
+        NSDictionary *info = nil;
+        void *h = DKLaunchServicesHandle();
+        DKLSCopyApplicationInformationFn copyInfoFn = (DKLSCopyApplicationInformationFn)(h ? dlsym(h, "_LSCopyApplicationInformation") : dlsym(RTLD_DEFAULT, "_LSCopyApplicationInformation"));
+        if (copyInfoFn) {
+            CFDictionaryRef rawInfo = copyInfoFn(kDKLSDefaultSessionID, asnRef, NULL);
+            if (rawInfo) {
+                info = CFBridgingRelease(rawInfo);
+            }
+        }
+        if (!info) return;
+
+        NSString *pidKey = DKReadLSStringSymbol("_kLSPIDKey", @"pid");
+        NSString *pathKey = DKReadLSStringSymbol("_kLSBundlePathKey", @"LSBundlePath");
+        NSString *nameKey = DKReadLSStringSymbol("_kLSDisplayNameKey", @"LSDisplayName");
+        NSString *modsKey = DKReadLSStringSymbol("_kLSNotifyLaunchRequestLaunchModifiersKey", @"LSLaunchModifiers");
+        NSString *noRecentKey = DKReadLSStringSymbol("_kLSLaunchModifierDoNotAddToRecentApplicationsKey", @"LSLaunchModifierDoNotAddToRecentApplications");
+
+        pid_t pid = [info[pidKey] isKindOfClass:NSNumber.class] ? (pid_t)[info[pidKey] intValue] : 0;
+        NSString *bid = [info[@"CFBundleIdentifier"] isKindOfClass:NSString.class] ? info[@"CFBundleIdentifier"] : nil;
+        NSString *path = [info[pathKey] isKindOfClass:NSString.class] ? info[pathKey] : nil;
+        NSString *label = [info[nameKey] isKindOfClass:NSString.class] ? info[nameKey] : nil;
+        NSDictionary *mods = [info[modsKey] isKindOfClass:NSDictionary.class] ? info[modsKey] : nil;
+        BOOL doNotAdd = DKPlistObjectIsTruthy(mods[noRecentKey]);
+
+        if (pid > 0 && (bid.length == 0 || path.length == 0 || label.length == 0)) {
+            NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (ra) {
+                if (bid.length == 0) bid = ra.bundleIdentifier;
+                if (path.length == 0) path = ra.bundleURL.path;
+                if (label.length == 0) label = ra.localizedName;
+            }
+        }
+        [self handleApplicationTypeChangedFromType:prevType
+                                            toType:currType
+                                               pid:pid
+                                  bundleIdentifier:bid
+                                              path:path
+                                             label:label
+                                 doNotAddToRecents:doNotAdd
+                                              atMs:nowMs];
+        return;
+    }
+
+    if (code == kDKLSNotifyApplicationDeath || code == kDKLSNotifyApplicationChildDeath) {
+        if (!data) return;
+        // Exact Dock 26/27 _handleDeathNotification (0x10004e198): defer cleanup while coalition children survive.
+        BOOL hasRemainingChildren = DKPlistObjectIsTruthy(
+            data[@"LSApplicationExitedButHasRemainingCoalitionPIDsOrNonForegroundChildrenApplicationsKey"]);
+        if (hasRemainingChildren) return;
+
+        NSString *pidKey = DKReadLSStringSymbol("_kLSPIDKey", @"pid");
+        pid_t pid = [data[pidKey] isKindOfClass:NSNumber.class] ? (pid_t)[data[pidKey] intValue] : 0;
+        if (pid <= 0) return;
+
+        // Exact Dock.app 0x10004e498: clean up minimized window tiles even for dead UIElement/background apps.
+        [self removeMinimizedWindowTilesForPID:pid];
+        if (code == kDKLSNotifyApplicationChildDeath) {
+            [self syncRunningApplications];
+        }
+    }
+}
+
+- (void)removeMinimizedWindowTilesForPID:(pid_t)pid {
+    if (pid <= 0) return;
+    BOOL removedAny = NO;
+    for (NSInteger i = (NSInteger)self.minimizedWindowTiles.count - 1; i >= 0; --i) {
+        DKTile *mw = self.minimizedWindowTiles[(NSUInteger)i];
+        if (mw.windowOwnerPID == pid) {
+            [self.minimizedWindowTiles removeObjectAtIndex:(NSUInteger)i];
+            removedAny = YES;
+        }
+    }
+    if (removedAny) {
+        [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
+    }
+}
+
+- (void)handleApplicationTypeChangedFromType:(nullable NSString *)previousType
+                                      toType:(nullable NSString *)currentType
+                                         pid:(pid_t)pid
+                            bundleIdentifier:(nullable NSString *)bundleID
+                                        path:(nullable NSString *)path
+                                       label:(nullable NSString *)label
+                           doNotAddToRecents:(BOOL)doNotAdd
+                                        atMs:(double)nowMs {
+    BOOL prevBG = [DKDockModel isBackgroundApplicationTypeString:previousType];
+    BOOL currBG = [DKDockModel isBackgroundApplicationTypeString:currentType];
+    if (prevBG == currBG) return;
+
+    if (!currBG) {
+        [self handleApplicationBecameForegroundWithPID:pid
+                                      bundleIdentifier:bundleID
+                                                  path:path
+                                                 label:label
+                                     doNotAddToRecents:doNotAdd
+                                                  atMs:nowMs];
+    } else {
+        [self handleApplicationBecameBackgroundWithPID:pid
+                                      bundleIdentifier:bundleID
+                                                  atMs:nowMs];
+    }
+}
+
+- (nullable DKTile *)handleApplicationBecameForegroundWithPID:(pid_t)pid
+                                             bundleIdentifier:(nullable NSString *)bundleID
+                                                         path:(nullable NSString *)path
+                                                        label:(nullable NSString *)label
+                                            doNotAddToRecents:(BOOL)doNotAdd
+                                                         atMs:(double)nowMs {
+    if ([bundleID isEqualToString:@"com.apple.dock"]) return nil;
+    if (doNotAdd && pid > 0) {
+        [self.doNotAddToRecentsPIDs addObject:@(pid)];
+    }
+
+    if ([bundleID isEqualToString:@"com.apple.finder"]) {
+        self.finderTile.running = YES;
+        if (pid > 0) self.finderTile.processPID = pid;
+        if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+            [self.delegate dockModelDidUpdateIcons:self];
+        }
+        return self.finderTile;
+    }
+
+    // 1. Pinned tile or App Group member: light up indicator immediately with ZERO launch bounce
+    //    (exact DockBar._handleLaunchNotification:0x231 @ 0x10004d87c -> addIndicator).
+    DKTile *pinned = [self pinnedTileForBundleID:bundleID path:path];
+    if (pinned) {
+        if (pinned.kind == DKTileKindAppGroup) {
+            pinned.running = YES;
+            if (pinned.processPID <= 0 && pid > 0) pinned.processPID = pid;
+            if (bundleID.length > 0) [self removeRecentWithBundleID:bundleID];
+            if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+                [self.delegate dockModelDidUpdateIcons:self];
+            }
+            return pinned;
+        }
+        if (pinned.processPID == 0 || pinned.processPID == pid) {
+            pinned.launching = NO;
+            pinned.running = YES;
+            if (pid > 0) pinned.processPID = pid;
+            if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+                [self.delegate dockModelDidUpdateIcons:self];
+            }
+            return pinned;
+        }
+    }
+
+    // 2. Existing running unpinned tile for this PID -> idempotent refresh
+    if (pid > 0) {
+        for (DKTile *t in self.runningUnpinnedTiles) {
+            if (t.processPID == pid) {
+                t.launching = NO;
+                t.running = YES;
+                if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+                    [self.delegate dockModelDidUpdateIcons:self];
+                }
+                return t;
+            }
+        }
+    }
+
+    // 3. Promote from recentAppTiles or revive from exitingMiddleTiles, or create transient running tile
+    //    (smooth 350ms grow-in, indicator ON immediately, NO launch bounce — app was already running!).
+    DKTile *tile = nil;
+    for (NSUInteger i = 0; i < self.recentAppTiles.count; ++i) {
+        DKTile *cand = self.recentAppTiles[i];
+        if ((bundleID.length > 0 && [cand.bundleIdentifier isEqualToString:bundleID]) ||
+            (path.length > 0 && [cand.path isEqualToString:path])) {
+            tile = cand;
+            [self.recentAppTiles removeObjectAtIndex:i];
+            break;
+        }
+    }
+    BOOL wasInRecents = (tile != nil);
+    if (!tile) {
+        for (NSUInteger i = 0; i < self.exitingMiddleTiles.count; ++i) {
+            DKTile *cand = self.exitingMiddleTiles[i];
+            if ((pid > 0 && cand.processPID == pid) ||
+                (bundleID.length > 0 && [cand.bundleIdentifier isEqualToString:bundleID]) ||
+                (path.length > 0 && [cand.path isEqualToString:path])) {
+                tile = cand;
+                [self.exitingMiddleTiles removeObjectAtIndex:i];
+                break;
+            }
+        }
+    }
+    if (!tile) {
+        tile = [[DKTile alloc] initWithKind:DKTileKindApplication];
+        tile.bundleIdentifier = bundleID;
+        tile.path = path;
+        tile.label = label.length > 0 ? label : (path.lastPathComponent.stringByDeletingPathExtension ?: @"App");
+        tile.pinned = NO;
+        [tile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+    }
+    tile.kind = DKTileKindApplication;
+    tile.exiting = NO;
+    tile.launching = NO;
+    tile.running = YES;
+    tile.processPID = pid;
+    if (!wasInRecents) {
+        [tile beginUnpinnedLaunchAnimationAtMs:nowMs];
+    }
+    [self.runningUnpinnedTiles addObject:tile];
+    if (bundleID.length > 0) {
+        [self removeRecentWithBundleID:bundleID];
+    }
+    [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
+    return tile;
+}
+
+- (void)handleApplicationBecameBackgroundWithPID:(pid_t)pid
+                                bundleIdentifier:(nullable NSString *)bundleID
+                                            atMs:(double)nowMs {
+    if (pid > 0) {
+        [self.minimizedHiddenPIDs removeObject:@(pid)];
+        [self.doNotAddToRecentsPIDs removeObject:@(pid)];
+    }
+
+    // 1. If unpinned tile exists for this PID/bundleID -> collapse & vanish smoothly (500ms),
+    //    NEVER converting to Recent Applications (app returned to Menu Bar, did not quit as a normal app).
+    DKTile *dying = nil;
+    for (NSUInteger i = 0; i < self.runningUnpinnedTiles.count; ++i) {
+        DKTile *cand = self.runningUnpinnedTiles[i];
+        if ((pid > 0 && cand.processPID == pid) ||
+            (pid <= 0 && bundleID.length > 0 && [cand.bundleIdentifier isEqualToString:bundleID])) {
+            dying = cand;
+            [self.runningUnpinnedTiles removeObjectAtIndex:i];
+            break;
+        }
+    }
+    if (dying) {
+        dying.running = NO;
+        dying.launching = NO;
+        dying.activeFrontmost = NO;
+        dying.layer.activeFrontmost = NO;
+        dying.progress = -1.0f;
+        dying.statusLabel = nil;
+        [dying cancelBounceImmediately];
+        [dying beginDeathCollapseAnimationAtMs:nowMs];
+        [self.exitingMiddleTiles addObject:dying];
+        [self scheduleExitPruneTimer];
+        [self removeMinimizedWindowTilesForPID:pid];
+        [self recomposeTilesAndNotifyAnimate:YES slidePositions:NO];
+        return;
+    }
+
+    // 2. Pinned app or App Group member returned to Menu Bar -> stopActingAsProcess cleanly
+    BOOL changed = NO;
+    for (DKTile *t in self.pinnedAppTiles) {
+        if (t.kind == DKTileKindAppGroup) {
+            BOOL matchesMember = NO;
+            if (bundleID.length > 0) {
+                for (DKTileRecord *member in t.groupItems) {
+                    if ([member.bundleIdentifier isEqualToString:bundleID]) {
+                        matchesMember = YES;
+                        break;
+                    }
+                }
+            }
+            if (matchesMember || (pid > 0 && t.processPID == pid)) {
+                if (self.observeSystem) {
+                    [self syncRunningApplications];
+                    return;
+                }
+                t.running = NO;
+                t.processPID = 0;
+                t.activeFrontmost = NO;
+                t.layer.activeFrontmost = NO;
+                changed = YES;
+            }
+            continue;
+        }
+        if ((pid > 0 && t.processPID == pid) ||
+            (pid <= 0 && bundleID.length > 0 && [t.bundleIdentifier isEqualToString:bundleID])) {
+            if (self.observeSystem) {
+                [self syncRunningApplications];
+                return;
+            }
+            t.running = NO;
+            t.launching = NO;
+            t.processPID = 0;
+            t.activeFrontmost = NO;
+            t.layer.activeFrontmost = NO;
+            t.progress = -1.0f;
+            t.statusLabel = nil;
+            [t cancelBounceImmediately];
+            changed = YES;
+        }
+    }
+    [self removeMinimizedWindowTilesForPID:pid];
+    if (changed && [self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
+}
+
 #pragma mark - Live NSWorkspace Process Tracking
 
 - (BOOL)shouldDisplayRunningApplication:(NSRunningApplication *)app {
     if (!app || app.isTerminated) return NO;
+    // Exact Dock.app policy (14/15/26/27): ONLY Foreground (Regular) apps appear on the Dock.
+    // Pure menu-bar (Accessory / LSUIElement) apps stay hidden until they promote to Regular
+    // (e.g. when opening their Settings window), at which point they appear and disappear cleanly.
     if (app.activationPolicy != NSApplicationActivationPolicyRegular) return NO;
-    if ([app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) return NO;
+    if ([app.bundleIdentifier isEqualToString:@"com.apple.dock"]) return NO;
     return YES;
 }
 
@@ -959,6 +1645,19 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
 
 - (void)workspaceDidActivate:(NSNotification *)note {
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey] ?: NSWorkspace.sharedWorkspace.frontmostApplication;
+    // Catch any menu-bar app that promoted to Regular just before activating
+    if (app && [self shouldDisplayRunningApplication:app]) {
+        pid_t pid = app.processIdentifier;
+        DKTile *existing = (pid > 0 ? [self tileForPID:pid] : nil);
+        if (!existing || !existing.running) {
+            [self handleApplicationBecameForegroundWithPID:pid
+                                          bundleIdentifier:app.bundleIdentifier
+                                                      path:app.bundleURL.path
+                                                     label:app.localizedName
+                                         doNotAddToRecents:NO
+                                                      atMs:CACurrentMediaTime() * 1000.0];
+        }
+    }
     [self applyFrontmostApplication:app notify:YES];
 }
 
@@ -1098,10 +1797,18 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
         }
     }
 
-    BOOL keepAsRecent = self.preferences.showRecents &&
-                        !hasOtherRunningSameBID &&
-                        dying.path.length > 0 &&
-                        ![dying.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier];
+    BOOL doNotAdd = (dying.processPID > 0 && [self.doNotAddToRecentsPIDs containsObject:@(dying.processPID)]);
+    if (dying.processPID > 0) {
+        [self.doNotAddToRecentsPIDs removeObject:@(dying.processPID)];
+    }
+
+    BOOL keepAsRecent = [DKDockModel shouldKeepUnpinnedTileAsRecentWithPath:dying.path
+                                                           bundleIdentifier:dying.bundleIdentifier
+                                                                showRecents:self.preferences.showRecents
+                                                     hasOtherRunningSameBID:hasOtherRunningSameBID
+                                                    transformedToBackground:NO
+                                                          doNotAddToRecents:doNotAdd
+                                                     enforceRecentLocations:self.observeSystem];
 
     if (keepAsRecent) {
         // Exact Dock.app 0x10005b604 -> 0x100045b50: in-place convertToRecentTile (zero pop/flicker!)
@@ -1139,7 +1846,7 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
 - (void)workspaceWillLaunch:(NSNotification *)note {
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
     if (!app || app.activationPolicy != NSApplicationActivationPolicyRegular) return;
-    if ([app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) return;
+    if ([app.bundleIdentifier isEqualToString:@"com.apple.dock"]) return;
 
     DKTile *pinned = [self pinnedTileForBundleID:app.bundleIdentifier path:app.bundleURL.path];
     if (pinned && (!pinned.running || pinned.processPID == app.processIdentifier)) {

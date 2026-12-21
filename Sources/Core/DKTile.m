@@ -1,10 +1,13 @@
 #import "DKTile.h"
+#import "DKActions.h"
 #import "DKGeometry.h"
 #import "DKTrashMonitor.h"
 #import "DKIconAppearanceMonitor.h"
 #import <CoreText/CoreText.h>
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
+#import <dlfcn.h>
 #import <math.h>
+#import <objc/message.h>
 
 #pragma mark - DKIndicatorLayer
 
@@ -117,25 +120,101 @@
 
 @implementation DKStatusLabelLayer
 
++ (NSColor *)badgeBackgroundColorForStyle:(DKIconAppearanceStyle)style
+                                tintColor:(nullable NSColor *)tintColor
+                           darkAppearance:(BOOL)dark
+                             highContrast:(BOOL)highContrast
+                       reduceTransparency:(BOOL)reduceTransparency
+                             outTextColor:(NSColor * _Nullable * _Nullable)outTextColor {
+    // Exact disassembly of -[ECStatusLabelLayer updateBadgeColor] (Dock 27.2.1 @ 0x1000a1ae0):
+    // - ClearLight (2) / ClearDark (3): pure crisp white gray(1.0, 1.0)
+    // - TintedLight (4): tintColor Brightness(-0.5) + SourceOver(white @ 0.90)
+    // - TintedDark (5):  tintColor Brightness(+0.1)
+    // - IncreaseContrast || ReduceTransparency: Light sRGB(1.0, 0.259, 0.212, 1.0) / Dark sRGB(0.843, 0.0, 0.082, 1.0)
+    // - Default (0/1):   sRGB(1.0, 0.2314, 0.1882, 0.92)
+    if (style == DKIconAppearanceStyleClearLight || style == DKIconAppearanceStyleClearDark) {
+        if (outTextColor) *outTextColor = [NSColor colorWithSRGBRed:0.08 green:0.08 blue:0.10 alpha:0.94];
+        return [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0];
+    }
+
+    if (style == DKIconAppearanceStyleTintedLight) {
+        NSColor *s = [tintColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace]
+            ?: [NSColor colorWithSRGBRed:0.55 green:0.55 blue:0.58 alpha:1.0];
+        CGFloat dr = fmax(0.0, s.redComponent - 0.5);
+        CGFloat dg = fmax(0.0, s.greenComponent - 0.5);
+        CGFloat db = fmax(0.0, s.blueComponent - 0.5);
+        // SourceOver white @ 0.90 over darkened tint
+        CGFloat outR = 0.90 + 0.10 * dr;
+        CGFloat outG = 0.90 + 0.10 * dg;
+        CGFloat outB = 0.90 + 0.10 * db;
+        if (outTextColor) {
+            CGFloat tr = fmax(0.06, s.redComponent * 0.42);
+            CGFloat tg = fmax(0.06, s.greenComponent * 0.42);
+            CGFloat tb = fmax(0.06, s.blueComponent * 0.42);
+            *outTextColor = [NSColor colorWithSRGBRed:tr green:tg blue:tb alpha:0.96];
+        }
+        return [NSColor colorWithSRGBRed:outR green:outG blue:outB alpha:1.0];
+    }
+
+    if (style == DKIconAppearanceStyleTintedDark) {
+        NSColor *s = [tintColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace]
+            ?: [NSColor colorWithSRGBRed:0.55 green:0.55 blue:0.58 alpha:1.0];
+        CGFloat outR = fmin(1.0, s.redComponent + 0.1);
+        CGFloat outG = fmin(1.0, s.greenComponent + 0.1);
+        CGFloat outB = fmin(1.0, s.blueComponent + 0.1);
+        CGFloat luma = 0.2126 * outR + 0.7152 * outG + 0.0722 * outB;
+        if (outTextColor) {
+            *outTextColor = (luma > 0.62)
+                ? [NSColor colorWithSRGBRed:0.08 green:0.08 blue:0.10 alpha:0.94]
+                : NSColor.whiteColor;
+        }
+        return [NSColor colorWithSRGBRed:outR green:outG blue:outB alpha:1.0];
+    }
+
+    if (outTextColor) *outTextColor = NSColor.whiteColor;
+    if (highContrast || reduceTransparency) {
+        return dark
+            ? [NSColor colorWithSRGBRed:0.843 green:0.000 blue:0.082 alpha:1.0]
+            : [NSColor colorWithSRGBRed:1.000 green:0.259 blue:0.212 alpha:1.0];
+    }
+    return [NSColor colorWithSRGBRed:1.0 green:0.2314 blue:0.1882 alpha:0.92];
+}
+
 - (instancetype)init {
     self = [super init];
     if (self) {
         self.hidden = YES;
-        self.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:0.23 blue:0.19 alpha:1.0].CGColor;
+        self.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:0.2314 blue:0.1882 alpha:0.92].CGColor;
         self.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.35].CGColor;
         self.shadowOffset = CGSizeMake(0, -1.0);
         self.shadowRadius = 2.0;
         self.shadowOpacity = 1.0;
-        self.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null };
+        self.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null, @"backgroundColor": NSNull.null };
 
         _textLayer = [CATextLayer layer];
         _textLayer.alignmentMode = kCAAlignmentCenter;
         _textLayer.foregroundColor = NSColor.whiteColor.CGColor;
         _textLayer.truncationMode = kCATruncationEnd;
-        _textLayer.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null };
+        _textLayer.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null, @"foregroundColor": NSNull.null };
         [self addSublayer:_textLayer];
     }
     return self;
+}
+
+- (void)updateAppearanceForStyle:(DKIconAppearanceStyle)style
+                       tintColor:(nullable NSColor *)tintColor
+                  darkAppearance:(BOOL)dark
+                    highContrast:(BOOL)highContrast
+              reduceTransparency:(BOOL)reduceTransparency {
+    NSColor *textColor = NSColor.whiteColor;
+    NSColor *bgColor = [DKStatusLabelLayer badgeBackgroundColorForStyle:style
+                                                              tintColor:tintColor
+                                                         darkAppearance:dark
+                                                           highContrast:highContrast
+                                                     reduceTransparency:reduceTransparency
+                                                           outTextColor:&textColor];
+    self.backgroundColor = bgColor.CGColor;
+    self.textLayer.foregroundColor = (textColor ?: NSColor.whiteColor).CGColor;
 }
 
 - (void)setText:(nullable NSString *)text {
@@ -288,9 +367,62 @@
     self.contentLayer.sublayerTransform = CATransform3DConcat(sc, tr);
 }
 
+static id _Nullable DKCreatePressDarkenCAFilter(void) {
+    // Exact -[DOCKTileLayer setSelected:] across macOS 14.6.1, 15.8.4, 26.7.4, and 27.2.1:
+    // CAFilter(type: kCAFilterMultiplyColor), inputColor = CGColorCreateGenericGray(0.4, 1.0), name = @"darken".
+    Class caFilterCls = NSClassFromString(@"CAFilter");
+    SEL filterWithTypeSel = sel_registerName("filterWithType:");
+    if (!caFilterCls || ![caFilterCls respondsToSelector:filterWithTypeSel]) return nil;
+
+    static NSString *multiplyName = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *qc = dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY);
+        void *sym = qc ? dlsym(qc, "kCAFilterMultiplyColor") : NULL;
+        if (sym) {
+            CFTypeRef ref = *(CFTypeRef *)sym;
+            if (ref && CFGetTypeID(ref) == CFStringGetTypeID()) {
+                multiplyName = [(__bridge NSString *)ref copy];
+            }
+        }
+        if (!multiplyName) multiplyName = @"multiplyColor";
+    });
+
+    id filter = ((id (*)(id, SEL, NSString *))objc_msgSend)(caFilterCls, filterWithTypeSel, multiplyName);
+    if (!filter) return nil;
+    @try {
+        [filter setValue:@"darken" forKey:@"name"];
+        CGColorRef gray40 = CGColorCreateGenericGray(0.4, 1.0);
+        if (gray40) {
+            [filter setValue:(__bridge id)gray40 forKey:@"inputColor"];
+            CGColorRelease(gray40);
+        }
+    } @catch (NSException *ex) {
+        (void)ex;
+        return nil;
+    }
+    return filter;
+}
+
 - (void)setPressedDimmed:(BOOL)pressed animated:(BOOL)animated {
     _pressed = pressed;
-    float targetOpacity = pressed ? 0.72f : (self.dimmedForHiddenApp ? 0.52f : 1.0f);
+    float baseOpacity = self.dimmedForHiddenApp ? 0.52f : 1.0f;
+
+    id darkenFilter = pressed ? DKCreatePressDarkenCAFilter() : nil;
+    if (pressed && darkenFilter) {
+        [self.imageLayer removeAnimationForKey:@"dkPressDim"];
+        self.imageLayer.opacity = baseOpacity;
+        self.imageLayer.filters = @[darkenFilter];
+        return;
+    }
+    if (!pressed && self.imageLayer.filters.count > 0) {
+        self.imageLayer.filters = nil;
+        self.imageLayer.opacity = baseOpacity;
+        return;
+    }
+
+    // Fallback when CAFilter is unavailable
+    float targetOpacity = pressed ? 0.72f : baseOpacity;
     if (animated && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
         CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"opacity"];
         anim.fromValue = @(self.imageLayer.presentationLayer ? self.imageLayer.presentationLayer.opacity : self.imageLayer.opacity);
@@ -366,14 +498,21 @@
             ? [NSColor colorWithWhite:1.0 alpha:0.24].CGColor
             : [NSColor colorWithWhite:0.0 alpha:0.20].CGColor;
 
+        // Exact FloorLayer (14/15) & ModernFloorLayer (26/27) separator geometry:
+        // thickness = 1.0pt, vertical/cross inset = ceil(floorThickness * 0.125) top & bottom.
         CGFloat thickness = 1.0;
+        CGFloat refSpan = (self.floorThickness > 4.0)
+            ? self.floorThickness
+            : ((orientation == DKOrientationBottom) ? rect.size.height : rect.size.width);
+        CGFloat sepInset = ceil(refSpan * 0.125);
+        CGFloat sepSpan = MAX(14.0, refSpan - 2.0 * sepInset);
         if (orientation == DKOrientationBottom) {
-            CGFloat lineH = MAX(14.0, rect.size.height * 0.74);
+            CGFloat lineH = MIN(rect.size.height, sepSpan);
             CGFloat x = round((rect.size.width - thickness) * 0.5);
             CGFloat y = round((rect.size.height - lineH) * 0.5);
             self.separatorLineLayer.frame = CGRectMake(x, y, thickness, lineH);
         } else {
-            CGFloat lineW = MAX(14.0, rect.size.width * 0.74);
+            CGFloat lineW = MIN(rect.size.width, sepSpan);
             CGFloat x = round((rect.size.width - lineW) * 0.5);
             CGFloat y = round((rect.size.height - thickness) * 0.5);
             self.separatorLineLayer.frame = CGRectMake(x, y, lineW, thickness);
@@ -429,8 +568,15 @@
         [self.progressLayer setNeedsLayout];
     }
 
-    // Status label badge at top-right corner of icon
+    // Status label badge at top-right corner of icon (adapts to IconAppearance + Accessibility)
     if (!self.statusLabelLayer.hidden) {
+        DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
+        NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+        [self.statusLabelLayer updateAppearanceForStyle:iconMon.style
+                                              tintColor:iconMon.tintColor
+                                         darkAppearance:dark
+                                           highContrast:ws.accessibilityDisplayShouldIncreaseContrast
+                                     reduceTransparency:ws.accessibilityDisplayShouldReduceTransparency];
         [self.statusLabelLayer layoutForTileSize:iconRect.size.width scale:scale];
         CGSize bs = self.statusLabelLayer.bounds.size;
         self.statusLabelLayer.position = CGPointMake(
@@ -445,6 +591,22 @@
 #pragma mark - DKTile
 
 @implementation DKTile
+
+@synthesize glassForegroundIcon = _glassForegroundIcon;
+
+- (void)setGlassForegroundIcon:(NSImage *)image {
+    if (_glassForegroundIcon == image) return;
+    NSRect proposed = NSMakeRect(0.0, 0.0, 256.0, 256.0);
+    CGImageRef cgImage = [image CGImageForProposedRect:&proposed context:nil hints:nil];
+    if (cgImage) CGImageRetain(cgImage);
+    if (_glassForegroundCGImage) CGImageRelease(_glassForegroundCGImage);
+    _glassForegroundCGImage = cgImage;
+    _glassForegroundIcon = image;
+}
+
+- (void)dealloc {
+    if (_glassForegroundCGImage) CGImageRelease(_glassForegroundCGImage);
+}
 
 - (instancetype)initWithKind:(DKTileKind)kind {
     self = [super init];
@@ -490,6 +652,7 @@
     t.showAs = record.showAs;
     t.displayAs = record.displayAs;
     t.sortBy = record.sortBy;
+    t.recentsListType = record.recentsListType;
     t.smallSpacer = record.smallSpacer;
     t.pinned = record.pinned;
     t.groupItems = record.groupItems ?: @[];
@@ -511,6 +674,7 @@
     r.showAs = self.showAs;
     r.displayAs = self.displayAs;
     r.sortBy = self.sortBy;
+    r.recentsListType = self.recentsListType;
     r.smallSpacer = self.smallSpacer;
     r.pinned = self.pinned;
     r.groupItems = self.groupItems ?: @[];
@@ -769,19 +933,21 @@
 #pragma mark - Icon Loading (Calendar, Trash, Stack Fan Thumbnail, App/File)
 
 - (nullable NSImage *)renderStackPreviewForFolder:(NSString *)folderPath {
+    NSInteger listType = self.recentsListType;
     NSError *err = nil;
-    NSArray<NSURL *> *urls = [NSFileManager.defaultManager
+    NSArray<NSURL *> *urls = listType > 0 ? [DKActions resolvedItemsForStackTile:self] : [NSFileManager.defaultManager
         contentsOfDirectoryAtURL:[NSURL fileURLWithPath:folderPath]
       includingPropertiesForKeys:@[NSURLCreationDateKey, NSURLContentModificationDateKey, NSURLAddedToDirectoryDateKey, NSURLIsHiddenKey]
                          options:NSDirectoryEnumerationSkipsHiddenFiles
                            error:&err];
     if (err || urls.count == 0) {
+        if (listType > 0) return [NSImage imageNamed:NSImageNameFolder];
         return [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:folderPath size:256.0 forGlassBackdrop:NO]
             ?: [NSWorkspace.sharedWorkspace iconForFile:folderPath];
     }
 
     // Sort matching tile.sortBy
-    NSArray<NSURL *> *sorted = [urls sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+    NSArray<NSURL *> *sorted = listType > 0 ? urls : [urls sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
         switch (self.sortBy) {
             case DKStackSortByName:
                 return [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
@@ -813,12 +979,16 @@
     NSMutableArray<NSURL *> *topURLs = [NSMutableArray arrayWithCapacity:count];
     NSMutableArray<NSImage *> *icons = [NSMutableArray arrayWithCapacity:count];
     for (NSUInteger i = 0; i < count; ++i) {
-        [topURLs addObject:sorted[i]];
-        NSImage *ic = [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:sorted[i].path size:256.0 forGlassBackdrop:NO]
-            ?: [NSWorkspace.sharedWorkspace iconForFile:sorted[i].path];
+        NSURL *url = sorted[i];
+        NSImage *ic = url.isFileURL
+            ? ([DKIconAppearanceMonitor.sharedMonitor iconForFilePath:url.path size:256.0 forGlassBackdrop:NO]
+                ?: [NSWorkspace.sharedWorkspace iconForFile:url.path])
+            : [NSImage imageNamed:NSImageNameNetwork];
+        if (ic) [topURLs addObject:url];
         if (ic) [icons addObject:ic];
     }
     if (icons.count == 0) {
+        if (listType > 0) return [NSImage imageNamed:NSImageNameFolder];
         return [DKIconAppearanceMonitor.sharedMonitor iconForFilePath:folderPath size:256.0 forGlassBackdrop:NO]
             ?: [NSWorkspace.sharedWorkspace iconForFile:folderPath];
     }
@@ -853,6 +1023,7 @@
     };
 
     // Upgrade the 3 stacked preview cards asynchronously with real QuickLook thumbnails
+    if (listType > 0) return composeFan(icons);
     NSMutableArray<NSImage *> *liveCards = [icons mutableCopy];
     __weak typeof(self) weakSelf = self;
     NSString *expectedPath = [folderPath copy];
@@ -1577,10 +1748,13 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
     if (self.kind == DKTileKindSeparator || self.kind == DKTileKindRecentSeparator || self.kind == DKTileKindSpacer) {
         return;
     } else if (self.kind == DKTileKindTrash) {
-        // Native macOS Dock never tints the Trash basket with icon tint colors;
-        // it only switches between light and dark basket assets.
+        // Native macOS 26/27 Dock keeps the Trash basket untinted, uses s-trashfull-clear* in Clear modes,
+        // and tints only the paper inside (s-trashfull-background) under an untinted foreground basket in Tinted modes.
         BOOL darkTrash = dark || iconMon.isDarkIconAppearance;
-        img = [DKTrashMonitor trashIconForFull:trashFull darkAppearance:darkTrash];
+        img = [DKTrashMonitor trashIconForFull:trashFull
+                                         style:iconMon.style
+                                     tintColor:iconMon.tintColor
+                                darkAppearance:darkTrash];
     } else if (self.kind == DKTileKindAppGroup) {
         img = [DKTile renderAppGroupIconForItems:self.groupItems
                                   darkAppearance:dark
@@ -1598,8 +1772,24 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
             img = [DKTile renderBrokenTileIconForDarkAppearance:dark];
         } else if ([self.bundleIdentifier isEqualToString:@"com.apple.iCal"]) {
             img = [DKTrashMonitor calendarIconForDate:NSDate.date size:256.0];
+            if ([iconMon shouldUseLiveGlassBackdropForTileKind:self.kind
+                                              bundleIdentifier:self.bundleIdentifier
+                                                      isBroken:isBroken
+                                                 festiveFinder:self.festiveFinderEnabled]) {
+                self.glassForegroundIcon = [iconMon calendarIconForDate:NSDate.date size:256.0 forGlassBackdrop:YES];
+            }
         } else if ([self.bundleIdentifier isEqualToString:@"com.apple.clock"]) {
             img = [DKTrashMonitor clockIconForDate:NSDate.date size:256.0 darkAppearance:dark];
+            if ([iconMon shouldUseLiveGlassBackdropForTileKind:self.kind
+                                              bundleIdentifier:self.bundleIdentifier
+                                                      isBroken:isBroken
+                                                 festiveFinder:self.festiveFinderEnabled]) {
+                BOOL showSec = [DKIconAppearanceMonitor clockShowsSecondHand];
+                self.glassForegroundIcon = [iconMon clockIconForDate:NSDate.date
+                                                                size:256.0
+                                                      showSecondHand:showSec
+                                                    forGlassBackdrop:YES];
+            }
         } else if (resolvedPath.length > 0) {
             img = [iconMon iconForFilePath:resolvedPath size:256.0 forGlassBackdrop:NO];
             if ([iconMon shouldUseLiveGlassBackdropForTileKind:self.kind
@@ -1621,6 +1811,9 @@ static CGImageRef _Nullable DKTileHighResCGImageForRecord(DKTileRecord *rec, CGF
             img = [iconMon styledCustomIconFromImage:img size:256.0];
             self.glassForegroundIcon = nil;
         }
+    } else if (self.kind == DKTileKindFolder && self.recentsListType > 0) {
+        self.broken = NO;
+        img = [self renderStackPreviewForFolder:@""];
     } else if (self.kind == DKTileKindFolder) {
         BOOL exists = (self.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:self.path]);
         self.broken = (self.pinned && self.path.length > 0 && !exists);

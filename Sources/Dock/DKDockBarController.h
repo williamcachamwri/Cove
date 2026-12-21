@@ -17,12 +17,22 @@
 #import "DKMiniPlayerLayer.h"
 #import "DKMessagesMonitor.h"
 #import "DKMessagesPillLayer.h"
+#import "DKSystemHUDMonitor.h"
+#import "DKBezelHUDLayer.h"
 #import "DKWindowMinimizeManager.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 // Mirrors DockBar + DockAnimationThread + DockVisibility + DragController + TileDragWindow.
 @interface DKDockBarController : NSObject <NSMenuDelegate>
+
+// AX state: -1 unknown, 0 confirmed desktop window, 1 confirmed fullscreen.
++ (BOOL)windowBounds:(CGRect)window
+coversFullscreenStageOnScreenQuartz:(CGRect)screen
+       topSafeInset:(CGFloat)topSafeInset
+      menuBarHeight:(CGFloat)menuBarHeight
+     isAXFullScreen:(NSInteger)axState
+hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
 
 @property (nonatomic, strong, readonly) DKDockModel *model;
 @property (nonatomic, strong, readonly) DKActions *actions;
@@ -40,6 +50,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, readonly) DKMessagesPillLayer *messagesPillLayer;
 @property (nonatomic, strong, readonly) DKCalendarPillLayer *calendarPillLayer;
 @property (nonatomic, strong, readonly) DKWeatherPillLayer *weatherPillLayer;
+@property (nonatomic, strong, readonly) DKSystemHUDMonitor *systemHUDMonitor;
+@property (nonatomic, strong, readonly) DKBezelHUDLayer *bezelHUDLayer;
 @property (nonatomic, strong, readonly) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readonly) NSPanel *dockWindow;
 @property (nonatomic, strong, readonly) DKGlassFloorView *floorView;
@@ -55,6 +67,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) CGRect calendarPillCurrentFrame;
 @property (nonatomic, readonly) CGFloat weatherPillRevealProgress;
 @property (nonatomic, readonly) CGRect weatherPillCurrentFrame;
+@property (nonatomic, readonly) CGFloat bezelHUDRevealProgress;
+@property (nonatomic, readonly) CGRect bezelHUDCurrentFrame;
+@property (nonatomic, assign) NSTimeInterval bezelHUDDismissDelay;
 @property (nonatomic, copy, nullable) void (^onRequestOpenSettings)(void);
 @property (nonatomic, copy, nullable) void (^onRequestOpenAppGroupsSettings)(void);
 @property (nonatomic, copy, nullable) void (^onRequestOpenOnboarding)(void);
@@ -79,16 +94,21 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setAutoHideEnabled:(BOOL)enabled;
 - (void)toggleAutoHide;
 - (NSRect)dockInteractiveScreenRect;
+- (BOOL)shouldDockWindowCaptureMouseAtScreenPoint:(NSPoint)screenPt;
 - (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt;
 - (void)handleSystemWillSleep:(nullable NSNotification *)note;
 - (void)handleSystemDidWake:(nullable NSNotification *)note;
 
 @end
 
-@interface DKDockBarController (Widgets) <DKNowPlayingMonitorDelegate, DKMessagesMonitorDelegate, DKWeatherMonitorDelegate>
+@interface DKDockBarController (Widgets) <DKNowPlayingMonitorDelegate, DKMessagesMonitorDelegate, DKWeatherMonitorDelegate, DKSystemHUDMonitorDelegate>
 - (void)presentHoverWindowPreviewForTile:(DKTile *)tile;
 - (void)presentCalendarPeekForTile:(DKTile *)tile;
 - (void)presentWeatherPeekForTile:(nullable DKTile *)tile;
+- (void)previewBezelHUDKind:(DKSystemHUDKind)kind
+                      value:(float)value
+                      muted:(BOOL)muted
+                  direction:(NSInteger)direction;
 @end
 
 @interface DKDockBarController (Layout)
@@ -120,12 +140,35 @@ NS_ASSUME_NONNULL_BEGIN
                                         outMsgScale:(float *)outMsgScale
                                         outCalScale:(float *)outCalScale
                                     outWeatherScale:(float * _Nullable)outWeatherScale;
+
+// Exact Dock.app separator drag-resize & interactive bounds:
+// - Minimum interactive size: 28pt for standard Dock, 40pt when inline pills are active.
+// - Maximum interactive size: min(128pt, screen-fit ceiling for current total tile units).
+// - Option-drag snaps to 16pt multiples (Dock 15.8/26.7/27.2 @ 0x1000833a4).
++ (float)minimumInteractiveTileSizeWithInlinePills:(BOOL)hasInlinePills;
++ (float)maximumFitTileSizeForScreenPrimary:(CGFloat)screenPrimary
+                                 totalUnits:(float)totalUnits
+                                modernGlass:(BOOL)modernGlass;
++ (float)clampedInteractiveResizeTileSizeForRawSize:(float)rawSize
+                                     hasInlinePills:(BOOL)hasInlinePills
+                                      screenPrimary:(CGFloat)screenPrimary
+                                         totalUnits:(float)totalUnits
+                                        modernGlass:(BOOL)modernGlass
+                                         optionHeld:(BOOL)optionHeld;
 @end
 
 @interface DKDockBarController (Interaction)
 - (BOOL)moveWidgetPillWithKey:(NSString *)pillKey toDockIndex:(NSInteger)dockIndex;
 - (NSTimeInterval)menuPopupInterval;
 - (BOOL)hasPendingLongPressMenuTimer;
++ (NSUInteger)steadyDragReorderTargetIndexForCurrentIndex:(NSUInteger)curIdx
+                                           pointerPrimary:(CGFloat)pointerPrimary
+                                              slotCenters:(const CGFloat *)centers
+                                                    count:(NSUInteger)count
+                                                 minIndex:(NSUInteger)minIdx
+                                                 maxIndex:(NSUInteger)maxIdx
+                                               hysteresis:(CGFloat)hysteresis
+                                        primaryIncreasing:(BOOL)primaryIncreasing;
 @end
 
 @interface DKDockBarController (SystemDelegates) <DKDockModelDelegate, DKActionsDelegate, DKSystemObserverDelegate, DKWindowMinimizeManagerDelegate>
