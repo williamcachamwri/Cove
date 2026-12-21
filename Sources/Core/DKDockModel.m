@@ -713,6 +713,20 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
     [self recomposeTilesAndNotifyAnimate:animate slidePositions:NO];
 }
 
+- (void)refreshRecentsVisibilityAnimated:(BOOL)animate {
+    BOOL showingAnyRecent = NO;
+    for (DKTile *t in self.composedTiles) {
+        if (t.kind == DKTileKindRecentApp) {
+            showingAnyRecent = YES;
+            break;
+        }
+    }
+    BOOL shouldShowRecents = self.preferences.showRecents && (self.recentAppTiles.count > 0);
+    if (showingAnyRecent != shouldShowRecents) {
+        [self recomposeTilesAndNotifyAnimate:animate slidePositions:NO];
+    }
+}
+
 - (void)recomposeTilesAndNotifyAnimate:(BOOL)animate slidePositions:(BOOL)slidePositions {
     [self.composedTiles removeAllObjects];
     [self.composedTiles addObject:self.finderTile];

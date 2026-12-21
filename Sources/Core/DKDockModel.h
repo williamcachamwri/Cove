@@ -99,6 +99,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Live Clock / Calendar & Broken (?) pinned-tile recovery helpers
 - (void)setLiveClockPaused:(BOOL)paused;
 - (void)refreshClockAndCalendarIcons;
+- (void)refreshRecentsVisibilityAnimated:(BOOL)animate;
 - (void)checkBrokenPinnedTiles;
 
 // App Group management (drag-to-group on Dock + Settings CRUD)

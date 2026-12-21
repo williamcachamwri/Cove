@@ -3430,7 +3430,10 @@ struct CovePreferencesView: View {
                         .onChange(of: store.showIndicators) { _, _ in store.applyAndSave() }
                 }
 
-                CoveSettingRow(title: "Show Suggested and Recent Apps") {
+                CoveSettingRow(
+                    title: "Show Suggested and Recent Apps",
+                    description: "Display recently closed unpinned apps beside the divider. Turn off to hide the Recents section."
+                ) {
                     Toggle("", isOn: $store.showRecents)
                         .labelsHidden()
                         .onChange(of: store.showRecents) { _, _ in store.applyAndSave() }

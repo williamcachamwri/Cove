@@ -1813,7 +1813,10 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
         case DKMenuCommandToggleRecents:
             p.showRecents = !p.showRecents;
             [p save];
-            [self.model syncRunningApplications];
+            if (self.model.observeSystem) {
+                [self.model syncRunningApplications];
+            }
+            [self.model refreshRecentsVisibilityAnimated:YES];
             return YES;
 
         case DKMenuCommandToggleMiniPlayer:
