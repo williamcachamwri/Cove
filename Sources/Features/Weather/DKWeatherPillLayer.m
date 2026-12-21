@@ -1,4 +1,5 @@
 #import "DKWeatherPillLayer.h"
+#import "DKIconAppearanceMonitor.h"
 #import <math.h>
 
 static inline CGFloat DKWeatherPillClamp(CGFloat v, CGFloat lo, CGFloat hi) {
@@ -10,21 +11,19 @@ static inline CGFloat DKWeatherPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFl
     return t * t * (3.0 - 2.0 * t);
 }
 
-static CGImageRef _Nullable DKWeatherNativeAppIconCGImage(CGFloat scale) {
-    static CGImageRef cached1x = NULL;
-    static CGImageRef cached2x = NULL;
-    BOOL hiDPI = (scale >= 1.5);
-    if (hiDPI && cached2x) return cached2x;
-    if (!hiDPI && cached1x) return cached1x;
-
+static CGImageRef _Nullable DKWeatherCopyStyledAppIconCGImage(CGFloat scale) CF_RETURNS_RETAINED {
     NSString *appPath = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.weather"].path;
     if (appPath.length == 0 || ![NSFileManager.defaultManager fileExistsAtPath:appPath]) {
         appPath = @"/System/Applications/Weather.app";
     }
-    NSImage *icon = nil;
-    if ([NSFileManager.defaultManager fileExistsAtPath:appPath]) {
-        icon = [NSWorkspace.sharedWorkspace iconForFile:appPath];
+    BOOL appExists = [NSFileManager.defaultManager fileExistsAtPath:appPath];
+    if (appExists) {
+        DKIconAppearanceMonitor *iconMon = DKIconAppearanceMonitor.sharedMonitor;
+        CGImageRef styled = [iconMon copyCGImageForFilePath:appPath size:128.0 forGlassBackdrop:NO];
+        if (styled) return styled;
     }
+
+    NSImage *icon = appExists ? [NSWorkspace.sharedWorkspace iconForFile:appPath] : nil;
     if (!icon) {
         icon = [NSImage imageWithSystemSymbolName:@"cloud.sun.fill" accessibilityDescription:@"Weather"];
     }
@@ -33,16 +32,12 @@ static CGImageRef _Nullable DKWeatherNativeAppIconCGImage(CGFloat scale) {
     CGFloat side = 128.0;
     NSRect proposed = NSMakeRect(0.0, 0.0, side, side);
     NSAffineTransform *tx = [NSAffineTransform transform];
-    [tx scaleBy:(hiDPI ? 2.0 : 1.0)];
+    [tx scaleBy:(scale >= 1.5 ? 2.0 : 1.0)];
     CGImageRef cg = [icon CGImageForProposedRect:&proposed context:nil hints:@{ NSImageHintCTM: tx }];
     if (!cg) {
         cg = [icon CGImageForProposedRect:&proposed context:nil hints:nil];
     }
-    if (cg) {
-        if (hiDPI) cached2x = CGImageRetain(cg);
-        else cached1x = CGImageRetain(cg);
-    }
-    return cg;
+    return cg ? CGImageRetain(cg) : NULL;
 }
 
 static NSString *DKWeatherShortCityName(NSString *city) {
@@ -66,6 +61,9 @@ static NSString *DKWeatherShortCityName(NSString *city) {
 @property (nonatomic, assign) BOOL darkAppearance;
 @property (nonatomic, assign) CGFloat backingScale;
 @property (nonatomic, assign) BOOL rainHighlighted;
+@property (nonatomic, assign) BOOL hasLoadedStandaloneIcon;
+@property (nonatomic, assign) uint32_t lastIconAppearanceChangeCount;
+@property (nonatomic, assign) CGFloat lastStandaloneIconScale;
 @property (nonatomic, assign, readwrite) CGRect capsuleFrameInSuperlayer;
 @property (nonatomic, assign, readwrite) CGFloat capsuleCornerRadius;
 @property (nonatomic, copy, readwrite) NSString *displayedPrimaryLine;
@@ -458,9 +456,18 @@ static NSString *DKWeatherShortCityName(NSString *city) {
             self.standaloneIconLayer.hidden = NO;
             self.standaloneIconLayer.frame = CGRectMake(icX, icY, icSz, icSz);
             self.standaloneIconLayer.contentsScale = self.backingScale;
-            CGImageRef cg = DKWeatherNativeAppIconCGImage(self.backingScale);
-            if (cg) {
-                self.standaloneIconLayer.contents = (__bridge id)cg;
+            uint32_t iconGen = DKIconAppearanceMonitor.sharedMonitor.changeCount;
+            if (!self.hasLoadedStandaloneIcon ||
+                self.lastIconAppearanceChangeCount != iconGen ||
+                fabs(self.lastStandaloneIconScale - self.backingScale) > 0.01) {
+                CGImageRef cg = DKWeatherCopyStyledAppIconCGImage(self.backingScale);
+                if (cg) {
+                    self.standaloneIconLayer.contents = (__bridge id)cg;
+                    CGImageRelease(cg);
+                }
+                self.hasLoadedStandaloneIcon = YES;
+                self.lastIconAppearanceChangeCount = iconGen;
+                self.lastStandaloneIconScale = self.backingScale;
             }
             regionStart = icX + icSz + 4.0;
         }

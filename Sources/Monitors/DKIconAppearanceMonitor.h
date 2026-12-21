@@ -41,6 +41,7 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
 @property (nonatomic, assign, readonly) uint32_t changeCount;
 @property (nonatomic, assign, readonly) CGFloat glassTintAmount;
 
+@property (nonatomic, assign, readonly) BOOL supportsSystemIconAppearance;
 @property (nonatomic, assign, readonly) BOOL isDarkIconAppearance;
 @property (nonatomic, assign, readonly) BOOL requiresGlassBackground;
 @property (nonatomic, assign, readonly) BOOL glassUsesDarkColorScheme;
@@ -61,6 +62,12 @@ typedef NS_ENUM(uint8_t, DKIconAppearanceStyle) {
 @property (nonatomic, copy, nullable) void (^onChange)(DKIconAppearanceMonitor *monitor);
 
 // Pure mapping helpers mirroring Dock.app disassembly (exposed for deterministic regression testing).
++ (BOOL)systemSupportsIconAppearance;
++ (BOOL)supportsClearIconBlendMode;
++ (nullable NSString *)compositingFilterNameForStyle:(DKIconAppearanceStyle)style
+                          supportsClearIconBlendMode:(BOOL)supportsClear;
++ (uint32_t)fallbackIconAppearanceThemeForDarkAppearance:(BOOL)dark
+                            supportsSystemIconAppearance:(BOOL)supported;
 + (DKIconAppearanceStyle)styleForIconAppearanceTheme:(uint32_t)iconAppearanceTheme
                                      appearanceTheme:(uint32_t)appearanceTheme;
 + (nullable NSColor *)resolvedColorForTintColorName:(uint32_t)tintColorName

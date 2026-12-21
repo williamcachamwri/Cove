@@ -3,6 +3,7 @@
 #import <CoreImage/CoreImage.h>
 #import <dlfcn.h>
 #import <math.h>
+#import <objc/message.h>
 #import <stdatomic.h>
 
 NSNotificationName const DKIconAppearanceDidChangeNotification = @"DKIconAppearanceDidChangeNotification";
@@ -114,28 +115,15 @@ static NSString * _Nullable DKClearIconBlendModeName(void) {
     static NSString *name = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        // kCAFilterClearIconBlendMode was introduced in macOS 27 QuartzCore; macOS 26 Tahoe
+        // uses kCAFilterScreenBlendMode instead. Do NOT probe via [CAFilter filterWithName:]
+        // because CAFilter accepts arbitrary unknown strings and returns a non-nil object.
         void *qc = dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY);
         void *sym = qc ? dlsym(qc, "kCAFilterClearIconBlendMode") : NULL;
         if (sym) {
             CFTypeRef ref = *(CFTypeRef *)sym;
             if (ref && CFGetTypeID(ref) == CFStringGetTypeID()) {
                 name = [(__bridge NSString *)ref copy];
-            }
-        }
-        if (!name) {
-            Class filterClass = NSClassFromString(@"CAFilter");
-            SEL factory = NSSelectorFromString(@"filterWithName:");
-            if ([filterClass respondsToSelector:factory]) {
-                @try {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-                    if ([filterClass performSelector:factory withObject:@"clearIconBlendMode"]) {
-                        name = @"clearIconBlendMode";
-                    }
-#pragma clang diagnostic pop
-                } @catch (__unused NSException *exception) {
-                    // Unknown filter names are not accepted on every QuartzCore release.
-                }
             }
         }
     });
@@ -289,6 +277,42 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
 
 #pragma mark - Exact Dock.app Mapping Tables (0x100169f48..0x10016ab50)
 
++ (BOOL)systemSupportsIconAppearance {
+    DKEnsureIconFrameworksLoaded();
+    return NSClassFromString(@"SLSIconAppearanceConfiguration") != Nil;
+}
+
++ (BOOL)supportsClearIconBlendMode {
+    return DKClearIconBlendModeName() != nil;
+}
+
++ (nullable NSString *)compositingFilterNameForStyle:(DKIconAppearanceStyle)style
+                          supportsClearIconBlendMode:(BOOL)supportsClear {
+    switch (style) {
+        case DKIconAppearanceStyleClearLight:
+        case DKIconAppearanceStyleClearDark:
+        case DKIconAppearanceStyleTintedLight:
+            if (supportsClear) {
+                return DKClearIconBlendModeName() ?: @"clearIconBlendMode";
+            }
+            // macOS 26 Tahoe Dock.app uses kCAFilterScreenBlendMode for Clear & Tinted glass icons.
+            return DKScreenBlendModeName();
+        case DKIconAppearanceStyleTintedDark:
+            return DKScreenBlendModeName();
+        case DKIconAppearanceStyleDefaultLight:
+        case DKIconAppearanceStyleDefaultDark:
+        default:
+            return nil;
+    }
+}
+
++ (uint32_t)fallbackIconAppearanceThemeForDarkAppearance:(BOOL)dark
+                            supportsSystemIconAppearance:(BOOL)supported {
+    // macOS 14 & 15 have no Dark/Clear/Tinted system app icon themes: icons remain standard Default Light (1).
+    if (!supported) return 1;
+    return dark ? 2 : 1;
+}
+
 + (DKIconAppearanceStyle)styleForIconAppearanceTheme:(uint32_t)iconAppearanceTheme
                                      appearanceTheme:(uint32_t)appearanceTheme {
     // Exact jump table at 0x100029d78 (Dock.app 0x100169f48..0x100169fc8):
@@ -431,6 +455,10 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
 
 #pragma mark - Computed Properties (Exact 0x10016a764..0x10016acaa)
 
+- (BOOL)supportsSystemIconAppearance {
+    return [DKIconAppearanceMonitor systemSupportsIconAppearance];
+}
+
 - (BOOL)isDarkIconAppearance {
     return (self.style & 1) != 0;
 }
@@ -451,18 +479,8 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
 }
 
 - (nullable NSString *)iconCompositingFilterName {
-    switch (self.style) {
-        case DKIconAppearanceStyleClearLight:
-        case DKIconAppearanceStyleClearDark:
-        case DKIconAppearanceStyleTintedLight:
-            return DKClearIconBlendModeName();
-        case DKIconAppearanceStyleTintedDark:
-            return DKScreenBlendModeName();
-        case DKIconAppearanceStyleDefaultLight:
-        case DKIconAppearanceStyleDefaultDark:
-        default:
-            return nil;
-    }
+    return [DKIconAppearanceMonitor compositingFilterNameForStyle:self.style
+                                       supportsClearIconBlendMode:[DKIconAppearanceMonitor supportsClearIconBlendMode]];
 }
 
 - (BOOL)allowsColorMatchingForGlassIcon {
@@ -667,7 +685,9 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     NSAppearance *app = NSApp.effectiveAppearance;
     BOOL dark = app && [[app bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
                         isEqualToString:NSAppearanceNameDarkAqua];
-    return [self applyStateWithIconAppearanceTheme:(dark ? 2 : 1)
+    uint32_t fallbackTheme = [DKIconAppearanceMonitor fallbackIconAppearanceThemeForDarkAppearance:dark
+                                                                      supportsSystemIconAppearance:self.supportsSystemIconAppearance];
+    return [self applyStateWithIconAppearanceTheme:fallbackTheme
                                      tintColorName:0
                                     otherTintColor:NULL
                                      resolvedColor:NULL
@@ -785,10 +805,13 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
         effectiveTint = folderTintColor;
     }
 
+    BOOL useLegacyDescriptor = (!self.supportsSystemIconAppearance && style == DKIconAppearanceStyleDefaultLight);
+    NSInteger legacyBgStyle = (useLegacyDescriptor && self.rawAppearanceTheme != 0) ? 1 : 0;
+
     // For clearIconBlendMode bg=1 glyphs (var=3, bg=1), app=0 and app=1 produce identical luminance
     // maps, so ClearLight, ClearDark, and TintedLight share ONE single cached CGImage per app!
-    NSInteger cacheAppVal = (bgVal == 1 && varVal == 3) ? 0 : appVal;
-    NSString *tintKey = DKColorHexKey(effectiveTint);
+    NSInteger cacheAppVal = useLegacyDescriptor ? legacyBgStyle : ((bgVal == 1 && varVal == 3) ? 0 : appVal);
+    NSString *tintKey = useLegacyDescriptor ? @"legacy" : DKColorHexKey(effectiveTint);
     NSString *cacheKey = [NSString stringWithFormat:@"%@|%ld|%g|%ld|%ld|%ld|%@",
                           path, (long)side, (double)scale, (long)cacheAppVal, (long)varVal, (long)bgVal, tintKey];
 
@@ -801,8 +824,7 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
     CGImageRef resultCG = NULL;
     Class isIconCls = NSClassFromString(@"ISIcon");
     Class descCls = NSClassFromString(@"ISImageDescriptor");
-    if ([isIconCls instancesRespondToSelector:@selector(initWithURL:)] &&
-        [isIconCls instancesRespondToSelector:@selector(imageForImageDescriptor:)] &&
+    if (isIconCls &&
         [descCls instancesRespondToSelector:@selector(setSize:)] &&
         [descCls instancesRespondToSelector:@selector(setScale:)]) {
         NSURL *url = [NSURL fileURLWithPath:path];
@@ -812,25 +834,40 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
             NSURL *resolvedURL = [url URLByResolvingSymlinksInPath];
             if (resolvedURL) url = resolvedURL;
         }
-        id<DKISIconSPI> icon = [(id<DKISIconSPI>)[isIconCls alloc] initWithURL:url];
+        // ISIcon is a class cluster: [ISIcon alloc] returns ISIconFactory, so test
+        // respondsToSelector: on the allocated/initialized object rather than
+        // [ISIcon instancesRespondToSelector:].
+        id allocIcon = [isIconCls alloc];
+        id<DKISIconSPI> icon = [allocIcon respondsToSelector:@selector(initWithURL:)]
+            ? [(id<DKISIconSPI>)allocIcon initWithURL:url]
+            : nil;
         id<DKISImageDescriptorSPI> desc = [[descCls alloc] init];
-        if (icon && desc) {
+        if (icon && desc && [icon respondsToSelector:@selector(imageForImageDescriptor:)]) {
             desc.size = CGSizeMake(side, side);
             desc.scale = scale;
-            if ([desc respondsToSelector:@selector(setAppearance:)]) {
-                desc.appearance = appVal;
-            }
-            if ([desc respondsToSelector:@selector(setAppearanceVariant:)]) {
-                desc.appearanceVariant = varVal;
-            }
-            if (bgVal != 0 && [desc respondsToSelector:@selector(setBackground:)]) {
-                desc.background = bgVal;
-            }
-            if (effectiveTint && [desc respondsToSelector:@selector(setTintColor:)]) {
-                Class ifColorCls = NSClassFromString(@"IFColor");
-                if ([ifColorCls instancesRespondToSelector:@selector(initWithCGColor:)]) {
-                    id<DKIFColorSPI> ifColor = [(id<DKIFColorSPI>)[ifColorCls alloc] initWithCGColor:effectiveTint.CGColor];
-                    if (ifColor) desc.tintColor = ifColor;
+            if (useLegacyDescriptor) {
+                // macOS 14/15 Dock.app (0x10005577c..0x1000557a4) configures ISImageDescriptor
+                // only with size, scale, and backgroundStyle (0 = light, 1 = dark).
+                SEL bgStyleSel = NSSelectorFromString(@"setBackgroundStyle:");
+                if ([desc respondsToSelector:bgStyleSel]) {
+                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(desc, bgStyleSel, legacyBgStyle);
+                }
+            } else {
+                if ([desc respondsToSelector:@selector(setAppearance:)]) {
+                    desc.appearance = appVal;
+                }
+                if ([desc respondsToSelector:@selector(setAppearanceVariant:)]) {
+                    desc.appearanceVariant = varVal;
+                }
+                if (bgVal != 0 && [desc respondsToSelector:@selector(setBackground:)]) {
+                    desc.background = bgVal;
+                }
+                if (effectiveTint && [desc respondsToSelector:@selector(setTintColor:)]) {
+                    Class ifColorCls = NSClassFromString(@"IFColor");
+                    if ([ifColorCls instancesRespondToSelector:@selector(initWithCGColor:)]) {
+                        id<DKIFColorSPI> ifColor = [(id<DKIFColorSPI>)[ifColorCls alloc] initWithCGColor:effectiveTint.CGColor];
+                        if (ifColor) desc.tintColor = ifColor;
+                    }
                 }
             }
             if ([icon respondsToSelector:@selector(prepareImagesForImageDescriptors:)]) {
@@ -951,7 +988,7 @@ static BOOL DKPathIsFolderNotBundle(NSString *path) {
 }
 
 - (void)prewarmCommonStylesInBackgroundForPaths:(NSArray<NSString *> *)paths size:(CGFloat)ptSize {
-    if (paths.count == 0) return;
+    if (paths.count == 0 || !self.supportsSystemIconAppearance) return;
     NSArray<NSString *> *uniquePaths = [[NSSet setWithArray:paths] allObjects];
     NSColor *snapFolderTint = self.folderTintColor;
     __weak typeof(self) weakSelf = self;
