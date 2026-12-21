@@ -419,7 +419,7 @@ static NSString *DKWeatherShortCityName(NSString *city) {
     self.capsuleLayer.frame = self.bounds;
     self.capsuleLayer.contentsScale = self.backingScale;
     CGFloat minDim = MIN(box.size.width, box.size.height);
-    CGFloat radius = round(DKWeatherPillClamp(minDim * 0.28, 12.0, 18.0));
+    CGFloat radius = round(MIN(minDim * 0.5, DKWeatherPillClamp(minDim * 0.28, 8.0, 18.0)));
     self.capsuleLayer.cornerRadius = radius;
     self.capsuleFrameInSuperlayer = box;
     self.capsuleCornerRadius = radius;
@@ -432,25 +432,25 @@ static NSString *DKWeatherShortCityName(NSString *city) {
     self.thermalBarLayer.opacity = (float)textReveal;
     self.thermalDotLayer.opacity = (float)textReveal;
 
-    CGFloat titleFontSz = round(DKWeatherPillClamp(minDim * 0.205, 10.0, 12.5) * 2.0) * 0.5;
-    CGFloat subFontSz = round(DKWeatherPillClamp(minDim * 0.17, 9.0, 10.5) * 2.0) * 0.5;
+    CGFloat titleFontSz = round(DKWeatherPillClamp(minDim * 0.21, 9.0, 12.5) * 2.0) * 0.5;
+    CGFloat subFontSz = round(DKWeatherPillClamp(minDim * 0.175, 8.0, 10.5) * 2.0) * 0.5;
     NSFont *subFont = [NSFont monospacedDigitSystemFontOfSize:subFontSz weight:NSFontWeightMedium];
-    CGFloat titleH = ceil(titleFontSz * 1.38);
-    CGFloat subH = ceil(subFontSz * 1.34);
+    CGFloat titleH = ceil(titleFontSz * 1.34);
+    CGFloat subH = ceil(subFontSz * 1.30);
 
     [self applyStyledPrimaryTextWithFontSize:titleFontSz];
     self.titleLayer.contentsScale = self.backingScale;
     self.subtitleLayer.contentsScale = self.backingScale;
 
     if (isHorizontal) {
-        CGFloat regionStart = 10.0;
+        CGFloat regionStart = 8.0;
         if (!self.standaloneMode && !CGRectIsEmpty(weatherTileRect)) {
             CGRect localWeather = CGRectOffset(weatherTileRect, -box.origin.x, -box.origin.y);
             regionStart = CGRectGetMaxX(localWeather) + 4.0;
             self.standaloneIconLayer.hidden = YES;
         } else {
             // Match live Dock icon optical squircle size 1:1 (macOS icons carry ~9.76% canvas padding)
-            CGFloat icSz = floor(DKWeatherPillClamp(box.size.height - 4.0, 28.0, 56.0));
+            CGFloat icSz = floor(MIN(56.0, MAX(14.0, box.size.height - 4.0)));
             CGFloat icX = 3.0;
             CGFloat icY = floor((box.size.height - icSz) * 0.5);
             self.standaloneIconLayer.hidden = NO;
@@ -472,7 +472,7 @@ static NSString *DKWeatherShortCityName(NSString *city) {
             regionStart = icX + icSz + 4.0;
         }
 
-        CGFloat rightMargin = MAX(11.0, round(inset * 1.10));
+        CGFloat rightMargin = MAX(8.0, round(inset * 1.10));
         CGFloat regionW = MAX(10.0, box.size.width - regionStart - rightMargin);
         CGRect hitRect = self.standaloneMode
             ? self.bounds
@@ -504,13 +504,18 @@ static NSString *DKWeatherShortCityName(NSString *city) {
             }
         }
         self.subtitleLayer.string = [self attributedSecondaryText:fittedSub font:subFont];
-        CGFloat stackH = titleH + 2.0 + subH;
-        CGFloat stackY = floor((box.size.height - stackH) * 0.5);
 
-        CGFloat barH = MIN(MAX(18.0, stackH + 3.0), box.size.height - 14.0);
+        BOOL showTitle = (textW >= 20.0 && box.size.height >= 16.0);
+        CGFloat stackGap = (box.size.height < 42.0) ? 1.0 : 2.0;
+        CGFloat stackH = titleH + stackGap + subH;
+        BOOL showSub = (showTitle && textW >= 24.0 && box.size.height >= 34.0 && stackH <= (box.size.height - 4.0));
+
+        CGFloat targetBarH = showSub ? (stackH + 2.0) : (titleH + 2.0);
+        CGFloat maxBarH = MAX(8.0, box.size.height - 8.0);
+        CGFloat barH = MIN(MAX(10.0, targetBarH), maxBarH);
         CGFloat barY = floor((box.size.height - barH) * 0.5);
         CGFloat barX = regionStart + 1.5;
-        self.thermalBarLayer.hidden = (textW < 24.0);
+        self.thermalBarLayer.hidden = !showTitle;
         self.thermalBarLayer.frame = CGRectMake(barX, barY, 2.5, barH);
         self.thermalBarLayer.contentsScale = self.backingScale;
 
@@ -519,7 +524,7 @@ static NSString *DKWeatherShortCityName(NSString *city) {
             double hi = MAX(self.snapshot.highTempC, self.snapshot.currentTempC);
             double frac = (hi - lo > 0.2) ? ((self.snapshot.currentTempC - lo) / (hi - lo)) : 0.5;
             frac = DKWeatherPillClamp(frac, 0.08, 0.92);
-            CGFloat dotD = 4.5;
+            CGFloat dotD = DKWeatherPillClamp(barH * 0.20, 3.0, 4.5);
             CGFloat dotCenterY = barY + barH * frac;
             self.thermalDotLayer.hidden = NO;
             self.thermalDotLayer.frame = CGRectMake(barX + 1.25 - dotD * 0.5, dotCenterY - dotD * 0.5, dotD, dotD);
@@ -530,10 +535,17 @@ static NSString *DKWeatherShortCityName(NSString *city) {
 
         self.titleLayer.alignmentMode = kCAAlignmentLeft;
         self.subtitleLayer.alignmentMode = kCAAlignmentLeft;
-        self.titleLayer.frame = CGRectMake(textX, stackY + subH + 2.0, textW, titleH);
-        self.subtitleLayer.frame = CGRectMake(textX, stackY, textW, subH);
-        self.titleLayer.hidden = (textW < 24.0);
-        self.subtitleLayer.hidden = (textW < 24.0 || box.size.height < 32.0);
+        if (showSub) {
+            CGFloat stackY = floor((box.size.height - stackH) * 0.5);
+            self.titleLayer.frame = CGRectMake(textX, stackY + subH + stackGap, textW, titleH);
+            self.subtitleLayer.frame = CGRectMake(textX, stackY, textW, subH);
+        } else {
+            CGFloat singleY = floor((box.size.height - titleH) * 0.5);
+            self.titleLayer.frame = CGRectMake(textX, singleY, textW, titleH);
+            self.subtitleLayer.frame = CGRectZero;
+        }
+        self.titleLayer.hidden = !showTitle;
+        self.subtitleLayer.hidden = !showSub;
     } else {
         // Vertical Dock adaptation (Left / Right)
         self.standaloneIconLayer.hidden = YES;
@@ -542,7 +554,7 @@ static NSString *DKWeatherShortCityName(NSString *city) {
         CGFloat regionTop = (!self.standaloneMode && !CGRectIsEmpty(weatherTileRect))
             ? (CGRectGetMinY(CGRectOffset(weatherTileRect, -box.origin.x, -box.origin.y)) - 3.0)
             : (box.size.height - 8.0);
-        CGFloat botMargin = MAX(6.0, round(inset * 0.85));
+        CGFloat botMargin = MAX(5.0, round(inset * 0.85));
         CGFloat regionH = MAX(14.0, regionTop - botMargin);
         CGRect hitRect = self.standaloneMode
             ? self.bounds
@@ -563,13 +575,21 @@ static NSString *DKWeatherShortCityName(NSString *city) {
         self.subtitleLayer.string = [self attributedSecondaryText:(self.snapshot.conditionName ?: @"Weather") font:subFont];
 
         CGFloat stackH = titleH + 2.0 + subH;
-        CGFloat stackY = floor(botMargin + (regionH - stackH) * 0.5);
+        BOOL showTitle = (regionH >= 16.0);
+        BOOL showSub = (regionH >= MAX(32.0, stackH + 4.0));
         self.titleLayer.alignmentMode = kCAAlignmentCenter;
         self.subtitleLayer.alignmentMode = kCAAlignmentCenter;
-        self.titleLayer.frame = CGRectMake(4.0, stackY + subH + 2.0, MAX(10.0, box.size.width - 8.0), titleH);
-        self.subtitleLayer.frame = CGRectMake(4.0, stackY, MAX(10.0, box.size.width - 8.0), subH);
-        self.titleLayer.hidden = (regionH < 24.0);
-        self.subtitleLayer.hidden = (regionH < 34.0);
+        if (showSub) {
+            CGFloat stackY = floor(botMargin + (regionH - stackH) * 0.5);
+            self.titleLayer.frame = CGRectMake(4.0, stackY + subH + 2.0, MAX(10.0, box.size.width - 8.0), titleH);
+            self.subtitleLayer.frame = CGRectMake(4.0, stackY, MAX(10.0, box.size.width - 8.0), subH);
+        } else {
+            CGFloat singleY = floor(botMargin + (regionH - titleH) * 0.5);
+            self.titleLayer.frame = CGRectMake(4.0, singleY, MAX(10.0, box.size.width - 8.0), titleH);
+            self.subtitleLayer.frame = CGRectZero;
+        }
+        self.titleLayer.hidden = !showTitle;
+        self.subtitleLayer.hidden = !showSub;
     }
 
     [self updateInteractionVisuals];

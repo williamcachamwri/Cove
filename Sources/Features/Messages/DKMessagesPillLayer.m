@@ -270,7 +270,7 @@ static NSString *DKShortContactName(NSString *raw) {
     self.capsuleLayer.frame = self.bounds;
     self.capsuleLayer.contentsScale = self.backingScale;
     CGFloat minDim = MIN(box.size.width, box.size.height);
-    CGFloat radius = round(DKMsgClamp(minDim * 0.28, 12.0, 18.0));
+    CGFloat radius = round(MIN(minDim * 0.5, DKMsgClamp(minDim * 0.28, 8.0, 18.0)));
     self.capsuleLayer.cornerRadius = radius;
     self.capsuleFrameInSuperlayer = box;
     self.capsuleCornerRadius = radius;
@@ -278,28 +278,29 @@ static NSString *DKShortContactName(NSString *raw) {
     NSUInteger count = MIN(self.threads.count, self.slots.count);
     CGRect localMsg = CGRectOffset(messagesTileRect, -box.origin.x, -box.origin.y);
 
-    CGFloat fontSz = round(DKMsgClamp(minDim * 0.165, 8.5, 10.0) * 2.0) * 0.5;
+    CGFloat fontSz = round(DKMsgClamp(minDim * 0.165, 8.0, 10.0) * 2.0) * 0.5;
     CGFloat nameH = ceil(fontSz * 1.25);
     NSFont *captionFont = [NSFont systemFontOfSize:fontSz weight:NSFontWeightMedium];
 
     if (isHorizontal) {
-        CGFloat rightMargin = MAX(6.0, round(inset * 0.85));
+        CGFloat rightMargin = MAX(4.0, round(inset * 0.85));
         CGFloat regionStart = CGRectGetMaxX(localMsg) + 3.0;
         CGFloat regionEnd = box.size.width - rightMargin;
         CGFloat regionW = MAX(12.0, regionEnd - regionStart);
-        CGFloat colGap = 4.0;
-        CGFloat cellW = MAX(14.0, (regionW - colGap * (CGFloat)(count > 1 ? (count - 1) : 0)) / (CGFloat)count);
+        CGFloat colGap = (box.size.height < 36.0) ? 2.5 : 4.0;
+        CGFloat cellW = MAX(12.0, (regionW - colGap * (CGFloat)(count > 1 ? (count - 1) : 0)) / (CGFloat)count);
 
-        // Strictly bound avatar diameter by BOTH vertical room (leaving space for caption) AND horizontal cell width
-        // so circles NEVER collide or overflow the capsule at any Dock size or magnification level!
-        CGFloat usableH = MAX(20.0, box.size.height - 2.0 * MAX(3.5, inset * 0.55));
-        CGFloat maxDiaFromH = usableH - nameH - 3.0;
-        CGFloat maxDiaFromW = cellW - 8.0;
-        CGFloat avatarDia = floor(DKMsgClamp(MIN(maxDiaFromH, maxDiaFromW), 18.0, 42.0));
-        CGFloat dotDia = round(DKMsgClamp(avatarDia * 0.26, 7.0, 10.5));
+        CGFloat vPad = MAX(2.0, MIN(3.5, floor(box.size.height * 0.08)));
+        CGFloat colH = MAX(10.0, box.size.height - 2.0 * vPad);
+        BOOL showName = (cellW >= 28.0 && box.size.height >= 44.0 && colH >= (nameH + 20.0));
 
-        CGFloat stackH = avatarDia + 2.0 + nameH;
-        CGFloat stackBaseY = floor((box.size.height - stackH) * 0.5);
+        // Strictly bound avatar diameter inside BOTH colH (with or without name) AND cellW
+        // so circles NEVER slice off at top/bottom or collide at any compact Dock size!
+        CGFloat maxDiaFromH = showName ? MAX(10.0, colH - nameH - 2.0) : MAX(10.0, colH - 2.0);
+        CGFloat maxDiaFromW = MAX(10.0, cellW - (showName ? 6.0 : 4.0));
+        CGFloat avatarDia = floor(MIN(42.0, MIN(maxDiaFromH, maxDiaFromW)));
+        if (avatarDia < 10.0) avatarDia = 10.0;
+        CGFloat dotDia = round(DKMsgClamp(avatarDia * 0.26, 5.5, 10.5));
 
         for (NSUInteger i = 0; i < self.slots.count; ++i) {
             DKMessagesAvatarSlot *slot = self.slots[i];
@@ -313,16 +314,24 @@ static NSString *DKShortContactName(NSString *raw) {
             slot.columnLayer.opacity = (float)itemOpacity;
 
             CGFloat colX = round(regionStart + (CGFloat)i * (cellW + colGap));
-            CGRect colFrame = CGRectMake(colX, 3.0, cellW, MAX(12.0, box.size.height - 6.0));
+            CGRect colFrame = CGRectMake(colX, vPad, cellW, colH);
             slot.columnLayer.frame = colFrame;
             slot.columnLayer.contentsScale = self.backingScale;
 
             slot.hoverBackdropLayer.frame = slot.columnLayer.bounds;
             slot.hoverBackdropLayer.contentsScale = self.backingScale;
 
-            CGFloat avY = (stackBaseY - 3.0) + nameH + 2.0;
             CGFloat avCenterX = colFrame.size.width * 0.5;
-            CGFloat avCenterY = avY + avatarDia * 0.5;
+            CGFloat avCenterY;
+            CGFloat nameY = 0.0;
+            if (showName) {
+                CGFloat stackH = avatarDia + 2.0 + nameH;
+                nameY = floor((colH - stackH) * 0.5);
+                avCenterY = nameY + nameH + 2.0 + avatarDia * 0.5;
+            } else {
+                avCenterY = colH * 0.5;
+            }
+
             CGRect avBounds = CGRectMake(0, 0, avatarDia, avatarDia);
             slot.avatarContainerLayer.bounds = avBounds;
             slot.avatarContainerLayer.position = CGPointMake(round(avCenterX), round(avCenterY));
@@ -346,19 +355,25 @@ static NSString *DKShortContactName(NSString *raw) {
             slot.nameLayer.font = (__bridge CFTypeRef)captionFont;
             slot.nameLayer.fontSize = fontSz;
             slot.nameLayer.contentsScale = self.backingScale;
-            slot.nameLayer.hidden = (cellW < 26.0 || box.size.height < 36.0);
-            slot.nameLayer.frame = CGRectMake(1.0, floor(stackBaseY - 3.0), MAX(10.0, colFrame.size.width - 2.0), nameH);
+            slot.nameLayer.hidden = !showName;
+            slot.nameLayer.frame = CGRectMake(1.0, nameY, MAX(10.0, colFrame.size.width - 2.0), nameH);
 
             slot.hitRectLocal = colFrame;
         }
     } else {
         // Vertical Dock adaptation (Left / Right)
-        CGFloat botMargin = MAX(6.0, round(inset * 0.85));
+        CGFloat botMargin = MAX(4.0, round(inset * 0.85));
         CGFloat regionTop = CGRectGetMinY(localMsg) - 3.0;
         CGFloat regionH = MAX(12.0, regionTop - botMargin);
-        CGFloat cellH = MAX(14.0, regionH / (CGFloat)count);
-        CGFloat avatarDia = floor(DKMsgClamp(MIN(box.size.width - 14.0, cellH - nameH - 6.0), 18.0, 38.0));
-        CGFloat dotDia = round(DKMsgClamp(avatarDia * 0.26, 7.0, 10.0));
+        CGFloat cellH = MAX(12.0, regionH / (CGFloat)count);
+        CGFloat hPad = MAX(2.0, MIN(3.5, floor(box.size.width * 0.08)));
+        CGFloat colW = MAX(10.0, box.size.width - 2.0 * hPad);
+        BOOL showName = (cellH >= (nameH + 22.0) && colW >= 28.0);
+        CGFloat maxDiaFromH = showName ? MAX(10.0, cellH - nameH - 4.0) : MAX(10.0, cellH - 3.0);
+        CGFloat maxDiaFromW = MAX(10.0, colW - 4.0);
+        CGFloat avatarDia = floor(MIN(38.0, MIN(maxDiaFromH, maxDiaFromW)));
+        if (avatarDia < 10.0) avatarDia = 10.0;
+        CGFloat dotDia = round(DKMsgClamp(avatarDia * 0.26, 5.5, 10.0));
 
         for (NSUInteger i = 0; i < self.slots.count; ++i) {
             DKMessagesAvatarSlot *slot = self.slots[i];
@@ -372,16 +387,24 @@ static NSString *DKShortContactName(NSString *raw) {
             slot.columnLayer.opacity = (float)itemOpacity;
 
             CGFloat cellY = round(regionTop - (CGFloat)(i + 1) * cellH);
-            CGRect colFrame = CGRectMake(3.0, cellY, MAX(12.0, box.size.width - 6.0), cellH);
+            CGRect colFrame = CGRectMake(hPad, cellY, colW, cellH);
             slot.columnLayer.frame = colFrame;
             slot.columnLayer.contentsScale = self.backingScale;
             slot.hoverBackdropLayer.frame = slot.columnLayer.bounds;
 
-            CGFloat stackH = avatarDia + 2.0 + nameH;
-            CGFloat baseY = floor((cellH - stackH) * 0.5);
+            CGFloat avCenterY;
+            CGFloat baseY = 0.0;
+            if (showName) {
+                CGFloat stackH = avatarDia + 2.0 + nameH;
+                baseY = floor((cellH - stackH) * 0.5);
+                avCenterY = baseY + nameH + 2.0 + avatarDia * 0.5;
+            } else {
+                avCenterY = cellH * 0.5;
+            }
+
             CGRect avBounds = CGRectMake(0, 0, avatarDia, avatarDia);
             slot.avatarContainerLayer.bounds = avBounds;
-            slot.avatarContainerLayer.position = CGPointMake(round(colFrame.size.width * 0.5), round(baseY + nameH + 2.0 + avatarDia * 0.5));
+            slot.avatarContainerLayer.position = CGPointMake(round(colFrame.size.width * 0.5), round(avCenterY));
             slot.avatarContainerLayer.contentsScale = self.backingScale;
 
             slot.photoLayer.frame = avBounds;
@@ -398,7 +421,7 @@ static NSString *DKShortContactName(NSString *raw) {
             slot.nameLayer.font = (__bridge CFTypeRef)captionFont;
             slot.nameLayer.fontSize = fontSz;
             slot.nameLayer.contentsScale = self.backingScale;
-            slot.nameLayer.hidden = (cellH < 32.0);
+            slot.nameLayer.hidden = !showName;
             slot.nameLayer.frame = CGRectMake(1.0, baseY, MAX(10.0, colFrame.size.width - 2.0), nameH);
 
             slot.hitRectLocal = colFrame;
