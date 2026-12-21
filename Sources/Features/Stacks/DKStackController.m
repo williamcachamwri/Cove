@@ -1471,20 +1471,33 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     };
     p.contentView = root;
 
-    NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
-    bg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    bg.material = dark ? NSVisualEffectMaterialMenu : NSVisualEffectMaterialPopover;
-    bg.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    bg.state = NSVisualEffectStateActive;
-    bg.wantsLayer = YES;
-    bg.layer.cornerRadius = 20.0;
-    bg.layer.cornerCurve = kCACornerCurveContinuous;
-    bg.layer.masksToBounds = YES;
-    bg.layer.borderWidth = 0.5;
-    bg.layer.borderColor = dark
-        ? [NSColor colorWithWhite:1.0 alpha:0.15].CGColor
-        : [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
-    [root addSubview:bg];
+    // Exact Dock.app Stack Grid backdrop per macOS era:
+    // - macOS 26/27: ECCartoucheGlassLayerController size=2 (Liquid Glass, cornerRadius = 26.0pt)
+    // - macOS 14/15: ECCartoucheBackdropLayerController (NSVisualEffectView, cornerRadius = 16.0pt)
+    if (NSClassFromString(@"NSGlassEffectView") != Nil) {
+        DKGlassFloorView *glassBg = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
+        glassBg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        glassBg.glassStyle = DKGlassStyleLiquidSquircle;
+        glassBg.darkAppearance = dark;
+        glassBg.cornerRadius = 26.0;
+        p.hasShadow = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency;
+        [root addSubview:glassBg];
+    } else {
+        NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
+        bg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        bg.material = dark ? NSVisualEffectMaterialMenu : NSVisualEffectMaterialPopover;
+        bg.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        bg.state = NSVisualEffectStateActive;
+        bg.wantsLayer = YES;
+        bg.layer.cornerRadius = 16.0;
+        bg.layer.cornerCurve = kCACornerCurveContinuous;
+        bg.layer.masksToBounds = YES;
+        bg.layer.borderWidth = 0.5;
+        bg.layer.borderColor = dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.15].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
+        [root addSubview:bg];
+    }
 
     if (self.drillStack.count > 1) {
         NSButton *backBtn = [NSButton buttonWithTitle:@"←" target:self action:@selector(drillBackClicked:)];
