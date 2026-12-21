@@ -611,6 +611,32 @@ static void testPreferencesAndModel(NSString *tempDir) {
     [model stop];
     [sharedMon refreshNow];
 
+    // Weather preferences persistence round-trip
+    prefs.showWeatherWidget = YES;
+    prefs.weatherDisplayStyle = DKWeatherDisplayStylePopover;
+    prefs.weatherTempUnit = DKWeatherTempUnitFahrenheit;
+    prefs.weatherCustomCity = @"Tokyo";
+    prefs.weatherCustomLatitude = 35.6762;
+    prefs.weatherCustomLongitude = 139.6503;
+    prefs.miniPlayerDockIndex = 2;
+    prefs.weatherPillDockIndex = 4;
+    prefs.calendarPillDockIndex = 1;
+    prefs.widgetPillOrder = @[@"miniplayer", @"weather", @"calendar"];
+    [prefs save];
+
+    DKPreferences *reloadedWeather = [[DKPreferences alloc] initWithDomain:suite];
+    [reloadedWeather load];
+    assert(reloadedWeather.showWeatherWidget == YES);
+    assert(reloadedWeather.weatherDisplayStyle == DKWeatherDisplayStylePopover);
+    assert(reloadedWeather.weatherTempUnit == DKWeatherTempUnitFahrenheit);
+    assert([reloadedWeather.weatherCustomCity isEqualToString:@"Tokyo"]);
+    assert(fabs(reloadedWeather.weatherCustomLatitude - 35.6762) < 1e-4);
+    assert(fabs(reloadedWeather.weatherCustomLongitude - 139.6503) < 1e-4);
+    assert(reloadedWeather.miniPlayerDockIndex == 2);
+    assert(reloadedWeather.weatherPillDockIndex == 4);
+    assert(reloadedWeather.calendarPillDockIndex == 1);
+    assert([reloadedWeather.widgetPillOrder.firstObject isEqualToString:@"miniplayer"]);
+
     [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
     printf("ModelAndActionsTests: ALL PASSED\n");
 }

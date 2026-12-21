@@ -429,7 +429,7 @@ int main(int argc, const char *argv[]) {
             // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 8 tabs & steps
             NSWindow *sWin = [CoveSettingsBridge.shared createForTestingWithDockController:ctrl];
             assert(sWin != nil);
-            for (NSInteger tab = 0; tab < 8; ++tab) {
+            for (NSInteger tab = 0; tab < 9; ++tab) {
                 [CoveSettingsBridge.shared selectTabIndex:tab];
             }
             NSWindow *oWin = [CoveOnboardingBridge.shared createForTestingWithDockController:ctrl];
@@ -437,11 +437,11 @@ int main(int argc, const char *argv[]) {
             assert(oWin.isMovable == YES);
             assert(oWin.isMovableByWindowBackground == YES);
             assert(oWin.contentView.mouseDownCanMoveWindow == YES);
-            [CoveOnboardingBridge.shared jumpToStepForTesting:-1]; // Welcome aurora beat
+            [CoveOnboardingBridge.shared jumpToStepForTesting:-1]; // Pure B&W Welcome aurora beat
             for (NSInteger step = 0; step < 4; ++step) {
                 [CoveOnboardingBridge.shared jumpToStepForTesting:step];
             }
-            printf("  SwiftUI Settings (8 tabs incl. Calendar) & Onboarding (Welcome + 4 draggable steps) bridge test passed\n");
+            printf("  SwiftUI Settings (9 tabs incl. Calendar & Weather) & Onboarding (B&W Welcome + 4 draggable steps) bridge test passed\n");
 
             // 11. Verify Hover Window Preview (Live Exposé strip) lifecycle & pointer bridge
             NSScreen *sc = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
@@ -1226,12 +1226,14 @@ int main(int argc, const char *argv[]) {
                 [ctrl.messagesMonitor injectTestThreads:@[]];
                 assert([model removeTile:badgeGrp] == YES);
 
-                // 25c. Feature #1: Sleep / Wake / Lock-Screen recovery lifecycle
+                // 25c. Feature #1: Sleep / Wake / Lock-Screen recovery lifecycle (incl. systemObserver idle pause)
                 [ctrl handleSystemWillSleep:nil];
                 assert(ctrl.isSystemAsleepOrLocked == YES);
+                assert(ctrl.systemObserver.isPaused == YES);
                 [ctrl handleSystemDidWake:nil];
                 assert(ctrl.isSystemAsleepOrLocked == NO);
                 [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+                assert(ctrl.systemObserver.isPaused == NO);
 
                 // 26. Regression: DKGlassStyleAppIcon foreground subview MUST sit strictly ABOVE NSGlassEffectView
                 //     (never behind CABackdropLayer), honor tintColor across Clear/Tinted Light/Dark without
@@ -1360,6 +1362,210 @@ int main(int argc, const char *argv[]) {
                     [iconMon refreshNow];
                     [model refreshAllIcons];
                     CGImageRelease(sampleIconCG);
+                }
+
+                // 27. Verify Weather engine (WMO->SF Symbol, thermal ramp, Open-Meteo JSON), Liquid Glass Pill,
+                //     1:1 Calendar Liquid Glass Popover, 4-pill responsive compression & sleep/wake pause
+                {
+                    // 27a. WeatherKit WMO mapping & thermal ramp + clean degree formatting (zero "°C" suffix)
+                    assert([[DKWeatherMonitor symbolNameForWMOCode:0 isDaylight:YES] isEqualToString:@"sun.max.fill"]);
+                    assert([[DKWeatherMonitor symbolNameForWMOCode:0 isDaylight:NO] isEqualToString:@"moon.stars.fill"]);
+                    assert([[DKWeatherMonitor symbolNameForWMOCode:2 isDaylight:YES] isEqualToString:@"cloud.sun.fill"]);
+                    assert([[DKWeatherMonitor symbolNameForWMOCode:63 isDaylight:YES] isEqualToString:@"cloud.rain.fill"]);
+                    assert([[DKWeatherMonitor symbolNameForWMOCode:95 isDaylight:YES] isEqualToString:@"cloud.bolt.rain.fill"]);
+                    assert([[DKWeatherMonitor conditionNameForWMOCode:2] isEqualToString:@"Partly Cloudy"]);
+                    assert([[DKWeatherMonitor formattedTemperatureFromCelsius:30.4 unit:DKWeatherTempUnitCelsius] isEqualToString:@"30°"]);
+                    assert([[DKWeatherMonitor formattedTemperatureFromCelsius:0.0 unit:DKWeatherTempUnitFahrenheit] isEqualToString:@"32°"]);
+                    assert(![[DKWeatherMonitor formattedTemperatureFromCelsius:30.0 unit:DKWeatherTempUnitCelsius] containsString:@"C"]);
+                    NSColor *coldC = [[DKWeatherMonitor thermalColorForCelsius:0.0] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                    NSColor *hotC = [[DKWeatherMonitor thermalColorForCelsius:36.0] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                    assert(coldC.blueComponent > coldC.redComponent);
+                    assert(hotC.redComponent > hotC.blueComponent);
+
+                    // 27b. Open-Meteo forecast JSON parser
+                    NSString *sampleJSON = @"{"
+                        "\"timezone\":\"Asia/Ho_Chi_Minh\","
+                        "\"current\":{\"time\":\"2026-12-21T14:00\",\"temperature_2m\":30.6,\"apparent_temperature\":33.2,\"relative_humidity_2m\":65,\"is_day\":1,\"weather_code\":2,\"wind_speed_10m\":12.4},"
+                        "\"hourly\":{\"time\":[\"2026-12-21T14:00\",\"2026-12-21T15:00\",\"2026-12-21T16:00\",\"2026-12-21T17:00\",\"2026-12-21T18:00\"],"
+                        "\"temperature_2m\":[30.6,31.4,30.1,28.8,27.5],\"weather_code\":[2,1,80,61,2],\"precipitation_probability\":[15,10,45,60,20],\"is_day\":[1,1,1,1,0]},"
+                        "\"daily\":{\"time\":[\"2026-12-21\",\"2026-12-22\",\"2026-12-23\",\"2026-12-24\",\"2026-12-25\"],"
+                        "\"weather_code\":[2,80,63,1,0],\"temperature_2m_max\":[33.0,32.0,30.0,33.5,34.0],\"temperature_2m_min\":[25.0,24.0,23.0,24.0,25.0],\"uv_index_max\":[7.5,6.0,5.0,8.0,9.0],\"precipitation_probability_max\":[20,55,75,10,5]}"
+                    "}";
+                    DKWeatherSnapshot *parsedW = [DKWeatherMonitor parseOpenMeteoJSON:[sampleJSON dataUsingEncoding:NSUTF8StringEncoding]
+                                                                             cityName:@"Ho Chi Minh City"
+                                                                           regionName:@"Vietnam"
+                                                                             latitude:10.8231
+                                                                            longitude:106.6297
+                                                                      usingCustomCity:NO
+                                                                        referenceDate:nil];
+                    assert(parsedW != nil);
+                    assert([parsedW.cityName isEqualToString:@"Ho Chi Minh City"]);
+                    assert(fabs(parsedW.currentTempC - 30.6) < 0.01);
+                    assert(parsedW.humidityPercent == 65);
+                    assert(parsedW.hourlyEntries.count == 5);
+                    assert(parsedW.dailyEntries.count == 5);
+                    assert(parsedW.dailyEntries.firstObject.isToday == YES);
+                    assert(fabs(parsedW.highTempC - 33.0) < 0.01);
+                    assert(fabs(parsedW.lowTempC - 25.0) < 0.01);
+
+                    // Malformed JSON fails safely without crashing
+                    assert([DKWeatherMonitor parseOpenMeteoJSON:[@"{bad" dataUsingEncoding:NSUTF8StringEncoding]
+                                                       cityName:@"Test" regionName:nil latitude:0 longitude:0 usingCustomCity:NO referenceDate:nil] == nil);
+
+                    // 27c. Inline Liquid Glass Weather Dock Pill lifecycle + hit-test + Popover mode switch
+                    prefs.showWeatherWidget = YES;
+                    prefs.weatherDisplayStyle = DKWeatherDisplayStyleInlineDock;
+                    prefs.weatherTempUnit = DKWeatherTempUnitCelsius;
+                    [ctrl.weatherMonitor injectTestSnapshot:parsedW];
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    for (int f = 0; f < 60; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert(ctrl.weatherPillRevealProgress > 0.92);
+                    assert(CGRectGetWidth(ctrl.weatherPillCurrentFrame) > 100.0);
+                    assert([ctrl.weatherPillLayer.displayedPrimaryLine isEqualToString:@"31° · Partly Cloudy"]);
+                    assert([ctrl.weatherPillLayer.displayedSecondaryLine containsString:@"Ho Chi Minh"]);
+                    assert([ctrl.weatherPillLayer containsContentHitLocalPoint:CGPointMake(CGRectGetWidth(ctrl.weatherPillLayer.bounds) * 0.75,
+                                                                                           CGRectGetHeight(ctrl.weatherPillLayer.bounds) * 0.5)] == YES);
+
+                    // 27c2. Equal vertical height between Mini Player & Weather Pill + movable Dock pill repositioning
+                    DKNowPlayingSnapshot *mpAlignSnap = [[DKNowPlayingSnapshot alloc] init];
+                    mpAlignSnap.title = @"Height Check";
+                    mpAlignSnap.artist = @"Cove";
+                    mpAlignSnap.playing = YES;
+                    mpAlignSnap.playbackRate = 1.0;
+                    [ctrl.nowPlayingMonitor injectTestSnapshot:mpAlignSnap direction:1];
+                    for (int f = 0; f < 60; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                        [ctrl relayoutImmediate];
+                    }
+                    CGFloat wCapH = CGRectGetHeight(ctrl.weatherPillLayer.capsuleFrameInSuperlayer);
+                    CGFloat mpCardH = CGRectGetHeight(ctrl.miniPlayerLayer.cardFrameInSuperlayer);
+                    assert(wCapH > 30.0 && mpCardH > 30.0);
+                    assert(fabs(wCapH - mpCardH) < 1.5);
+
+                    // Adjacent pills (Weather + Mini Player at default pre-separator slot) must never touch or fuse
+                    CGRect wAdjCap = ctrl.weatherPillLayer.capsuleFrameInSuperlayer;
+                    CGRect mpAdjCard = ctrl.miniPlayerLayer.cardFrameInSuperlayer;
+                    CGFloat wMpGap = CGRectGetMinX(mpAdjCard) - CGRectGetMaxX(wAdjCap);
+                    assert(wMpGap >= 7.0);
+
+                    // Adjacent Calendar + Weather + Mini Player all maintain strict positive separation
+                    prefs.showCalendarWidget = YES;
+                    prefs.calendarDisplayStyle = DKCalendarDisplayStyleInlineDock;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    for (int f = 0; f < 50; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                        [ctrl relayoutImmediate];
+                    }
+                    CGRect calAdjCap = ctrl.calendarPillLayer.capsuleFrameInSuperlayer;
+                    wAdjCap = ctrl.weatherPillLayer.capsuleFrameInSuperlayer;
+                    mpAdjCard = ctrl.miniPlayerLayer.cardFrameInSuperlayer;
+                    assert(!CGRectIntersectsRect(calAdjCap, wAdjCap));
+                    assert(!CGRectIntersectsRect(wAdjCap, mpAdjCard));
+                    if (CGRectGetMaxX(calAdjCap) <= CGRectGetMinX(wAdjCap) + 2.0) {
+                        assert((CGRectGetMinX(wAdjCap) - CGRectGetMaxX(calAdjCap)) >= 6.0);
+                    }
+                    prefs.calendarDisplayStyle = DKCalendarDisplayStylePopover;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+
+                    // Dynamic text-fit width prevents trailing truncation on multi-digit negative temps & longer cities
+                    DKWeatherSnapshot *shortCitySnap = [[DKWeatherSnapshot alloc] init];
+                    shortCitySnap.cityName = @"Tokyo";
+                    shortCitySnap.currentTempC = 18.0;
+                    shortCitySnap.highTempC = 20.0;
+                    shortCitySnap.lowTempC = 12.0;
+                    shortCitySnap.conditionName = @"Clear";
+                    shortCitySnap.precipitationProbability = 0;
+                    DKWeatherPillLayer *measurePill = [[DKWeatherPillLayer alloc] init];
+                    measurePill.tempUnit = DKWeatherTempUnitCelsius;
+                    measurePill.snapshot = shortCitySnap;
+                    CGFloat tokyoW = [measurePill preferredHorizontalWidthForTileSize:60.0 tileInset:2.0 standalone:YES];
+
+                    DKWeatherSnapshot *chongqingSnap = [[DKWeatherSnapshot alloc] init];
+                    chongqingSnap.cityName = @"Chongqing";
+                    chongqingSnap.currentTempC = -10.0;
+                    chongqingSnap.highTempC = -10.0;
+                    chongqingSnap.lowTempC = -17.0;
+                    chongqingSnap.conditionName = @"Clear";
+                    chongqingSnap.precipitationProbability = 0;
+                    measurePill.snapshot = chongqingSnap;
+                    CGFloat chongqingW = [measurePill preferredHorizontalWidthForTileSize:60.0 tileInset:2.0 standalone:YES];
+                    assert(chongqingW > tokyoW + 10.0);
+                    measurePill.standaloneMode = YES;
+                    measurePill.revealProgress = 1.0;
+                    [measurePill layoutForPillRect:CGRectMake(0, 0, chongqingW, 60.0)
+                                  weatherTileFrame:CGRectZero
+                                         tileInset:2.0
+                                       orientation:DKOrientationBottom
+                                    darkAppearance:YES
+                                             scale:2.0];
+                    assert([measurePill.displayedSecondaryLine isEqualToString:@"Chongqing · H:-10° L:-17°"]);
+
+                    // Reposition Mini Player to index 1 (left of Weather at index 3) -> verify actual screen X ordering
+                    assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:1] == YES);
+                    assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:3] == YES);
+                    assert(CGRectGetMinX(ctrl.miniPlayerCurrentFrame) < CGRectGetMinX(ctrl.weatherPillCurrentFrame));
+                    // Swap to right side -> Weather now left of Mini Player
+                    assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:1] == YES);
+                    assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:3] == YES);
+                    assert(CGRectGetMinX(ctrl.weatherPillCurrentFrame) < CGRectGetMinX(ctrl.miniPlayerCurrentFrame));
+                    // Reset pill indices and clear test Now Playing snapshot
+                    assert([ctrl moveWidgetPillWithKey:@"miniplayer" toDockIndex:-1] == YES);
+                    assert([ctrl moveWidgetPillWithKey:@"weather" toDockIndex:-1] == YES);
+                    ctrl.miniPlayerEmptyGraceDelay = 0.05;
+                    [ctrl.nowPlayingMonitor injectTestSnapshot:nil direction:1];
+                    for (int f = 0; f < 40; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                        [ctrl relayoutImmediate];
+                    }
+
+                    // 27d. 1:1 Calendar Liquid Glass Weather Popover (DKGlassStyleLiquidSquircle + pointer bridge)
+                    [ctrl presentWeatherPeekForTile:nil];
+                    assert(ctrl.weatherPeekController.isVisible == YES);
+                    assert(ctrl.weatherPeekController.glassStyle == DKGlassStyleLiquidSquircle);
+                    NSRect wpFrame = ctrl.weatherPeekController.panelFrame;
+                    assert(wpFrame.size.width >= 440.0 && wpFrame.size.height >= 230.0);
+                    assert([ctrl.weatherPeekController containsOrBridgesScreenPoint:NSMakePoint(NSMidX(wpFrame), NSMidY(wpFrame))] == YES);
+                    [ctrl.weatherPeekController dismissAnimated:NO];
+                    assert(ctrl.weatherPeekController.isVisible == NO);
+
+                    // 27e. Switching to Popover mode smoothly collapses inline Weather Pill
+                    prefs.weatherDisplayStyle = DKWeatherDisplayStylePopover;
+                    [ctrl actionsDidChangeDockPreferences:ctrl.actions];
+                    for (int f = 0; f < 70; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+                        [ctrl relayoutImmediate];
+                    }
+                    assert(ctrl.weatherPillRevealProgress < 0.05);
+
+                    // 27f. 4-pill responsive compression (Mini Player + Messages + Calendar + Weather)
+                    float w4MP = 0.0f, w4Msg = 0.0f, w4Cal = 0.0f, w4W = 0.0f;
+                    [DKDockBarController computeResponsivePillScalesForScreenPrimary:1280.0
+                                                                     desiredTileSize:56.0f
+                                                                       baseTileUnits:22.0f
+                                                                         orientation:DKOrientationBottom
+                                                                   includeMiniPlayer:YES
+                                                                 includeMessagesPill:YES
+                                                                      msgAvatarCount:2
+                                                                 includeCalendarPill:YES
+                                                              calendarPillStandalone:YES
+                                                                  includeWeatherPill:YES
+                                                               weatherPillStandalone:YES
+                                                                          outMPScale:&w4MP
+                                                                         outMsgScale:&w4Msg
+                                                                         outCalScale:&w4Cal
+                                                                     outWeatherScale:&w4W];
+                    assert(w4W < (DK_WEATHER_PILL_SCALE_H + 0.95f) && w4W >= 2.39f);
+
+                    // 27g. Sleep pauses weatherMonitor cleanly
+                    [ctrl handleSystemWillSleep:nil];
+                    assert(ctrl.weatherMonitor.isPaused == YES);
+                    [ctrl handleSystemDidWake:nil];
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+                    [ctrl.weatherMonitor injectTestSnapshot:nil];
+                    printf("  Weather engine (Open-Meteo/WMO/thermal), Liquid Glass Pill, 2-column Popover & 4-pill compression tests passed\n");
                 }
 
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");
