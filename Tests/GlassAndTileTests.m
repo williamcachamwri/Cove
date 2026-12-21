@@ -15,6 +15,28 @@
 
 @interface DKWeatherPillLayer (TestInspection)
 @property (nonatomic, strong, readonly) CALayer *standaloneIconLayer;
+@property (nonatomic, strong, readonly) CATextLayer *titleLayer;
+@property (nonatomic, strong, readonly) CATextLayer *subtitleLayer;
+@end
+
+@interface DKCalendarPillLayer (TestInspection)
+@property (nonatomic, strong, readonly) CATextLayer *titleLayer;
+@property (nonatomic, strong, readonly) CATextLayer *subtitleLayer;
+@property (nonatomic, strong, readonly) CALayer *accentBarLayer;
+@end
+
+@interface DKMessagesPillLayer (TestInspection)
+@property (nonatomic, strong, readonly) NSArray *slots;
+@end
+
+@interface DKMiniPlayerLayer (TestInspection)
+@property (nonatomic, strong, readonly) CALayer *artworkContainer;
+@property (nonatomic, strong, readonly) CALayer *marqueeClipLayer;
+@property (nonatomic, strong, readonly) CATextLayer *timeLabelLayer;
+@property (nonatomic, strong, readonly) CALayer *prevBgLayer;
+@property (nonatomic, strong, readonly) CALayer *playBgLayer;
+@property (nonatomic, strong, readonly) CALayer *nextBgLayer;
+@property (nonatomic, strong, readonly) CALayer *likeBgLayer;
 @end
 
 @interface DKDockBarController (TooltipTestInspection)
@@ -1818,6 +1840,232 @@ int main(int argc, const char *argv[]) {
                     [NSFileManager.defaultManager removeItemAtPath:gridTmp error:nil];
 
                     printf("  macOS 14-27 parity tests passed (Dark Glass Floor, tooltips, Stack Grid r=26, multiplyColor press, separator span)\n");
+                }
+
+                // 29. Verify exact Dock.app resize bounds (28pt standard / 40pt inline-pill floor, screen-fit ceiling,
+                //     Option-drag 16pt snap) AND compact inline pill non-overflow / non-overlap invariants
+                {
+                    // 29a. Dock separator resize bounds & Option-drag 16pt snapping
+                    assert(fabsf([DKDockBarController minimumInteractiveTileSizeWithInlinePills:NO] - 28.0f) < 0.01f);
+                    assert(fabsf([DKDockBarController minimumInteractiveTileSizeWithInlinePills:YES] - 40.0f) < 0.01f);
+
+                    float clampedNoPills = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:16.0f
+                                                                                            hasInlinePills:NO
+                                                                                             screenPrimary:1512.0
+                                                                                                totalUnits:14.0f
+                                                                                               modernGlass:YES
+                                                                                                optionHeld:NO];
+                    assert(fabsf(clampedNoPills - 28.0f) < 0.01f);
+
+                    float clampedWithPills = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:16.0f
+                                                                                              hasInlinePills:YES
+                                                                                               screenPrimary:1512.0
+                                                                                                  totalUnits:18.0f
+                                                                                                 modernGlass:YES
+                                                                                                  optionHeld:NO];
+                    assert(fabsf(clampedWithPills - 40.0f) < 0.01f);
+
+                    // Screen-fit upper bound on a crowded 1280pt screen (30 units)
+                    float maxFit1280 = [DKDockBarController maximumFitTileSizeForScreenPrimary:1280.0
+                                                                                    totalUnits:30.0f
+                                                                                   modernGlass:YES];
+                    assert(maxFit1280 >= 28.0f && maxFit1280 < 50.0f);
+                    float clampedBig = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:128.0f
+                                                                                        hasInlinePills:YES
+                                                                                         screenPrimary:1280.0
+                                                                                            totalUnits:30.0f
+                                                                                           modernGlass:YES
+                                                                                            optionHeld:NO];
+                    assert(fabsf(clampedBig - maxFit1280) < 0.01f);
+
+                    // Option-drag snaps cleanly to 16pt multiples within [effMin, effMax]
+                    float snapped58 = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:58.0f
+                                                                                       hasInlinePills:YES
+                                                                                        screenPrimary:1920.0
+                                                                                           totalUnits:16.0f
+                                                                                          modernGlass:YES
+                                                                                           optionHeld:YES];
+                    assert(fabsf(snapped58 - 48.0f) < 0.01f);
+                    float snapped72 = [DKDockBarController clampedInteractiveResizeTileSizeForRawSize:72.0f
+                                                                                       hasInlinePills:YES
+                                                                                        screenPrimary:1920.0
+                                                                                           totalUnits:16.0f
+                                                                                          modernGlass:YES
+                                                                                           optionHeld:YES];
+                    assert(fabsf(snapped72 - 64.0f) < 0.01f);
+
+                    // 29b. Compact DKMessagesPillLayer non-overflow invariants (26pt, 34pt, 44pt, 56pt)
+                    DKMessagesPillLayer *msgCompact = [[DKMessagesPillLayer alloc] init];
+                    msgCompact.revealProgress = 1.0;
+                    NSMutableArray<DKUnreadMessageThread *> *threeThreads = [NSMutableArray array];
+                    for (NSInteger ti = 0; ti < 3; ++ti) {
+                        DKUnreadMessageThread *th = [[DKUnreadMessageThread alloc] init];
+                        th.chatGUID = [NSString stringWithFormat:@"iMessage;-;chat-%ld", (long)ti];
+                        th.handleID = [NSString stringWithFormat:@"alex%ld@example.com", (long)ti];
+                        th.displayName = [NSString stringWithFormat:@"Alex %ld", (long)ti];
+                        th.previewText = @"Hello";
+                        th.unreadCount = 1;
+                        th.avatarImage = calIcon;
+                        [threeThreads addObject:th];
+                    }
+                    msgCompact.threads = threeThreads;
+                    CGFloat testHeights[] = { 26.0, 34.0, 44.0, 56.0 };
+                    for (size_t hi = 0; hi < 4; ++hi) {
+                        CGFloat h = testHeights[hi];
+                        CGRect tileR = CGRectMake(0.0, 0.0, h, h);
+                        CGRect pillR = CGRectMake(0.0, 0.0, h * 4.0, h);
+                        [msgCompact layoutForPillRect:pillR
+                                    messagesTileFrame:tileR
+                                            tileInset:2.0
+                                          orientation:DKOrientationBottom
+                                       darkAppearance:YES
+                                                scale:2.0];
+                        for (NSInteger si = 0; si < 3; ++si) {
+                            id slotObj = msgCompact.slots[(NSUInteger)si];
+                            CALayer *col = [slotObj valueForKey:@"columnLayer"];
+                            CALayer *av = [slotObj valueForKey:@"avatarContainerLayer"];
+                            CATextLayer *nm = [slotObj valueForKey:@"nameLayer"];
+                            assert(col.hidden == NO);
+                            CGFloat colH = CGRectGetHeight(col.frame);
+                            assert(CGRectGetMinY(av.frame) >= -0.25);
+                            assert(CGRectGetMaxY(av.frame) <= colH + 0.25);
+                            if (h < 40.0) {
+                                assert(nm.hidden == YES);
+                            } else if (h >= 50.0) {
+                                assert(nm.hidden == NO);
+                                assert(CGRectGetMinY(nm.frame) >= -0.25);
+                                assert(CGRectGetMaxY(nm.frame) <= CGRectGetMinY(av.frame) + 0.5);
+                            }
+                        }
+                    }
+
+                    // 29c. Compact DKMiniPlayerLayer non-overflow & zero title/button overlap (26pt, 34pt, 44pt, 56pt)
+                    DKMiniPlayerLayer *mpCompact = [[DKMiniPlayerLayer alloc] init];
+                    mpCompact.revealProgress = 1.0;
+                    DKNowPlayingSnapshot *mpSnap = [[DKNowPlayingSnapshot alloc] init];
+                    mpSnap.title = @"#记事本陈慧琳 Classic Mix";
+                    mpSnap.artist = @"WXM";
+                    mpSnap.playing = YES;
+                    mpSnap.duration = 210.0;
+                    mpSnap.elapsedTime = 64.0;
+                    mpSnap.playbackRate = 1.0;
+                    mpSnap.artworkImage = calIcon;
+                    [mpCompact applySnapshot:mpSnap trackChanged:YES direction:0 animated:NO];
+                    for (size_t hi = 0; hi < 4; ++hi) {
+                        CGFloat h = testHeights[hi];
+                        CGRect cardR = CGRectMake(0.0, 0.0, MAX(120.0, h * 3.1), h);
+                        [mpCompact layoutForCardRect:cardR
+                                           tileInset:2.0
+                                         orientation:DKOrientationBottom
+                                      darkAppearance:YES
+                                               scale:2.0];
+                        CGFloat fullH = CGRectGetHeight(mpCompact.bounds);
+                        assert(CGRectGetMinY(mpCompact.artworkContainer.frame) >= -0.25);
+                        assert(CGRectGetMaxY(mpCompact.artworkContainer.frame) <= fullH + 0.25);
+                        assert(mpCompact.playBgLayer.hidden == NO);
+                        assert(CGRectGetMinY(mpCompact.playBgLayer.frame) >= -0.25);
+                        assert(CGRectGetMaxY(mpCompact.playBgLayer.frame) <= fullH + 0.25);
+                        if (fullH < 42.0) {
+                            // Ultra-compact single-row mode: controls sit strictly to the right of title, no timestamp
+                            assert(mpCompact.timeLabelLayer.hidden == YES);
+                            assert(!CGRectIntersectsRect(mpCompact.marqueeClipLayer.frame, mpCompact.playBgLayer.frame));
+                            if (!mpCompact.prevBgLayer.hidden) {
+                                assert(!CGRectIntersectsRect(mpCompact.marqueeClipLayer.frame, mpCompact.prevBgLayer.frame));
+                            }
+                            if (!mpCompact.nextBgLayer.hidden) {
+                                assert(!CGRectIntersectsRect(mpCompact.marqueeClipLayer.frame, mpCompact.nextBgLayer.frame));
+                            }
+                        } else {
+                            // Standard 2-row mode: controls strictly below marquee title, zero overlap!
+                            assert(CGRectGetMaxY(mpCompact.playBgLayer.frame) <= CGRectGetMinY(mpCompact.marqueeClipLayer.frame) + 0.5);
+                            assert(CGRectGetMaxY(mpCompact.marqueeClipLayer.frame) <= fullH + 0.25);
+                        }
+                    }
+
+                    // 29d. Compact DKCalendarPillLayer & DKWeatherPillLayer geometry + real pixel rasterization check
+                    DKCalendarPillLayer *calCompact = [[DKCalendarPillLayer alloc] init];
+                    calCompact.revealProgress = 1.0;
+                    calCompact.hasCalendarAccess = YES;
+                    calCompact.referenceDate = NSDate.date;
+                    DKCalendarEventSummary *ev = [[DKCalendarEventSummary alloc] init];
+                    ev.title = @"Aviation Law";
+                    ev.startDate = [NSDate dateWithTimeIntervalSinceNow:1800.0];
+                    ev.endDate = [NSDate dateWithTimeIntervalSinceNow:5400.0];
+                    ev.calendarColor = NSColor.systemBlueColor;
+                    calCompact.todayEvents = @[ev];
+
+                    DKWeatherPillLayer *wCompact = [[DKWeatherPillLayer alloc] init];
+                    wCompact.revealProgress = 1.0;
+                    DKWeatherSnapshot *wSnap = [[DKWeatherSnapshot alloc] init];
+                    wSnap.cityName = @"Ho Chi Minh";
+                    wSnap.currentTempC = 29.0;
+                    wSnap.conditionName = @"Partly Cloudy";
+                    wSnap.lowTempC = 25.0;
+                    wSnap.highTempC = 33.0;
+                    wCompact.snapshot = wSnap;
+
+                    for (size_t hi = 0; hi < 4; ++hi) {
+                        CGFloat h = testHeights[hi];
+                        CGRect tileR = CGRectMake(0.0, 0.0, h, h);
+                        CGRect pillR = CGRectMake(0.0, 0.0, MAX(120.0, h * 3.1), h);
+                        [calCompact layoutForPillRect:pillR
+                                    calendarTileFrame:tileR
+                                            tileInset:2.0
+                                          orientation:DKOrientationBottom
+                                       darkAppearance:YES
+                                                scale:2.0];
+                        CGFloat calH = CGRectGetHeight(calCompact.bounds);
+                        assert(calCompact.titleLayer.hidden == NO);
+                        assert(CGRectGetMinY(calCompact.titleLayer.frame) >= -0.25);
+                        assert(CGRectGetMaxY(calCompact.titleLayer.frame) <= calH + 0.25);
+                        if (!calCompact.subtitleLayer.hidden) {
+                            assert(CGRectGetMinY(calCompact.subtitleLayer.frame) >= -0.25);
+                            assert(CGRectGetMaxY(calCompact.subtitleLayer.frame) <= CGRectGetMinY(calCompact.titleLayer.frame) + 0.5);
+                        }
+
+                        // Rasterize DKCalendarPillLayer into an offscreen bitmap to prove white text pixels draw!
+                        if (hi == 1 || hi == 2) {
+                            size_t bw = (size_t)ceil(CGRectGetWidth(calCompact.bounds) * 2.0);
+                            size_t bh = (size_t)ceil(CGRectGetHeight(calCompact.bounds) * 2.0);
+                            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+                            CGContextRef ctx = CGBitmapContextCreate(NULL, bw, bh, 8, bw * 4, cs,
+                                                                     kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                            CGColorSpaceRelease(cs);
+                            assert(ctx != NULL);
+                            CGContextScaleCTM(ctx, 2.0, 2.0);
+                            [calCompact renderInContext:ctx];
+                            const uint8_t *px = (const uint8_t *)CGBitmapContextGetData(ctx);
+                            size_t brightTextPx = 0;
+                            size_t startX = (size_t)MAX(0.0, floor(CGRectGetMinX(calCompact.titleLayer.frame) * 2.0));
+                            for (size_t y = 0; y < bh; ++y) {
+                                for (size_t x = startX; x < bw; ++x) {
+                                    const uint8_t *p = px + (y * bw + x) * 4;
+                                    if (p[3] > 60 && ((int)p[0] + (int)p[1] + (int)p[2]) > 360) {
+                                        brightTextPx++;
+                                    }
+                                }
+                            }
+                            CGContextRelease(ctx);
+                            assert(brightTextPx > 25);
+                        }
+
+                        [wCompact layoutForPillRect:pillR
+                                   weatherTileFrame:tileR
+                                          tileInset:2.0
+                                        orientation:DKOrientationBottom
+                                     darkAppearance:YES
+                                              scale:2.0];
+                        CGFloat wH = CGRectGetHeight(wCompact.bounds);
+                        assert(wCompact.titleLayer.hidden == NO);
+                        assert(CGRectGetMinY(wCompact.titleLayer.frame) >= -0.25);
+                        assert(CGRectGetMaxY(wCompact.titleLayer.frame) <= wH + 0.25);
+                        if (!wCompact.subtitleLayer.hidden) {
+                            assert(CGRectGetMinY(wCompact.subtitleLayer.frame) >= -0.25);
+                            assert(CGRectGetMaxY(wCompact.subtitleLayer.frame) <= CGRectGetMinY(wCompact.titleLayer.frame) + 0.5);
+                        }
+                    }
+
+                    printf("  Dock resize bounds (28/40pt floor, screen-fit, Option 16pt snap) & compact inline pill non-overflow/raster tests passed\n");
                 }
 
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");
