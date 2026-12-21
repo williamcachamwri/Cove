@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-21
+
+### Features
+- upgrade dock notch with elongating sun rays and live activities (2c990e2)
+- auto-swoosh to app space when clicking dock icons (a57d284)
+- support trashing dropped files and block trash app groups (cd4a725)
+
+### Bug Fixes
+- detect trash full and empty state in realtime across macOS 14 to 27 (6482cfc)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.9] - 2026-12-21
 
 ### Features
