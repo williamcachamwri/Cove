@@ -33,6 +33,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)presentEmptyDropZone;
 - (void)dismissAnimated:(BOOL)animated;
 
+// Drop Shelf 2.0 instant offline file actions (also callable directly for unit tests)
++ (BOOL)isImageURL:(NSURL *)url;
++ (BOOL)isPDFOrImageURL:(NSURL *)url;
+- (void)airDropURLs:(NSArray<NSURL *> *)urls;
+- (void)archiveURLsToZIP:(NSArray<NSURL *> *)urls completion:(nullable void (^)(NSURL * _Nullable zipURL))completion;
+- (void)removeBackgroundForImageURL:(NSURL *)imageURL completion:(nullable void (^)(NSURL * _Nullable pngURL))completion;
+- (void)mergeURLsIntoPDF:(NSArray<NSURL *> *)urls completion:(nullable void (^)(NSURL * _Nullable pdfURL))completion;
+- (void)copyFilePathsToPasteboard:(NSArray<NSURL *> *)urls;
+- (BOOL)copyImageURLToPasteboard:(NSURL *)imageURL;
+
 @end
 
 NS_ASSUME_NONNULL_END

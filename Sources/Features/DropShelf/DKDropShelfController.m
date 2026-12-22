@@ -1,7 +1,11 @@
 #import "DKDropShelfController.h"
 #import "DKGlassFloorView.h"
+#import <CoreImage/CoreImage.h>
+#import <PDFKit/PDFKit.h>
+#import <Quartz/Quartz.h>
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
 #import <QuartzCore/QuartzCore.h>
+#import <Vision/Vision.h>
 
 static NSImage *DKDropShelfRenderedThumbnail(NSURL *url, NSImage * _Nullable rawThumb) {
     NSImage *src = rawThumb ?: [NSWorkspace.sharedWorkspace iconForFile:url.path];
@@ -38,6 +42,10 @@ static void DKDropShelfFetchQuickLookThumbnail(NSURL *url, CGFloat ptSize, void 
 @property (nonatomic, strong) NSButton *removeButton;
 @property (nonatomic, assign) NSPoint mouseDownPt;
 @property (nonatomic, assign) BOOL dragStarted;
+@property (nonatomic, assign) BOOL selected;
+@property (nonatomic, copy, nullable) void (^onHover)(NSURL * _Nullable url, BOOL entering);
+@property (nonatomic, copy, nullable) void (^onSelect)(NSURL *url, NSEventModifierFlags mods);
+@property (nonatomic, copy, nullable) NSMenu * _Nullable (^onContextMenu)(NSURL *url);
 @property (nonatomic, copy, nullable) void (^onRemove)(NSURL *url);
 @property (nonatomic, copy, nullable) void (^onDragBegan)(void);
 @property (nonatomic, copy, nullable) void (^onDragEnded)(NSURL *url, BOOL succeeded);
@@ -122,32 +130,65 @@ static const CGFloat kDKShelfChipH = 84.0;
     if (self.onRemove) self.onRemove(self.fileURL);
 }
 
+- (void)refreshSelectionVisual {
+    if (self.selected) {
+        self.hoverBg.layer.backgroundColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.22].CGColor;
+        self.hoverBg.layer.borderWidth = 1.0;
+        self.hoverBg.layer.borderColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.75].CGColor;
+    } else {
+        self.hoverBg.layer.backgroundColor = NSColor.clearColor.CGColor;
+        self.hoverBg.layer.borderWidth = 0.0;
+        self.hoverBg.layer.borderColor = NSColor.clearColor.CGColor;
+    }
+}
+
+- (void)setSelected:(BOOL)selected {
+    if (_selected == selected) return;
+    _selected = selected;
+    [self refreshSelectionVisual];
+}
+
 - (void)mouseEntered:(NSEvent *)event {
     (void)event;
-    self.hoverBg.layer.backgroundColor = self.dark
-        ? [NSColor colorWithWhite:1.0 alpha:0.12].CGColor
-        : [NSColor colorWithWhite:0.0 alpha:0.07].CGColor;
+    if (!self.selected) {
+        self.hoverBg.layer.backgroundColor = self.dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.12].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.07].CGColor;
+    }
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
         ctx.duration = 0.12;
         self.removeButton.animator.alphaValue = 1.0;
     }];
+    if (self.onHover) self.onHover(self.fileURL, YES);
 }
 
 - (void)mouseExited:(NSEvent *)event {
     (void)event;
-    self.hoverBg.layer.backgroundColor = NSColor.clearColor.CGColor;
+    [self refreshSelectionVisual];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
         ctx.duration = 0.12;
         self.removeButton.animator.alphaValue = 0.0;
     }];
+    if (self.onHover) self.onHover(self.fileURL, NO);
 }
 
 - (void)mouseDown:(NSEvent *)event {
     self.mouseDownPt = event.locationInWindow;
     self.dragStarted = NO;
+    if (self.onSelect) {
+        self.onSelect(self.fileURL, event.modifierFlags);
+    }
     if (event.clickCount == 2) {
         [NSWorkspace.sharedWorkspace openURL:self.fileURL];
     }
+}
+
+- (nullable NSMenu *)menuForEvent:(NSEvent *)event {
+    (void)event;
+    if (self.onContextMenu) {
+        return self.onContextMenu(self.fileURL);
+    }
+    return nil;
 }
 
 - (void)mouseDragged:(NSEvent *)event {
@@ -380,17 +421,23 @@ static const CGFloat kDKShelfChipH = 84.0;
 
 #pragma mark - DKDropShelfController
 
-@interface DKDropShelfController ()
+@interface DKDropShelfController () <QLPreviewPanelDataSource, QLPreviewPanelDelegate>
 @property (nonatomic, assign, readwrite, getter=isVisible) BOOL visible;
 @property (nonatomic, strong) NSMutableArray<NSURL *> *items;
+@property (nonatomic, strong) NSMutableOrderedSet<NSURL *> *selectedItems;
+@property (nonatomic, strong, nullable) NSURL *hoveredItemURL;
 @property (nonatomic, strong, nullable) NSPanel *panel;
 @property (nonatomic, strong, nullable) NSTimer *dragPollTimer;
 @property (nonatomic, strong, nullable) id globalDragMonitor;
+@property (nonatomic, strong, nullable) id localKeyMonitor;
+@property (nonatomic, strong) dispatch_queue_t actionQueue;
 @property (nonatomic, assign) BOOL monitoring;
 @property (nonatomic, assign) NSInteger lastDragPasteboardChangeCount;
 @property (nonatomic, assign) BOOL activeExternalFileDrag;
 @property (nonatomic, assign) BOOL internalDragInProgress;
 @property (nonatomic, assign) BOOL pointerHoveringDropZone;
+@property (nonatomic, assign) BOOL ownsQuickLookPanel;
+@property (nonatomic, strong, nullable) NSURL *quickLookURL;
 @end
 
 @implementation DKDropShelfController
@@ -400,9 +447,489 @@ static const CGFloat kDKShelfChipH = 84.0;
     if (self) {
         _enabled = YES;
         _items = [NSMutableArray array];
+        _selectedItems = [NSMutableOrderedSet orderedSet];
+        _actionQueue = dispatch_queue_create("com.william.cove.dropshelf.actions", DISPATCH_QUEUE_SERIAL);
         _lastDragPasteboardChangeCount = -1;
     }
     return self;
+}
+
++ (BOOL)isImageURL:(NSURL *)url {
+    if (!url.isFileURL) return NO;
+    NSString *ext = url.pathExtension.lowercaseString;
+    static NSSet<NSString *> *imgExts = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        imgExts = [NSSet setWithArray:@[@"png", @"jpg", @"jpeg", @"heic", @"heif", @"tiff", @"tif", @"webp", @"bmp", @"gif"]];
+    });
+    return [imgExts containsObject:ext];
+}
+
++ (BOOL)isPDFOrImageURL:(NSURL *)url {
+    if (!url.isFileURL) return NO;
+    if ([url.pathExtension.lowercaseString isEqualToString:@"pdf"]) return YES;
+    return [self isImageURL:url];
+}
+
++ (NSString *)scratchDirectoryPath {
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"CoveDropShelf"];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return dir;
+}
+
+- (NSArray<NSURL *> *)effectiveActionTargetURLsForContextURL:(nullable NSURL *)contextURL {
+    if (contextURL && [self.selectedItems containsObject:contextURL] && self.selectedItems.count > 0) {
+        return [self.selectedItems.array copy];
+    }
+    if (contextURL) {
+        return @[contextURL];
+    }
+    if (self.selectedItems.count > 0) {
+        return [self.selectedItems.array copy];
+    }
+    return [self.items copy];
+}
+
+#pragma mark - QuickLook (Space) Preview
+
+- (nullable NSURL *)activeQuickLookCandidateURL {
+    if (self.hoveredItemURL && self.hoveredItemURL.isFileURL) return self.hoveredItemURL;
+    if (self.selectedItems.count > 0) return self.selectedItems.firstObject;
+    return self.items.firstObject;
+}
+
+- (void)closeQuickLookIfOwned {
+    if (!self.ownsQuickLookPanel) return;
+    self.ownsQuickLookPanel = NO;
+    self.quickLookURL = nil;
+    if ([QLPreviewPanel sharedPreviewPanelExists]) {
+        QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+        if (ql.dataSource == self) ql.dataSource = nil;
+        if (ql.delegate == self) ql.delegate = nil;
+        if (ql.isVisible) [ql orderOut:nil];
+    }
+}
+
+- (void)updateQuickLookIfVisible {
+    if (!self.ownsQuickLookPanel || ![QLPreviewPanel sharedPreviewPanelExists]) return;
+    QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+    if (!ql.isVisible) {
+        self.ownsQuickLookPanel = NO;
+        return;
+    }
+    NSURL *next = [self activeQuickLookCandidateURL];
+    if (next && ![next isEqual:self.quickLookURL]) {
+        self.quickLookURL = next;
+        [ql reloadData];
+    }
+}
+
+- (BOOL)toggleQuickLookForCurrentItem {
+    if (self.ownsQuickLookPanel && [QLPreviewPanel sharedPreviewPanelExists] && [QLPreviewPanel sharedPreviewPanel].isVisible) {
+        [self closeQuickLookIfOwned];
+        return YES;
+    }
+    NSURL *u = [self activeQuickLookCandidateURL];
+    if (!u || !u.isFileURL) return NO;
+    self.quickLookURL = u;
+    self.ownsQuickLookPanel = YES;
+    QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+    ql.dataSource = self;
+    ql.delegate = self;
+    [ql reloadData];
+    [ql makeKeyAndOrderFront:nil];
+    return YES;
+}
+
+- (NSInteger)numberOfPreviewItemsInPreviewPanel:(QLPreviewPanel *)panel {
+    (void)panel;
+    return self.quickLookURL ? 1 : 0;
+}
+
+- (id<QLPreviewItem>)previewPanel:(QLPreviewPanel *)panel previewItemAtIndex:(NSInteger)index {
+    (void)panel; (void)index;
+    return self.quickLookURL;
+}
+
+- (BOOL)previewPanel:(QLPreviewPanel *)panel handleEvent:(NSEvent *)event {
+    (void)panel;
+    if (event.type == NSEventTypeKeyDown && (event.keyCode == 49 || event.keyCode == 53)) {
+        [self closeQuickLookIfOwned];
+        return YES;
+    }
+    return NO;
+}
+
+#pragma mark - Drop Shelf 2.0 Instant Offline File Actions
+
+- (void)airDropURLs:(NSArray<NSURL *> *)urls {
+    if (urls.count == 0) return;
+    NSSharingService *svc = [NSSharingService sharingServiceNamed:NSSharingServiceNameSendViaAirDrop];
+    if (svc && [svc canPerformWithItems:urls]) {
+        [svc performWithItems:urls];
+    }
+}
+
+- (void)archiveURLsToZIP:(NSArray<NSURL *> *)urls completion:(nullable void (^)(NSURL * _Nullable zipURL))completion {
+    if (urls.count == 0) {
+        if (completion) completion(nil);
+        return;
+    }
+    NSArray<NSURL *> *targets = [urls copy];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.actionQueue, ^{
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *scratch = [DKDropShelfController scratchDirectoryPath];
+        NSString *stamp = [[NSUUID UUID].UUIDString substringToIndex:6];
+        NSString *baseName = (targets.count == 1)
+            ? [[targets.firstObject lastPathComponent] stringByDeletingPathExtension]
+            : @"Archive";
+        if (baseName.length == 0) baseName = @"Archive";
+        NSURL *zipURL = [NSURL fileURLWithPath:[scratch stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@.zip", baseName, stamp]]];
+
+        NSString *stagingDir = nil;
+        NSString *srcPath = nil;
+        BOOL keepParent = YES;
+        if (targets.count == 1) {
+            srcPath = targets.firstObject.path;
+            keepParent = YES;
+        } else {
+            stagingDir = [scratch stringByAppendingPathComponent:[NSString stringWithFormat:@"stage-%@", stamp]];
+            [fm createDirectoryAtPath:stagingDir withIntermediateDirectories:YES attributes:nil error:nil];
+            for (NSURL *u in targets) {
+                NSString *dst = [stagingDir stringByAppendingPathComponent:u.lastPathComponent ?: @"item"];
+                [fm copyItemAtPath:u.path toPath:dst error:nil];
+            }
+            srcPath = stagingDir;
+            keepParent = NO;
+        }
+
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/ditto"];
+        task.arguments = keepParent
+            ? @[@"-c", @"-k", @"--sequesterRsrc", @"--keepParent", srcPath, zipURL.path]
+            : @[@"-c", @"-k", @"--sequesterRsrc", srcPath, zipURL.path];
+        NSError *err = nil;
+        BOOL ok = [task launchAndReturnError:&err];
+        if (ok) {
+            [task waitUntilExit];
+            ok = (task.terminationStatus == 0 && [fm fileExistsAtPath:zipURL.path]);
+        }
+        if (stagingDir) {
+            [fm removeItemAtPath:stagingDir error:nil];
+        }
+        NSURL *result = ok ? zipURL : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s && result) {
+                for (NSURL *orig in targets) {
+                    [s.items removeObject:orig];
+                    [s.selectedItems removeObject:orig];
+                }
+                [s.items addObject:result];
+                [s.selectedItems removeAllObjects];
+                [s.selectedItems addObject:result];
+                [s rebuildAndPresentAnimated:NO];
+            }
+            if (completion) completion(result);
+        });
+    });
+}
+
+- (void)removeBackgroundForImageURL:(NSURL *)imageURL completion:(nullable void (^)(NSURL * _Nullable pngURL))completion {
+    if (!imageURL || ![DKDropShelfController isImageURL:imageURL]) {
+        if (completion) completion(nil);
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.actionQueue, ^{
+        NSURL *outURL = nil;
+        if (@available(macOS 14.0, *)) {
+            CIImage *inputCI = [CIImage imageWithContentsOfURL:imageURL];
+            if (inputCI) {
+                VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCIImage:inputCI options:@{}];
+                VNGenerateForegroundInstanceMaskRequest *req = [[VNGenerateForegroundInstanceMaskRequest alloc] init];
+                NSError *err = nil;
+                if ([handler performRequests:@[req] error:&err] && req.results.firstObject != nil) {
+                    VNInstanceMaskObservation *obs = req.results.firstObject;
+                    NSIndexSet *instances = obs.allInstances;
+                    if (instances.count > 0) {
+                        CVPixelBufferRef maskBuf = [obs generateScaledMaskForImageForInstances:instances
+                                                                            fromRequestHandler:handler
+                                                                                         error:&err];
+                        if (maskBuf) {
+                            CIImage *maskCI = [CIImage imageWithCVPixelBuffer:maskBuf];
+                            CIImage *clearBG = [CIImage imageWithColor:[CIColor colorWithRed:0 green:0 blue:0 alpha:0]];
+                            clearBG = [clearBG imageByCroppingToRect:inputCI.extent];
+                            CIFilter *blend = [CIFilter filterWithName:@"CIBlendWithMask"];
+                            [blend setValue:inputCI forKey:kCIInputImageKey];
+                            [blend setValue:clearBG forKey:kCIInputBackgroundImageKey];
+                            [blend setValue:maskCI forKey:kCIInputMaskImageKey];
+                            CIImage *outCI = blend.outputImage;
+                            CVPixelBufferRelease(maskBuf);
+                            if (outCI) {
+                                CIContext *ctx = [CIContext contextWithOptions:nil];
+                                CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                                NSData *pngData = [ctx PNGRepresentationOfImage:outCI
+                                                                         format:kCIFormatRGBA8
+                                                                     colorSpace:cs
+                                                                        options:@{}];
+                                CGColorSpaceRelease(cs);
+                                if (pngData.length > 0) {
+                                    NSString *scratch = [DKDropShelfController scratchDirectoryPath];
+                                    NSString *base = [[imageURL lastPathComponent] stringByDeletingPathExtension] ?: @"Image";
+                                    NSString *stamp = [[NSUUID UUID].UUIDString substringToIndex:6];
+                                    NSURL *dst = [NSURL fileURLWithPath:[scratch stringByAppendingPathComponent:
+                                        [NSString stringWithFormat:@"%@-nobg-%@.png", base, stamp]]];
+                                    if ([pngData writeToURL:dst atomically:YES]) {
+                                        outURL = dst;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s && outURL) {
+                [s addFileURLs:@[outURL]];
+                [s.selectedItems removeAllObjects];
+                [s.selectedItems addObject:outURL];
+                [s rebuildAndPresentAnimated:NO];
+            }
+            if (completion) completion(outURL);
+        });
+    });
+}
+
+- (void)mergeURLsIntoPDF:(NSArray<NSURL *> *)urls completion:(nullable void (^)(NSURL * _Nullable pdfURL))completion {
+    NSMutableArray<NSURL *> *eligible = [NSMutableArray array];
+    for (NSURL *u in urls) {
+        if ([DKDropShelfController isPDFOrImageURL:u]) [eligible addObject:u];
+    }
+    if (eligible.count < 2) {
+        if (completion) completion(nil);
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.actionQueue, ^{
+        PDFDocument *merged = [[PDFDocument alloc] init];
+        for (NSURL *u in eligible) {
+            if ([u.pathExtension.lowercaseString isEqualToString:@"pdf"]) {
+                PDFDocument *src = [[PDFDocument alloc] initWithURL:u];
+                for (NSUInteger i = 0; i < src.pageCount; ++i) {
+                    PDFPage *page = [src pageAtIndex:i];
+                    if (page) [merged insertPage:page atIndex:merged.pageCount];
+                }
+            } else {
+                NSImage *img = [[NSImage alloc] initWithContentsOfURL:u];
+                if (img) {
+                    PDFPage *page = [[PDFPage alloc] initWithImage:img];
+                    if (page) [merged insertPage:page atIndex:merged.pageCount];
+                }
+            }
+        }
+        NSURL *outURL = nil;
+        if (merged.pageCount > 0) {
+            NSString *scratch = [DKDropShelfController scratchDirectoryPath];
+            NSString *stamp = [[NSUUID UUID].UUIDString substringToIndex:6];
+            NSURL *dst = [NSURL fileURLWithPath:[scratch stringByAppendingPathComponent:[NSString stringWithFormat:@"Merged-%@.pdf", stamp]]];
+            if ([merged writeToURL:dst]) {
+                outURL = dst;
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s && outURL) {
+                [s addFileURLs:@[outURL]];
+                [s.selectedItems removeAllObjects];
+                [s.selectedItems addObject:outURL];
+                [s rebuildAndPresentAnimated:NO];
+            }
+            if (completion) completion(outURL);
+        });
+    });
+}
+
+- (void)copyFilePathsToPasteboard:(NSArray<NSURL *> *)urls {
+    if (urls.count == 0) return;
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:urls.count];
+    for (NSURL *u in urls) {
+        if (u.path.length > 0) [paths addObject:u.path];
+    }
+    if (paths.count == 0) return;
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    [pb writeObjects:urls];
+    [pb setString:[paths componentsJoinedByString:@"\n"] forType:NSPasteboardTypeString];
+}
+
+- (BOOL)copyImageURLToPasteboard:(NSURL *)imageURL {
+    if (!imageURL || ![DKDropShelfController isImageURL:imageURL]) return NO;
+    NSImage *img = [[NSImage alloc] initWithContentsOfURL:imageURL];
+    if (!img) return NO;
+    NSData *tiff = img.TIFFRepresentation;
+    if (!tiff) return NO;
+    NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiff];
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    if (png) [pb setData:png forType:NSPasteboardTypePNG];
+    [pb setData:tiff forType:NSPasteboardTypeTIFF];
+    return YES;
+}
+
+- (NSMenu *)contextMenuForURL:(NSURL *)url {
+    NSArray<NSURL *> *targets = [self effectiveActionTargetURLsForContextURL:url];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Shelf Actions"];
+
+    NSMenuItem *ql = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Quick Look", nil) action:@selector(menuQuickLookAction:) keyEquivalent:@" "];
+    ql.target = self;
+    ql.representedObject = url;
+    [menu addItem:ql];
+
+    [menu addItem:NSMenuItem.separatorItem];
+
+    NSMenuItem *ad = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"AirDrop…", nil) action:@selector(menuAirDropAction:) keyEquivalent:@""];
+    ad.target = self;
+    ad.representedObject = targets;
+    [menu addItem:ad];
+
+    NSMenuItem *zip = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Archive to ZIP", nil) action:@selector(menuArchiveZIPAction:) keyEquivalent:@""];
+    zip.target = self;
+    zip.representedObject = targets;
+    [menu addItem:zip];
+
+    NSURL *firstImage = nil;
+    NSUInteger pdfOrImgCount = 0;
+    for (NSURL *u in targets) {
+        if (!firstImage && [DKDropShelfController isImageURL:u]) firstImage = u;
+        if ([DKDropShelfController isPDFOrImageURL:u]) pdfOrImgCount++;
+    }
+    if (firstImage) {
+        NSMenuItem *rmbg = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Remove Background (PNG)", nil) action:@selector(menuRemoveBGAction:) keyEquivalent:@""];
+        rmbg.target = self;
+        rmbg.representedObject = firstImage;
+        [menu addItem:rmbg];
+    }
+    if (pdfOrImgCount >= 2) {
+        NSMenuItem *mpdf = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Merge into PDF", nil) action:@selector(menuMergePDFAction:) keyEquivalent:@""];
+        mpdf.target = self;
+        mpdf.representedObject = targets;
+        [menu addItem:mpdf];
+    }
+
+    [menu addItem:NSMenuItem.separatorItem];
+
+    NSMenuItem *cpPaths = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Copy File Paths", nil) action:@selector(menuCopyPathsAction:) keyEquivalent:@""];
+    cpPaths.target = self;
+    cpPaths.representedObject = targets;
+    [menu addItem:cpPaths];
+
+    if (firstImage) {
+        NSMenuItem *cpImg = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Copy Image to Clipboard", nil) action:@selector(menuCopyImageAction:) keyEquivalent:@""];
+        cpImg.target = self;
+        cpImg.representedObject = firstImage;
+        [menu addItem:cpImg];
+    }
+
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *rem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Remove from Shelf", nil) action:@selector(menuRemoveAction:) keyEquivalent:@""];
+    rem.target = self;
+    rem.representedObject = url;
+    [menu addItem:rem];
+
+    return menu;
+}
+
+- (void)menuQuickLookAction:(NSMenuItem *)sender {
+    NSURL *u = sender.representedObject;
+    if ([u isKindOfClass:[NSURL class]]) {
+        self.hoveredItemURL = u;
+        [self toggleQuickLookForCurrentItem];
+    }
+}
+- (void)menuAirDropAction:(NSMenuItem *)sender {
+    NSArray<NSURL *> *urls = [sender.representedObject isKindOfClass:[NSArray class]]
+        ? sender.representedObject : [self effectiveActionTargetURLsForContextURL:nil];
+    [self airDropURLs:urls];
+}
+- (void)menuArchiveZIPAction:(NSMenuItem *)sender {
+    NSArray<NSURL *> *urls = [sender.representedObject isKindOfClass:[NSArray class]]
+        ? sender.representedObject : [self effectiveActionTargetURLsForContextURL:nil];
+    [self archiveURLsToZIP:urls completion:nil];
+}
+- (void)menuRemoveBGAction:(NSMenuItem *)sender {
+    NSURL *u = [sender.representedObject isKindOfClass:[NSURL class]] ? sender.representedObject : nil;
+    if (!u) {
+        for (NSURL *cand in [self effectiveActionTargetURLsForContextURL:nil]) {
+            if ([DKDropShelfController isImageURL:cand]) { u = cand; break; }
+        }
+    }
+    if (u) [self removeBackgroundForImageURL:u completion:nil];
+}
+- (void)menuMergePDFAction:(NSMenuItem *)sender {
+    NSArray<NSURL *> *urls = [sender.representedObject isKindOfClass:[NSArray class]]
+        ? sender.representedObject : [self effectiveActionTargetURLsForContextURL:nil];
+    [self mergeURLsIntoPDF:urls completion:nil];
+}
+- (void)menuCopyPathsAction:(NSMenuItem *)sender {
+    NSArray<NSURL *> *urls = [sender.representedObject isKindOfClass:[NSArray class]]
+        ? sender.representedObject : [self effectiveActionTargetURLsForContextURL:nil];
+    [self copyFilePathsToPasteboard:urls];
+}
+- (void)menuCopyImageAction:(NSMenuItem *)sender {
+    NSURL *u = [sender.representedObject isKindOfClass:[NSURL class]] ? sender.representedObject : nil;
+    if (u) [self copyImageURLToPasteboard:u];
+}
+- (void)menuRemoveAction:(NSMenuItem *)sender {
+    NSURL *u = [sender.representedObject isKindOfClass:[NSURL class]] ? sender.representedObject : nil;
+    if (u) [self removeFileURL:u];
+}
+
+- (void)barAirDropClicked:(id)sender { (void)sender; [self airDropURLs:[self effectiveActionTargetURLsForContextURL:nil]]; }
+- (void)barZIPClicked:(id)sender { (void)sender; [self archiveURLsToZIP:[self effectiveActionTargetURLsForContextURL:nil] completion:nil]; }
+- (void)barRemoveBGClicked:(id)sender {
+    (void)sender;
+    for (NSURL *u in [self effectiveActionTargetURLsForContextURL:nil]) {
+        if ([DKDropShelfController isImageURL:u]) {
+            [self removeBackgroundForImageURL:u completion:nil];
+            break;
+        }
+    }
+}
+- (void)barMergePDFClicked:(id)sender { (void)sender; [self mergeURLsIntoPDF:[self effectiveActionTargetURLsForContextURL:nil] completion:nil]; }
+- (void)barCopyPathsClicked:(id)sender { (void)sender; [self copyFilePathsToPasteboard:[self effectiveActionTargetURLsForContextURL:nil]]; }
+
+- (void)installKeyMonitorIfNeeded {
+    if (self.localKeyMonitor) return;
+    __weak typeof(self) weakSelf = self;
+    self.localKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                                 handler:^NSEvent * _Nullable(NSEvent *event) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.visible || s.items.count == 0) return event;
+        if (event.keyCode == 49) { // Space toggles QuickLook on hovered/selected item
+            NSPoint loc = NSEvent.mouseLocation;
+            if (s.hoveredItemURL || s.selectedItems.count > 0 || (s.panel && NSPointInRect(loc, s.panel.frame))) {
+                if ([s toggleQuickLookForCurrentItem]) {
+                    return nil;
+                }
+            }
+        } else if (event.keyCode == 53 && s.ownsQuickLookPanel) {
+            [s closeQuickLookIfOwned];
+            return nil;
+        }
+        return event;
+    }];
+}
+
+- (void)removeKeyMonitor {
+    if (self.localKeyMonitor) {
+        [NSEvent removeMonitor:self.localKeyMonitor];
+        self.localKeyMonitor = nil;
+    }
 }
 
 - (void)dealloc {
@@ -582,6 +1109,8 @@ static const CGFloat kDKShelfChipH = 84.0;
     }];
     if (idx == NSNotFound) return;
     [self.items removeObjectAtIndex:idx];
+    [self.selectedItems removeObject:url];
+    if ([self.hoveredItemURL isEqual:url]) self.hoveredItemURL = nil;
     if (self.items.count == 0) {
         [self dismissAnimated:YES];
     } else {
@@ -591,6 +1120,8 @@ static const CGFloat kDKShelfChipH = 84.0;
 
 - (void)clearAllItems {
     [self.items removeAllObjects];
+    [self.selectedItems removeAllObjects];
+    self.hoveredItemURL = nil;
     [self dismissAnimated:YES];
 }
 
@@ -618,11 +1149,12 @@ static const CGFloat kDKShelfChipH = 84.0;
     CGFloat panelW = 274.0;
     CGFloat panelH = 88.0;
 
+    CGFloat actionBarH = hasItems ? 28.0 : 0.0;
     if (hasItems) {
         NSUInteger visibleCols = MIN((NSUInteger)6, self.items.count);
         CGFloat chipsW = visibleCols * kDKShelfChipW + (visibleCols > 1 ? (visibleCols - 1) * gap : 0.0);
-        panelW = MAX(220.0, ceil(chipsW + 2.0 * pad));
-        panelH = ceil(26.0 + kDKShelfChipH + 2.0 * pad + (self.items.count > 6 ? 6.0 : 0.0));
+        panelW = MAX(288.0, ceil(chipsW + 2.0 * pad));
+        panelH = ceil(26.0 + kDKShelfChipH + actionBarH + 2.0 * pad + (self.items.count > 6 ? 6.0 : 0.0));
     }
 
     CGFloat x = 0.0, y = 0.0;
@@ -767,13 +1299,14 @@ static const CGFloat kDKShelfChipH = 84.0;
             [root addSubview:dragAll];
         }
 
-        // Scrollable horizontal strip of held items
+        // Scrollable horizontal strip of held items (above compact bottom action bar)
+        CGFloat chipsY = pad + actionBarH;
         CGFloat totalChipsW = self.items.count * kDKShelfChipW + (self.items.count > 1 ? (self.items.count - 1) * gap : 0.0);
         CGFloat visibleW = panelW - 2.0 * pad;
         NSView *chipHost = nil;
 
         if (totalChipsW > visibleW + 1.0) {
-            NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(pad, pad, visibleW, kDKShelfChipH + 6.0)];
+            NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(pad, chipsY, visibleW, kDKShelfChipH + 6.0)];
             sv.drawsBackground = NO;
             sv.hasHorizontalScroller = YES;
             sv.hasVerticalScroller = NO;
@@ -783,7 +1316,7 @@ static const CGFloat kDKShelfChipH = 84.0;
             [root addSubview:sv];
             chipHost = doc;
         } else {
-            NSView *holder = [[NSView alloc] initWithFrame:NSMakeRect(pad, pad, visibleW, kDKShelfChipH)];
+            NSView *holder = [[NSView alloc] initWithFrame:NSMakeRect(pad, chipsY, visibleW, kDKShelfChipH)];
             [root addSubview:holder];
             chipHost = holder;
         }
@@ -793,6 +1326,36 @@ static const CGFloat kDKShelfChipH = 84.0;
             NSURL *u = self.items[i];
             DKShelfItemView *chip = [[DKShelfItemView alloc] initWithURL:u dark:dark];
             chip.frame = NSMakeRect(startX + i * (kDKShelfChipW + gap), 0.0, kDKShelfChipW, kDKShelfChipH);
+            chip.selected = [self.selectedItems containsObject:u];
+            chip.onHover = ^(NSURL * _Nullable hURL, BOOL entering) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                if (entering) {
+                    s.hoveredItemURL = hURL;
+                    [s updateQuickLookIfVisible];
+                } else if (hURL && [s.hoveredItemURL isEqual:hURL]) {
+                    s.hoveredItemURL = nil;
+                }
+            };
+            chip.onSelect = ^(NSURL *selURL, NSEventModifierFlags mods) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                if (mods & (NSEventModifierFlagCommand | NSEventModifierFlagShift)) {
+                    if ([s.selectedItems containsObject:selURL]) {
+                        [s.selectedItems removeObject:selURL];
+                    } else {
+                        [s.selectedItems addObject:selURL];
+                    }
+                } else {
+                    [s.selectedItems removeAllObjects];
+                    [s.selectedItems addObject:selURL];
+                }
+                [s rebuildAndPresentAnimated:NO];
+                [s updateQuickLookIfVisible];
+            };
+            chip.onContextMenu = ^NSMenu * _Nullable(NSURL *ctxURL) {
+                return [weakSelf contextMenuForURL:ctxURL];
+            };
             chip.onRemove = ^(NSURL *remURL) {
                 [weakSelf removeFileURL:remURL];
             };
@@ -810,6 +1373,46 @@ static const CGFloat kDKShelfChipH = 84.0;
             };
             [chipHost addSubview:chip];
         }
+
+        // Compact Drop Shelf 2.0 offline action bar
+        NSArray<NSURL *> *actionTargets = [self effectiveActionTargetURLsForContextURL:nil];
+        BOOL hasImage = NO;
+        NSUInteger pdfOrImg = 0;
+        for (NSURL *u in actionTargets) {
+            if ([DKDropShelfController isImageURL:u]) hasImage = YES;
+            if ([DKDropShelfController isPDFOrImageURL:u]) pdfOrImg++;
+        }
+        NSMutableArray<NSDictionary *> *barButtons = [NSMutableArray array];
+        [barButtons addObject:@{ @"title": @"AirDrop", @"sel": NSStringFromSelector(@selector(barAirDropClicked:)) }];
+        [barButtons addObject:@{ @"title": @"ZIP", @"sel": NSStringFromSelector(@selector(barZIPClicked:)) }];
+        if (hasImage) {
+            [barButtons addObject:@{ @"title": @"No BG", @"sel": NSStringFromSelector(@selector(barRemoveBGClicked:)) }];
+        }
+        if (pdfOrImg >= 2) {
+            [barButtons addObject:@{ @"title": @"PDF", @"sel": NSStringFromSelector(@selector(barMergePDFClicked:)) }];
+        }
+        [barButtons addObject:@{ @"title": @"Copy", @"sel": NSStringFromSelector(@selector(barCopyPathsClicked:)) }];
+
+        CGFloat btnGap = 5.0;
+        CGFloat btnH = 20.0;
+        CGFloat btnW = floor(MIN(62.0, (visibleW - btnGap * (barButtons.count - 1)) / (CGFloat)barButtons.count));
+        CGFloat totalBarW = btnW * barButtons.count + btnGap * (barButtons.count - 1);
+        CGFloat bx = pad + floor((visibleW - totalBarW) * 0.5);
+        for (NSDictionary *spec in barButtons) {
+            NSButton *b = [NSButton buttonWithTitle:spec[@"title"] target:self action:NSSelectorFromString(spec[@"sel"])];
+            b.bordered = NO;
+            b.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
+            b.contentTintColor = dark ? [NSColor colorWithWhite:0.94 alpha:0.90] : [NSColor colorWithWhite:0.12 alpha:0.88];
+            b.wantsLayer = YES;
+            b.layer.cornerRadius = 6.0;
+            b.layer.backgroundColor = dark
+                ? [NSColor colorWithWhite:1.0 alpha:0.11].CGColor
+                : [NSColor colorWithWhite:0.0 alpha:0.07].CGColor;
+            b.frame = NSMakeRect(bx, pad, btnW, btnH);
+            [root addSubview:b];
+            bx += btnW + btnGap;
+        }
+        [self installKeyMonitorIfNeeded];
     }
 
     self.panel.contentView = root;
@@ -845,10 +1448,13 @@ static const CGFloat kDKShelfChipH = 84.0;
 }
 
 - (void)dismissAnimated:(BOOL)animated {
+    [self closeQuickLookIfOwned];
+    [self removeKeyMonitor];
     BOOL wasVisible = self.visible;
     self.visible = NO;
     self.pointerHoveringDropZone = NO;
     self.internalDragInProgress = NO;
+    self.hoveredItemURL = nil;
 
     NSPanel *p = self.panel;
     self.panel = nil;
