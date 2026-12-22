@@ -31,11 +31,12 @@ static void DKSetGlassEffectTintColor(NSView *view, NSColor *tintColor) {
     }
 }
 
-static void DKSetGlassEffectPath(NSView *view, CGPathRef _Nullable path) {
+BOOL DKSetGlassEffectPath(NSView * _Nullable view, CGPathRef _Nullable path) {
+    if (!view) return NO;
     SEL setter = sel_registerName("_setPath:");
-    if ([view respondsToSelector:setter]) {
-        ((void (*)(id, SEL, CGPathRef))objc_msgSend)(view, setter, path);
-    }
+    if (![view respondsToSelector:setter]) return NO;
+    ((void (*)(id, SEL, CGPathRef))objc_msgSend)(view, setter, path);
+    return YES;
 }
 
 static void DKSetLayerDynamicRange(CALayer *layer, BOOL prefersHDR) {
@@ -626,6 +627,28 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     return self;
 }
 
+- (BOOL)supportsUnifiedBezelEar {
+    if (!self.usesNativeGlassEffectView) {
+        return YES;
+    }
+    return (self.glassView != nil && [self.glassView respondsToSelector:sel_registerName("_setPath:")]);
+}
+
+- (void)setGlassViewForTesting:(nullable NSView *)glassView usesNative:(BOOL)usesNative {
+    if (self.glassView && self.glassView != glassView) {
+        [self.glassView removeFromSuperview];
+    }
+    self.glassView = glassView;
+    self.usesNativeGlassEffectView = usesNative;
+    if (glassView && glassView.superview != self) {
+        glassView.frame = self.bounds;
+        glassView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [self addSubview:glassView];
+    }
+    self.fallbackView.hidden = usesNative;
+    [self syncBezelEarShape];
+}
+
 - (BOOL)isOpaque {
     return NO;
 }
@@ -732,10 +755,17 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 
     CGPathRef path = [self copyActiveUnifiedGlassPathForBounds:b];
     if (!path) return;
-    self.customGlassPathActive = YES;
     if (self.glassView) {
-        DKSetGlassEffectPath(self.glassView, path);
+        if (!DKSetGlassEffectPath(self.glassView, path)) {
+            self.customGlassPathActive = NO;
+            CGFloat safeR = MIN(MIN(b.size.width, b.size.height) * 0.5, MAX(self.cornerRadius, self.bezelEarCornerRadius));
+            DKSetGlassEffectCornerRadius(self.glassView, safeR);
+            CGPathRelease(path);
+            return;
+        }
+        self.customGlassPathActive = YES;
     } else if (self.fallbackView.layer) {
+        self.customGlassPathActive = YES;
         self.fallbackView.layer.cornerRadius = 0.0;
         self.fallbackMaskLayer.frame = b;
         self.fallbackMaskLayer.path = path;

@@ -47,6 +47,7 @@ NS_ASSUME_NONNULL_BEGIN
                    scale:(CGFloat)backingScale;
 
 // Interactive scrub bar & action pill hit-testing in local DKBezelHUDLayer coordinates
+- (BOOL)hasInteractiveControl;
 - (BOOL)containsProgressBarLocalPoint:(CGPoint)localPt;
 - (float)progressFractionAtLocalPoint:(CGPoint)localPt;
 - (BOOL)containsActionPillLocalPoint:(CGPoint)localPt;

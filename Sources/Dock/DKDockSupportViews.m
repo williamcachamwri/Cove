@@ -176,6 +176,56 @@ void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 @end
 
 
+@implementation DKStandaloneBezelContentView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        self.layer.masksToBounds = NO;
+    }
+    return self;
+}
+
+- (BOOL)isOpaque { return NO; }
+- (BOOL)acceptsFirstMouse:(nullable NSEvent *)event { (void)event; return YES; }
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *ta in self.trackingAreas) {
+        [self removeTrackingArea:ta];
+    }
+    NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                                          owner:self
+                                                       userInfo:nil];
+    [self addTrackingArea:area];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    NSPoint localPt = event.locationInWindow;
+    NSPoint screenPt = [self.window convertPointToScreen:localPt];
+    [self.delegate standaloneBezelMouseMovedAtLocalPoint:localPt screenPoint:screenPt];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint localPt = event.locationInWindow;
+    NSPoint screenPt = [self.window convertPointToScreen:localPt];
+    [self.delegate standaloneBezelMouseMovedAtLocalPoint:localPt screenPoint:screenPt];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    [self.delegate standaloneBezelMouseExited];
+}
+
+- (void)mouseDown:(NSEvent *)event { [self.delegate standaloneBezelMouseDown:event]; }
+- (void)mouseDragged:(NSEvent *)event { [self.delegate standaloneBezelMouseDragged:event]; }
+- (void)mouseUp:(NSEvent *)event { [self.delegate standaloneBezelMouseUp:event]; }
+
+@end
+
+
 @implementation DKTileAccessibilityElement
 
 - (instancetype)initWithTile:(DKTile *)tile controller:(DKDockBarController *)controller {

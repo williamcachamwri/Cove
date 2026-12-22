@@ -685,7 +685,8 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
         fill = (self.targetValue <= 0.205f)
             ? [NSColor colorWithSRGBRed:0.98 green:0.76 blue:0.24 alpha:1.0]
             : [NSColor colorWithSRGBRed:0.34 green:0.72 blue:1.0 alpha:1.0];
-    } else if (self.currentKind == DKSystemHUDKindDownloadActivity) {
+    } else if (self.currentKind == DKSystemHUDKindDownloadActivity ||
+               self.currentKind == DKSystemHUDKindCustomActivity) {
         fill = self.activeFlag
             ? [NSColor colorWithSRGBRed:0.22 green:0.82 blue:0.42 alpha:1.0]
             : [NSColor colorWithSRGBRed:0.26 green:0.68 blue:1.0 alpha:1.0];
@@ -834,6 +835,9 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
             case DKSystemHUDKindDownloadActivity:
                 nextTitle = event.activeFlag ? NSLocalizedString(@"Downloaded", nil) : NSLocalizedString(@"Downloading", nil);
                 break;
+            case DKSystemHUDKindCustomActivity:
+                nextTitle = NSLocalizedString(@"Activity", nil);
+                break;
         }
     }
     if (![self.currentTitleText isEqualToString:nextTitle]) {
@@ -938,6 +942,12 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
                 tint = event.activeFlag
                     ? [NSColor colorWithSRGBRed:0.22 green:0.84 blue:0.44 alpha:1.0]
                     : [NSColor colorWithSRGBRed:0.38 green:0.76 blue:1.0 alpha:1.0];
+                break;
+            case DKSystemHUDKindCustomActivity:
+                sym = event.activeFlag ? @"checkmark.circle.fill" : @"bolt.horizontal.circle.fill";
+                tint = event.activeFlag
+                    ? [NSColor colorWithSRGBRed:0.22 green:0.84 blue:0.44 alpha:1.0]
+                    : [NSColor colorWithSRGBRed:0.42 green:0.74 blue:1.0 alpha:1.0];
                 break;
             default:
                 break;
@@ -1441,6 +1451,19 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
 }
 
 #pragma mark - Interactive Scrub Bar & Action Pill Hit Testing
+
+- (BOOL)hasInteractiveControl {
+    if (self.hidden) return NO;
+    if (self.currentKind == DKSystemHUDKindVolume ||
+        self.currentKind == DKSystemHUDKindBrightness ||
+        self.currentKind == DKSystemHUDKindKeyboardBacklight) {
+        return self.showNumericControls;
+    }
+    if (self.actionPillInteractive && self.currentBadgeText.length > 0) {
+        return YES;
+    }
+    return NO;
+}
 
 - (BOOL)containsProgressBarLocalPoint:(CGPoint)localPt {
     if (self.hidden || self.revealProgress < 0.45 || !self.showNumericControls) return NO;

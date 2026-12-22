@@ -15,6 +15,8 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
 // + calibrated CABackdropLayer glassBackground optics mirroring ModernFloorLayer
 // (GlassMaterialProvider.Configuration.dock) & ECCartoucheGlassLayerController
 // (GlassMaterialProvider.Configuration.cartouchePopover).
+extern BOOL DKSetGlassEffectPath(NSView * _Nullable view, CGPathRef _Nullable path);
+
 @interface DKGlassFloorView : NSView
 
 @property (nonatomic, assign) CGFloat cornerRadius;
@@ -23,6 +25,8 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
 @property (nonatomic, strong, nullable) NSColor *glassTintColor;
 @property (nonatomic, readonly) BOOL usesNativeGlassEffectView;
 @property (nonatomic, readonly) BOOL opticsTuned;
+- (BOOL)supportsUnifiedBezelEar;
+- (void)setGlassViewForTesting:(nullable NSView *)glassView usesNative:(BOOL)usesNative;
 
 @property (nonatomic, assign) BOOL appIconPressed;
 
