@@ -6,9 +6,14 @@
 #import <stdio.h>
 #import <string.h>
 #import <unistd.h>
+#import <PDFKit/PDFKit.h>
+#import <signal.h>
+#import <sys/wait.h>
 #import "DKWindowMinimizeManager.h"
 #import "DKNowPlayingMonitor.h"
 #import "DKMessagesMonitor.h"
+#import "DKSystemHUDMonitor.h"
+#import "DKDropShelfController.h"
 
 // Private white-box declarations for focused regression testing without changing any public headers.
 @interface DKWindowMinimizeManager (HardeningTest)
@@ -90,6 +95,7 @@ static void drainMainAndQueue(dispatch_queue_t q) {
 
 @interface DKTestMinimizeManager : DKWindowMinimizeManager
 @property (nonatomic, assign) NSUInteger minimizeCount;
+@property (nonatomic, assign) NSUInteger minimizeAllCount;
 @property (nonatomic, assign) BOOL minimizeShiftHeld;
 @end
 
@@ -110,15 +116,24 @@ static void drainMainAndQueue(dispatch_queue_t q) {
     self.minimizeCount++;
     return YES;
 }
+- (BOOL)minimizeAllWindowsForPID:(pid_t)pid
+                 primaryWindowID:(CGWindowID)primaryWID
+                       shiftHeld:(BOOL)shiftHeld
+                     controlHeld:(BOOL)controlHeld {
+    assert(pid == 456 && primaryWID == 123);
+    (void)shiftHeld; (void)controlHeld;
+    self.minimizeAllCount++;
+    return YES;
+}
 @end
 
 static void testMinimizeInput(void) {
     DKTestMinimizeManager *mgr = [[DKTestMinimizeManager alloc] init];
     CGEventRef key = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_M, true);
     assert(key);
+    // Cmd+Shift+M and Cmd+Ctrl+M remain reserved for foreground apps (Opt+Cmd+M is now batch minimize-all).
     const CGEventFlags modified[] = {
         kCGEventFlagMaskShift,
-        kCGEventFlagMaskAlternate,
         kCGEventFlagMaskControl,
     };
     for (NSUInteger i = 0; i < sizeof(modified) / sizeof(modified[0]); ++i) {
@@ -143,6 +158,13 @@ static void testMinimizeInput(void) {
     drainMainAndQueue(mgr.syncQueue);
     assert(mgr.minimizeCount == 1 && mgr.minimizeShiftHeld);
 
+    // Option+Click on yellow minimize button triggers synchronized batch minimize-all
+    [mgr armMinimizePressForWindowID:123 pid:456 title:@"Test window"
+                        windowBounds:window buttonBounds:button flags:kCGEventFlagMaskAlternate];
+    assert([mgr handleTappedMouseUpEvent:up]);
+    drainMainAndQueue(mgr.syncQueue);
+    assert(mgr.minimizeAllCount == 1);
+
     [mgr armMinimizePressForWindowID:123 pid:456 title:@"Test window"
                         windowBounds:window buttonBounds:button flags:0];
     CGEventSetLocation(up, CGPointMake(149, 106)); // Drag-out release beyond 6pt.
@@ -150,7 +172,7 @@ static void testMinimizeInput(void) {
     drainMainAndQueue(mgr.syncQueue);
     assert(mgr.minimizeCount == 1);
     CFRelease(up);
-    printf("  Minimize keyboard and paired mouse event tests passed\n");
+    printf("  Minimize keyboard, Option+Click batch-all and paired mouse event tests passed\n");
 }
 
 #pragma mark - Window Recovery Tests
@@ -575,6 +597,129 @@ static void testMessagesDatabaseAndParser(void) {
     printf("  Messages SQLite WAL, tie-break, group identity, typedstream & error tests passed\n");
 }
 
+#pragma mark - OSDUIHelper Pipe Watchdog, DDC/CI Packet & Drop Shelf 2.0 Offline Action Tests
+
+static void testOSDUIHelperWatchdogAndDDC(void) {
+    NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                        [NSString stringWithFormat:@"cove-wd-test-%@", NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *markerClean = [tmpDir stringByAppendingPathComponent:@"clean.marker"];
+    NSString *markerCrash = [tmpDir stringByAppendingPathComponent:@"crash.marker"];
+
+    // 1. Clean disarmed teardown: watchdog exits cleanly without running recovery action and leaves zero orphan
+    NSString *cmdClean = [NSString stringWithFormat:@"IFS= read -r c || true; [ \"$c\" = \"disarm\" ] && exit 0; /usr/bin/touch '%@'", markerClean];
+    int fd1 = -1;
+    pid_t pid1 = 0;
+    assert([DKSystemHUDMonitor startPipeWatchdogWithCommand:cmdClean outWriteFD:&fd1 outPID:&pid1]);
+    assert(fd1 >= 0 && pid1 > 0);
+    pid_t savedPid1 = pid1;
+    assert([DKSystemHUDMonitor teardownPipeWatchdogWriteFD:&fd1 pid:&pid1 disarm:YES timeoutMs:1500]);
+    assert(fd1 < 0 && pid1 <= 0);
+    assert(kill(savedPid1, 0) != 0);
+    assert(![NSFileManager.defaultManager fileExistsAtPath:markerClean]);
+
+    // 2. Simulated SIGKILL / abrupt crash EOF: closing writeFD without disarm immediately triggers recovery & clean exit
+    NSString *cmdCrash = [NSString stringWithFormat:@"IFS= read -r c || true; [ \"$c\" = \"disarm\" ] && exit 0; /usr/bin/touch '%@'", markerCrash];
+    int fd2 = -1;
+    pid_t pid2 = 0;
+    assert([DKSystemHUDMonitor startPipeWatchdogWithCommand:cmdCrash outWriteFD:&fd2 outPID:&pid2]);
+    assert(fd2 >= 0 && pid2 > 0);
+    close(fd2);
+    fd2 = -1;
+    int status = 0;
+    BOOL reaped = NO;
+    for (int i = 0; i < 150; ++i) {
+        pid_t r = waitpid(pid2, &status, WNOHANG);
+        if (r == pid2) {
+            reaped = YES;
+            break;
+        }
+        usleep(10000);
+    }
+    assert(reaped);
+    assert(kill(pid2, 0) != 0);
+    assert([NSFileManager.defaultManager fileExistsAtPath:markerCrash]);
+
+    // 3. Verify Apple Silicon IOAVService DDC/CI VCP write packet format & XOR checksum
+    uint8_t pkt[6] = {0};
+    assert([DKSystemHUDMonitor buildDDCWritePacketForVCP:0x10 value:50 outBuffer:pkt] == 6);
+    assert(pkt[0] == 0x84 && pkt[1] == 0x03 && pkt[2] == 0x10 && pkt[3] == 0x00 && pkt[4] == 50);
+    uint8_t expectedXor = (uint8_t)((0x37u << 1) ^ 0x51u ^ 0x84u ^ 0x03u ^ 0x10u ^ 0x00u ^ 50u);
+    assert(pkt[5] == expectedXor);
+
+    [NSFileManager.defaultManager removeItemAtPath:tmpDir error:NULL];
+    printf("  OSDUIHelper pipe watchdog (disarm + EOF crash recovery) & DDC/CI packet tests passed\n");
+}
+
+static void testDropShelfOfflineActions(void) {
+    NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                        [NSString stringWithFormat:@"cove-ds2-test-%@", NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    // Create two valid PNG images
+    NSURL *img1 = [NSURL fileURLWithPath:[tmpDir stringByAppendingPathComponent:@"one.png"]];
+    NSURL *img2 = [NSURL fileURLWithPath:[tmpDir stringByAppendingPathComponent:@"two.png"]];
+    for (NSURL *u in @[img1, img2]) {
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                        pixelsWide:32
+                                                                        pixelsHigh:32
+                                                                     bitsPerSample:8
+                                                                   samplesPerPixel:4
+                                                                          hasAlpha:YES
+                                                                          isPlanar:NO
+                                                                    colorSpaceName:NSCalibratedRGBColorSpace
+                                                                       bytesPerRow:0
+                                                                      bitsPerPixel:0];
+        NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:ctx];
+        [NSColor.systemBlueColor setFill];
+        NSRectFill(NSMakeRect(0, 0, 32, 32));
+        [NSGraphicsContext restoreGraphicsState];
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        assert(png.length > 0 && [png writeToURL:u atomically:YES]);
+    }
+
+    DKDropShelfController *shelf = [[DKDropShelfController alloc] init];
+    assert([DKDropShelfController isImageURL:img1] == YES);
+    assert([DKDropShelfController isPDFOrImageURL:img2] == YES);
+
+    // 1. Archive to ZIP
+    __block NSURL *zipOut = nil;
+    __block BOOL zipDone = NO;
+    [shelf archiveURLsToZIP:@[img1, img2] completion:^(NSURL * _Nullable zipURL) {
+        zipOut = zipURL;
+        zipDone = YES;
+    }];
+    NSDate *dl1 = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while (!zipDone && [dl1 timeIntervalSinceNow] > 0) {
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    assert(zipDone && zipOut != nil && [NSFileManager.defaultManager fileExistsAtPath:zipOut.path]);
+    assert([[[NSFileManager.defaultManager attributesOfItemAtPath:zipOut.path error:nil] objectForKey:NSFileSize] unsignedLongLongValue] > 0);
+
+    // 2. Merge into PDF
+    __block NSURL *pdfOut = nil;
+    __block BOOL pdfDone = NO;
+    [shelf mergeURLsIntoPDF:@[img1, img2] completion:^(NSURL * _Nullable pdfURL) {
+        pdfOut = pdfURL;
+        pdfDone = YES;
+    }];
+    NSDate *dl2 = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while (!pdfDone && [dl2 timeIntervalSinceNow] > 0) {
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    assert(pdfDone && pdfOut != nil && [NSFileManager.defaultManager fileExistsAtPath:pdfOut.path]);
+    PDFDocument *pdfDoc = [[PDFDocument alloc] initWithURL:pdfOut];
+    assert(pdfDoc != nil && pdfDoc.pageCount == 2);
+
+    [shelf dismissAnimated:NO];
+    if (zipOut) [NSFileManager.defaultManager removeItemAtURL:zipOut error:nil];
+    if (pdfOut) [NSFileManager.defaultManager removeItemAtURL:pdfOut error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:tmpDir error:NULL];
+    printf("  Drop Shelf 2.0 offline ZIP archive & PDFKit merge tests passed\n");
+}
+
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
     @autoreleasepool {
@@ -584,6 +729,8 @@ int main(int argc, const char *argv[]) {
         testWindowRecoverySafety();
         testNowPlayingHardening();
         testMessagesDatabaseAndParser();
+        testOSDUIHelperWatchdogAndDDC();
+        testDropShelfOfflineActions();
         printf("HardeningRegressionTests: ALL PASSED\n");
     }
     return 0;

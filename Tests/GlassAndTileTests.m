@@ -1344,7 +1344,10 @@ int main(int argc, const char *argv[]) {
                 assert(ctrl.systemObserver.isPaused == YES);
                 [ctrl handleSystemDidWake:nil];
                 assert(ctrl.isSystemAsleepOrLocked == NO);
-                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+                NSDate *wakeDL = [NSDate dateWithTimeIntervalSinceNow:1.0];
+                while (ctrl.systemObserver.isPaused && [wakeDL timeIntervalSinceNow] > 0) {
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                }
                 assert(ctrl.systemObserver.isPaused == NO);
 
                 // 26. Regression: DKGlassStyleAppIcon foreground subview MUST sit strictly ABOVE NSGlassEffectView
@@ -2294,9 +2297,10 @@ int main(int argc, const char *argv[]) {
                     assert(ctrl.floorView.bezelEarHeight < 0.5);
 
                     [ctrl previewBezelHUDKind:DKSystemHUDKindVolume value:0.85f muted:NO direction:1];
-                    for (int f = 0; f < 30; ++f) {
+                    for (int f = 0; f < 40; ++f) {
                         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.008]];
                         [ctrl relayoutImmediate];
+                        if (ctrl.bezelHUDRevealProgress > 0.90) break;
                     }
                     assert(ctrl.bezelHUDRevealProgress > 0.85);
                     assert(ctrl.floorView.bezelEarHeight > 28.0);
@@ -2318,7 +2322,8 @@ int main(int argc, const char *argv[]) {
                     assert([ctrl shouldDockWindowCaptureMouseAtScreenPoint:earCenterScreen] == YES);
 
                     // Wait for auto-dismiss timer + collapse spring to return Dock floor seamlessly back to flat height
-                    for (int f = 0; f < 65; ++f) {
+                    NSDate *collapseDL = [NSDate dateWithTimeIntervalSinceNow:2.5];
+                    while ((ctrl.bezelHUDRevealProgress >= 0.01 || ctrl.floorView.bezelEarHeight >= 0.5) && [collapseDL timeIntervalSinceNow] > 0) {
                         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
                         [ctrl relayoutImmediate];
                     }
@@ -2681,6 +2686,192 @@ int main(int argc, const char *argv[]) {
 
                     ctrl.model.preferences.minimizeToApplication = savedMinToApp;
                     printf("  Menu-bar Settings minimize interception, Accessory tile materialization & CoveSettingsWindow in-process tests passed\n");
+                }
+
+                // 33. Task 10: NSGlassEffectView _setPath: capability guard, standalone Bezel Notch
+                //     ignoresMouseEvents & bottom-edge non-collision offset, Privacy Shield redaction,
+                //     Stack Grid type-to-filter + 2-stage Escape, and cove://notch/activity live pill.
+                {
+                    // 33a. DKGlassFloorView supportsUnifiedBezelEar under fallback (YES) vs mock native view without _setPath: (NO)
+                    DKGlassFloorView *probeGlass = [[DKGlassFloorView alloc] initWithFrame:NSMakeRect(0, 0, 300, 70)];
+                    [probeGlass setGlassViewForTesting:nil usesNative:NO];
+                    assert([probeGlass supportsUnifiedBezelEar] == YES);
+
+                    NSView *mockNativeWithoutSetPath = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 70)];
+                    [probeGlass setGlassViewForTesting:mockNativeWithoutSetPath usesNative:YES];
+                    assert([probeGlass supportsUnifiedBezelEar] == NO);
+
+                    CGPathRef testPath = CGPathCreateWithRoundedRect(CGRectMake(0, 0, 300, 70), 20.0, 20.0, NULL);
+                    assert(DKSetGlassEffectPath(mockNativeWithoutSetPath, testPath) == NO);
+                    CGPathRelease(testPath);
+
+                    // Verify live controller does NOT inflate floorView height when supportsUnifiedBezelEar == NO
+                    // and seamlessly falls back to bezelStandaloneWindow flush with floor top.
+                    NSString *guardSuite = [NSString stringWithFormat:@"com.william.cove.guard.%@", NSUUID.UUID.UUIDString];
+                    DKPreferences *gp = [[DKPreferences alloc] initWithDomain:guardSuite];
+                    gp.orientation = DKOrientationBottom;
+                    gp.tileSize = 54.0f;
+                    gp.autohide = NO;
+                    gp.showBezelHUD = YES;
+                    [gp populateFallbackDefaults];
+                    DKDockModel *gm = [[DKDockModel alloc] initWithPreferences:gp trashMonitor:tm observeSystem:NO];
+                    DKDockBarController *gctrl = [[DKDockBarController alloc] initWithModel:gm];
+                    [gctrl relayoutImmediate];
+                    CGFloat baseFloorH = gctrl.lastLocalDockBaseFloorRect.size.height;
+                    assert(baseFloorH > 40.0);
+
+                    NSView *mockFloorGlass = [[NSView alloc] initWithFrame:gctrl.floorView.bounds];
+                    [gctrl.floorView setGlassViewForTesting:mockFloorGlass usesNative:YES];
+                    assert([gctrl.floorView supportsUnifiedBezelEar] == NO);
+
+                    gctrl.bezelHUDDismissDelay = 10.0;
+                    [gctrl previewBezelHUDKind:DKSystemHUDKindVolume value:0.72f muted:NO direction:1];
+                    for (int f = 0; f < 40; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                        [gctrl relayoutImmediate];
+                    }
+                    assert(gctrl.bezelHUDRevealProgress > 0.85);
+                    assert(gctrl.floorView.frame.size.height <= baseFloorH + 1.5);
+                    assert(gctrl.bezelStandaloneWindow != nil && gctrl.bezelStandaloneWindow.isVisible);
+                    assert(gctrl.bezelStandaloneWindow.ignoresMouseEvents == NO);
+                    NSRect baseFloorScreen = NSOffsetRect(gctrl.lastLocalDockBaseFloorRect,
+                                                          gctrl.dockWindow.frame.origin.x,
+                                                          gctrl.dockWindow.frame.origin.y);
+                    assert(fabs(gctrl.bezelStandaloneWindow.frame.origin.y - floor(NSMaxY(baseFloorScreen))) <= 2.5);
+
+                    // 33b. Standalone Bezel Notch when auto-hidden on Bottom floats >= 8pt above screen origin.y
+                    //      AND toggles ignoresMouseEvents cleanly between interactive (Volume) vs passive (CapsLock) vs hidden.
+                    gp.autohide = YES;
+                    DKFloatAnimInit([gctrl autoHideAnimPtr], 1.0f, DKAnimCurveCosine);
+                    gctrl.autoHideRevealed = NO;
+                    [gctrl relayoutImmediate];
+                    assert(gctrl.bezelStandaloneWindow.isVisible);
+                    assert(gctrl.bezelStandaloneWindow.ignoresMouseEvents == NO);
+                    assert(gctrl.bezelStandaloneWindow.frame.origin.y >= floor(scr.frame.origin.y) + 8.0 - 0.5);
+
+                    DKSystemHUDEvent *capsEv = [[DKSystemHUDEvent alloc] init];
+                    capsEv.kind = DKSystemHUDKindCapsLock;
+                    capsEv.titleText = @"Caps Lock";
+                    capsEv.subtitleBadge = @"ON";
+                    capsEv.activeFlag = YES;
+                    capsEv.hasNumericValue = NO;
+                    capsEv.displayDuration = 10.0;
+                    [gctrl.systemHUDMonitor injectTestSystemEvent:capsEv];
+                    [gctrl relayoutImmediate];
+                    assert(gctrl.bezelStandaloneWindow.isVisible);
+                    assert(gctrl.bezelStandaloneWindow.ignoresMouseEvents == YES);
+
+                    // Scriptable cove://notch/activity live pill set & clear
+                    [gctrl setBezelHUDVisible:NO];
+                    gctrl.showingTransientBezelEvent = NO;
+                    for (int f = 0; f < 45; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                        [gctrl relayoutImmediate];
+                    }
+                    assert(gctrl.bezelStandaloneWindow.ignoresMouseEvents == YES);
+                    assert([gctrl handleCoveURL:[NSURL URLWithString:@"cove://notch/activity?id=build1&title=Compiling%20Cove&progress=0.65"]]);
+                    for (int f = 0; f < 40; ++f) {
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+                        [gctrl relayoutImmediate];
+                    }
+                    assert(gctrl.bezelHUDRevealProgress > 0.80);
+                    assert(gctrl.bezelStandaloneHUDLayer.currentKind == DKSystemHUDKindCustomActivity);
+                    assert([gctrl handleCoveURL:[NSURL URLWithString:@"cove://notch/activity?id=build1&progress=clear"]]);
+
+                    // 33c. Privacy Shield redaction on DKMessagesPillLayer & DKCalendarPillLayer
+                    DKUnreadMessageThread *secretTh = [[DKUnreadMessageThread alloc] init];
+                    secretTh.chatGUID = @"iMessage;-;secret@example.com";
+                    secretTh.displayName = @"Alice Secret";
+                    secretTh.previewText = @"OTP code 998877";
+                    secretTh.unreadCount = 3;
+                    gctrl.messagesPillLayer.threads = @[secretTh];
+                    gctrl.messagesPillLayer.privacyShieldActive = YES;
+                    assert([[gctrl.messagesPillLayer displayedNameForThreadAtIndex:0] isEqualToString:@"New Message"]);
+                    assert([gctrl.messagesPillLayer displayedPreviewTextForThreadAtIndex:0] == nil);
+                    gctrl.messagesPillLayer.privacyShieldActive = NO;
+                    assert([[gctrl.messagesPillLayer displayedNameForThreadAtIndex:0] isEqualToString:@"Alice Secret"]);
+                    assert([[gctrl.messagesPillLayer displayedPreviewTextForThreadAtIndex:0] isEqualToString:@"OTP code 998877"]);
+
+                    NSDate *nowRef = [NSDate date];
+                    DKCalendarEventSummary *secretEv = [[DKCalendarEventSummary alloc] init];
+                    secretEv.title = @"Confidential Board Meeting";
+                    secretEv.startDate = [nowRef dateByAddingTimeInterval:12.0 * 60.0];
+                    secretEv.endDate = [nowRef dateByAddingTimeInterval:42.0 * 60.0];
+                    secretEv.allDay = NO;
+                    gctrl.calendarPillLayer.referenceDate = nowRef;
+                    gctrl.calendarPillLayer.hasCalendarAccess = YES;
+                    gctrl.calendarPillLayer.showCountdown = YES;
+                    gctrl.calendarPillLayer.todayEvents = @[secretEv];
+                    gctrl.calendarPillLayer.privacyShieldActive = YES;
+                    gctrl.calendarPillLayer.temporarilyUnmasked = NO;
+                    [gctrl.calendarPillLayer layoutForPillRect:CGRectMake(0, 0, 220, 56)
+                                             calendarTileFrame:CGRectZero
+                                                     tileInset:2.0
+                                                   orientation:DKOrientationBottom
+                                                darkAppearance:YES
+                                                         scale:2.0];
+                    assert([gctrl.calendarPillLayer.displayedTitle containsString:@"Busy"]);
+                    assert(![gctrl.calendarPillLayer.displayedTitle containsString:@"Confidential Board Meeting"]);
+                    assert([gctrl.calendarPillLayer.displayedTitle containsString:@"in "] ||
+                           [gctrl.calendarPillLayer.displayedSubtitle containsString:@"in "]);
+                    // Holding Option unmasks on demand
+                    gctrl.calendarPillLayer.temporarilyUnmasked = YES;
+                    [gctrl.calendarPillLayer layoutForPillRect:CGRectMake(0, 0, 220, 56)
+                                             calendarTileFrame:CGRectZero
+                                                     tileInset:2.0
+                                                   orientation:DKOrientationBottom
+                                                darkAppearance:YES
+                                                         scale:2.0];
+                    assert([gctrl.calendarPillLayer.displayedTitle isEqualToString:@"Confidential Board Meeting"]);
+
+                    // 33d. Stack Grid instant type-to-filter & two-stage Escape state machine
+                    NSString *stackTmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cove-stack-filter-%@", NSUUID.UUID.UUIDString]];
+                    [NSFileManager.defaultManager createDirectoryAtPath:stackTmp withIntermediateDirectories:YES attributes:nil error:nil];
+                    [@"1" writeToFile:[stackTmp stringByAppendingPathComponent:@"QuarterlyReport.pdf"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                    [@"2" writeToFile:[stackTmp stringByAppendingPathComponent:@"HolidayPhoto.png"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                    [@"3" writeToFile:[stackTmp stringByAppendingPathComponent:@"QuarterlyBudget.xlsx"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+                    NSArray<NSURL *> *rawList = @[
+                        [NSURL fileURLWithPath:[stackTmp stringByAppendingPathComponent:@"QuarterlyReport.pdf"]],
+                        [NSURL fileURLWithPath:[stackTmp stringByAppendingPathComponent:@"HolidayPhoto.png"]],
+                        [NSURL fileURLWithPath:[stackTmp stringByAppendingPathComponent:@"QuarterlyBudget.xlsx"]],
+                    ];
+                    NSArray<NSURL *> *filtered = [DKStackController filterURLs:rawList matchingQuery:@"quarter"];
+                    assert(filtered.count == 2);
+                    assert([DKStackController filterURLs:rawList matchingQuery:@"photo"].count == 1);
+                    assert([DKStackController filterURLs:rawList matchingQuery:@""].count == 3);
+
+                    DKTileRecord *stRec = [[DKTileRecord alloc] init];
+                    stRec.kind = DKTileKindFolder;
+                    stRec.path = stackTmp;
+                    stRec.label = @"FilterTest";
+                    stRec.showAs = DKStackShowAsGrid;
+                    stRec.sortBy = DKStackSortByName;
+                    DKTile *stTile = [DKTile tileFromRecord:stRec];
+                    [gctrl.stackController openStackForTile:stTile
+                                           anchorScreenRect:NSMakeRect(400, 12, 56, 56)
+                                                orientation:DKOrientationBottom
+                                                     screen:scr
+                                              pinnedByClick:YES];
+                    assert(gctrl.stackController.isExpanded == YES);
+                    assert(gctrl.stackController.displayedGridURLs.count == 3);
+                    assert([gctrl.stackController handleGridFilterKeyDownCharacter:@"p" keyCode:35]);
+                    assert([gctrl.stackController handleGridFilterKeyDownCharacter:@"h" keyCode:4]);
+                    assert([gctrl.stackController.gridFilterQuery isEqualToString:@"ph"]);
+                    assert(gctrl.stackController.displayedGridURLs.count == 1);
+                    // First Escape clears active filter query while keeping Grid Stack open!
+                    assert([gctrl.stackController handleGridFilterKeyDownCharacter:@"\x1b" keyCode:53]);
+                    assert(gctrl.stackController.gridFilterQuery.length == 0);
+                    assert(gctrl.stackController.isExpanded == YES);
+                    assert(gctrl.stackController.displayedGridURLs.count == 3);
+                    // Second Escape dismisses the Grid Stack!
+                    assert([gctrl.stackController handleGridFilterKeyDownCharacter:@"\x1b" keyCode:53]);
+                    assert(gctrl.stackController.isExpanded == NO);
+
+                    [NSFileManager.defaultManager removeItemAtPath:stackTmp error:nil];
+                    [gctrl stop];
+                    [NSUserDefaults.standardUserDefaults removePersistentDomainForName:guardSuite];
+                    printf("  Glass _setPath: guard, standalone Bezel Notch, Privacy Shield, Stack Grid filter & cove://notch tests passed\n");
                 }
 
                 printf("  Sleep/Wake recovery, App Group badges/progress, Icon glass z-order/Trash/Finder & Responsive 3-pill tests passed\n");

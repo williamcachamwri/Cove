@@ -1418,6 +1418,146 @@ static void testTrashDropAndAntiTrashAppGroup(NSString *tempDir) {
     printf("TrashDropAndAntiTrashAppGroupTests: ALL PASSED\n");
 }
 
+static void testMultiMonitorSpacePlanAndAutomationBridge(NSString *tempDir) {
+    // 1. Multi-monitor Space-switch planning (scoped strictly per Display Identifier!)
+    NSArray<NSDictionary *> *displays = @[
+        @{
+            @"Display Identifier": @"UUID-DISPLAY-PRIMARY",
+            @"Current Space": @{ @"ManagedSpaceID": @(101) },
+            @"Spaces": @[
+                @{ @"ManagedSpaceID": @(101), @"type": @0 },
+                @{ @"ManagedSpaceID": @(102), @"type": @0 },
+                @{ @"ManagedSpaceID": @(103), @"type": @4 },
+            ],
+        },
+        @{
+            @"Display Identifier": @"UUID-DISPLAY-SECONDARY",
+            @"Current Space": @{ @"ManagedSpaceID": @(202) },
+            @"Spaces": @[
+                @{ @"ManagedSpaceID": @(201), @"type": @0 },
+                @{ @"ManagedSpaceID": @(202), @"type": @0 },
+                @{ @"ManagedSpaceID": @(203), @"type": @0 },
+                @{ @"ManagedSpaceID": @(204), @"type": @4 },
+            ],
+        },
+    ];
+
+    NSDictionary *planSecFS = [DKActions spaceSwitchPlanForDisplays:displays targetSpaceID:204];
+    assert(planSecFS != nil);
+    assert([planSecFS[@"displayIdentifier"] isEqualToString:@"UUID-DISPLAY-SECONDARY"]);
+    assert([planSecFS[@"currentSlot"] integerValue] == 1);
+    assert([planSecFS[@"targetSlot"] integerValue] == 3);
+    assert([planSecFS[@"delta"] integerValue] == 2);
+    assert([planSecFS[@"isFS"] boolValue] == YES);
+
+    NSDictionary *planSecLeft = [DKActions spaceSwitchPlanForDisplays:displays targetSpaceID:201];
+    assert(planSecLeft != nil);
+    assert([planSecLeft[@"displayIdentifier"] isEqualToString:@"UUID-DISPLAY-SECONDARY"]);
+    assert([planSecLeft[@"delta"] integerValue] == -1);
+    assert([planSecLeft[@"desktopIndex"] integerValue] == 1);
+
+    NSDictionary *planPriSame = [DKActions spaceSwitchPlanForDisplays:displays targetSpaceID:101];
+    assert(planPriSame != nil);
+    assert([planPriSame[@"displayIdentifier"] isEqualToString:@"UUID-DISPLAY-PRIMARY"]);
+    assert([planPriSame[@"delta"] integerValue] == 0);
+
+    assert([DKActions spaceSwitchPlanForDisplays:displays targetSpaceID:999] == nil);
+
+    // Parked CGWindowIDs must be skipped by candidate window lookup
+    NSSet<NSNumber *> *parked = [NSSet setWithObjects:@(4001), @(4002), nil];
+    assert([DKActions shouldSkipCandidateWindowID:4001 parkedWindowIDs:parked] == YES);
+    assert([DKActions shouldSkipCandidateWindowID:4003 parkedWindowIDs:parked] == NO);
+    assert([DKActions shouldSkipCandidateWindowID:kCGNullWindowID parkedWindowIDs:parked] == YES);
+
+    // 2. Strict cove:// URL parser validation
+    DKCoveURLCommand *cProf = [DKCoveURLCommand parseURL:[NSURL URLWithString:@"cove://profile/set?name=Work"]];
+    assert(cProf != nil && cProf.kind == DKCoveURLCommandProfileSet && [cProf.profileName isEqualToString:@"Work"]);
+
+    DKCoveURLCommand *cDrop = [DKCoveURLCommand parseURL:[NSURL URLWithString:@"cove://dropshelf/add?path=%2Ftmp%2Fdemo%20file.txt"]];
+    assert(cDrop != nil && cDrop.kind == DKCoveURLCommandDropShelfAdd && [cDrop.filePath isEqualToString:@"/tmp/demo file.txt"]);
+
+    DKCoveURLCommand *cShield = [DKCoveURLCommand parseURL:[NSURL URLWithString:@"cove://privacy-shield?state=auto"]];
+    assert(cShield != nil && cShield.kind == DKCoveURLCommandPrivacyShield && [cShield.privacyShieldState isEqualToString:@"auto"]);
+
+    DKCoveURLCommand *cActClampHi = [DKCoveURLCommand parseURL:[NSURL URLWithString:@"cove://notch/activity?id=xcode.build&title=Building%20Cove&progress=1.8"]];
+    assert(cActClampHi != nil && cActClampHi.kind == DKCoveURLCommandNotchActivity);
+    assert([cActClampHi.activityID isEqualToString:@"xcode.build"]);
+    assert([cActClampHi.activityTitle isEqualToString:@"Building Cove"]);
+    assert(cActClampHi.hasActivityProgress == YES && fabsf(cActClampHi.activityProgress - 1.0f) < 1e-5f);
+    assert(cActClampHi.clearActivity == NO);
+
+    DKCoveURLCommand *cActClampLo = [DKCoveURLCommand parseURL:[NSURL URLWithString:@"cove://notch/activity?id=ci_1&title=Test&progress=-0.4"]];
+    assert(cActClampLo != nil && cActClampLo.hasActivityProgress == YES && fabsf(cActClampLo.activityProgress - 0.0f) < 1e-5f);
+
+    DKCoveURLCommand *cActClear = [DKCoveURLCommand parseURL:[NSURL URLWithString:@"cove://notch/activity?id=xcode.build&progress=clear"]];
+    assert(cActClear != nil && cActClear.kind == DKCoveURLCommandNotchActivity && cActClear.clearActivity == YES);
+
+    // Reject malformed schemes, path traversal, NUL bytes, invalid profile names, and invalid progress/states
+    NSArray<NSString *> *badURLs = @[
+        @"https://profile/set?name=Work",
+        @"file:///etc/passwd",
+        @"cove://profile/set?name=../../evil",
+        @"cove://profile/set?name=bad/slash",
+        @"cove://profile/set?name=",
+        @"cove://dropshelf/add?path=%2Ftmp%2F..%2Fetc%2Fpasswd",
+        @"cove://dropshelf/add?path=relative/file.txt",
+        @"cove://dropshelf/add?path=%2Ftmp%2Fbad%00name.txt",
+        @"cove://privacy-shield?state=invalid",
+        @"cove://notch/activity?id=../bad&title=Hi",
+        @"cove://notch/activity?id=ok&title=Hi&progress=NaN",
+        @"cove://notch/activity?id=ok&title=Hi&progress=notanumber",
+        @"cove://notch/activity?id=ok",
+    ];
+    for (NSString *raw in badURLs) {
+        NSURL *u = [NSURL URLWithString:raw];
+        assert([DKCoveURLCommand parseURL:u] == nil);
+    }
+
+    // 3. Named Dock Profiles persistence round-trip in isolated profiles.json
+    NSString *suite = [NSString stringWithFormat:@"com.william.cove.prof-test.%@", NSUUID.UUID.UUIDString];
+    [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
+    NSString *profFile = [tempDir stringByAppendingPathComponent:@"profiles.json"];
+
+    DKPreferences *p = [[DKPreferences alloc] initWithDomain:suite];
+    p.showMessagesPill = YES;
+    p.showMiniPlayer = YES;
+    p.privacyShieldMode = DKPrivacyShieldModeOff;
+    DKTileRecord *recA = [[DKTileRecord alloc] init];
+    recA.kind = DKTileKindApplication;
+    recA.path = @"/System/Applications/Notes.app";
+    recA.bundleIdentifier = @"com.apple.Notes";
+    recA.label = @"Notes";
+    p.persistentApps = @[recA];
+    [p save];
+
+    // Switch to built-in Presentation preset -> turns on Privacy Shield & hides Messages pill
+    assert([p switchToProfileNamed:@"Presentation" atPath:profFile]);
+    assert([p.activeProfileName isEqualToString:@"Presentation"]);
+    assert(p.privacyShieldMode == DKPrivacyShieldModeAlwaysOn);
+    assert(p.showMessagesPill == NO);
+
+    // Save custom profile "Coding" with empty persistentApps and switch back to Default -> Default restored losslessly!
+    p.persistentApps = @[];
+    assert([p saveCurrentStateAsProfileNamed:@"Coding" atPath:profFile]);
+    assert([p.activeProfileName isEqualToString:@"Coding"]);
+    assert([[p availableProfileNamesAtPath:profFile] containsObject:@"Coding"]);
+
+    assert([p switchToProfileNamed:@"Default" atPath:profFile]);
+    assert([p.activeProfileName isEqualToString:@"Default"]);
+    assert(p.privacyShieldMode == DKPrivacyShieldModeOff);
+    assert(p.showMessagesPill == YES);
+    assert(p.persistentApps.count == 1);
+    assert([p.persistentApps.firstObject.bundleIdentifier isEqualToString:@"com.apple.Notes"]);
+
+    // Delete custom profile "Coding" succeeds; deleting "Default" is refused
+    assert([p deleteProfileNamed:@"Default" atPath:profFile] == NO);
+    assert([p deleteProfileNamed:@"Coding" atPath:profFile] == YES);
+    assert(![[p availableProfileNamesAtPath:profFile] containsObject:@"Coding"]);
+
+    [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
+    printf("MultiMonitorSpacePlanAndAutomationBridgeTests: ALL PASSED\n");
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSString *dir = (argc > 1)
@@ -1428,6 +1568,7 @@ int main(int argc, const char *argv[]) {
         testImportedRecentsAndLauncher();
         testMenuBarAndDockLifecycle(dir);
         testTrashDropAndAntiTrashAppGroup(dir);
+        testMultiMonitorSpacePlanAndAutomationBridge(dir);
     }
     return 0;
 }
