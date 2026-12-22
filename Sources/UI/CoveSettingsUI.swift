@@ -282,6 +282,7 @@ struct CovePreferencesSearchGroup: Identifiable {
 private enum CoveSearchCatalog {
     static let entries: [CovePreferencesSearchEntry] = [
         .init(tab: .appearance, section: "Position & Size", title: "Position on Screen", keywords: ["left", "bottom", "right", "edge", "orientation"]),
+        .init(tab: .appearance, section: "Position & Size", title: "Display", keywords: ["monitor", "screen", "roaming", "multi-monitor", "primary", "pinned"]),
         .init(tab: .appearance, section: "Position & Size", title: "Icon Size", keywords: ["tile", "scale", "pixels", "pt"]),
         .init(tab: .appearance, section: "Position & Size", title: "Magnification", keywords: ["fisheye", "hover", "zoom", "wave"]),
         .init(tab: .appearance, section: "Position & Size", title: "Magnified Size", keywords: ["large", "zoom", "max"]),
@@ -290,6 +291,7 @@ private enum CoveSearchCatalog {
         .init(tab: .appearance, section: "Indicators & Apps", title: "Show Suggested and Recent Apps", keywords: ["recents", "history"]),
         .init(tab: .appearance, section: "Indicators & Apps", title: "Dim Hidden Application Icons", keywords: ["hidden", "opacity", "blur", "dim"]),
         .init(tab: .appearance, section: "Indicators & Apps", title: "Festive Finder Icon", keywords: ["christmas", "santa", "hat", "scarf", "finder", "holiday", "noel"]),
+        .init(tab: .appearance, section: "Dock Profiles", title: "Active Profile", keywords: ["profile", "work", "focus", "presentation", "layout", "preset", "cove://"]),
 
         .init(tab: .appGroups, section: "Opening Style", title: "Default Group Style", keywords: ["group", "folder", "glass", "grid", "radial", "arc", "fan", "ios", "pages"]),
         .init(tab: .appGroups, section: "Dock Groups", title: "Dock Groups", keywords: ["group", "bundle", "folder", "apps", "add", "delete", "rename", "ungroup"]),
@@ -299,6 +301,8 @@ private enum CoveSearchCatalog {
         .init(tab: .behavior, section: "Dock Tools", title: "Bluetooth & Battery Events", keywords: ["bluetooth", "airpods", "headphones", "battery", "charging", "magsafe", "power"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Live Microphone Privacy", keywords: ["microphone", "mic", "mute", "unmute", "privacy", "call", "zoom", "meet"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Downloads & Finder Progress", keywords: ["downloads", "safari", "finder", "copy", "progress", "drop shelf", "activity"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "External Display DDC/CI", keywords: ["ddc", "ci", "hdmi", "displayport", "usb-c", "external", "monitor", "brightness", "volume"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Privacy Shield", keywords: ["privacy", "shield", "screen share", "stream", "redact", "messages", "calendar", "zoom"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Hover Window Previews", keywords: ["expose", "thumbnails", "windows", "preview", "close", "hover"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Drop Shelf on File Drag", keywords: ["yoink", "dropover", "shelf", "drag", "drop", "files", "hold"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Open Folder Stacks on Hover", keywords: ["downloads", "stack", "fan", "grid", "quicklook", "hover"]),
@@ -407,6 +411,12 @@ struct CoveInstalledAppOption: Identifiable, Hashable {
     let bundleIdentifier: String
 }
 
+struct CoveConnectedDisplayOption: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let isPrimary: Bool
+}
+
 @MainActor
 final class CoveSettingsStore: ObservableObject {
     weak var controller: DKDockBarController?
@@ -448,6 +458,13 @@ final class CoveSettingsStore: ObservableObject {
     @Published var bezelHUDBluetoothAndBattery: Bool = true
     @Published var bezelHUDLiveMic: Bool = true
     @Published var bezelHUDDownloadsActivity: Bool = true
+    @Published var externalDisplayDDCEnabled: Bool = true
+    @Published var displayPlacementSelection: String = "roam"
+    @Published var connectedDisplays: [CoveConnectedDisplayOption] = []
+    @Published var privacyShieldMode: Int = Int(DKPrivacyShieldModeOff.rawValue)
+    @Published var activeProfileName: String = "Default"
+    @Published var availableProfiles: [String] = ["Default", "Work", "Focus", "Presentation"]
+    @Published var newProfileDraftName: String = ""
     private var previewVolumeStep: Int = 78
     private var previewBrightnessStep: Int = 15
     private var previewInputVietnamese: Bool = false
@@ -586,6 +603,24 @@ final class CoveSettingsStore: ObservableObject {
             bezelHUDBluetoothAndBattery = p.bezelHUDBluetoothAndBattery
             bezelHUDLiveMic = p.bezelHUDLiveMic
             bezelHUDDownloadsActivity = p.bezelHUDDownloadsActivity
+            externalDisplayDDCEnabled = p.externalDisplayDDCEnabled
+            switch p.displayPlacementMode {
+            case DKDisplayPlacementPrimary:
+                displayPlacementSelection = "primary"
+            case DKDisplayPlacementActiveDisplay:
+                displayPlacementSelection = "active"
+            case DKDisplayPlacementPinnedDisplay:
+                if let uuid = p.pinnedDisplayUUID, !uuid.isEmpty {
+                    displayPlacementSelection = "pin:\(uuid)"
+                } else {
+                    displayPlacementSelection = "primary"
+                }
+            default:
+                displayPlacementSelection = "roam"
+            }
+            privacyShieldMode = Int(p.privacyShieldMode.rawValue)
+            activeProfileName = p.activeProfileName.isEmpty ? "Default" : p.activeProfileName
+            availableProfiles = p.availableProfileNames()
             showMiniPlayer = p.showMiniPlayer
             showMessagesPill = p.showMessagesPill
             maxMessagesAvatars = max(1, min(3, p.maxMessagesAvatars))
@@ -603,9 +638,50 @@ final class CoveSettingsStore: ObservableObject {
             weatherCityQuery = p.weatherCustomCity
         }
         refreshLiveStatus()
+        refreshConnectedDisplays()
         refreshAppGroups()
         if installedApps.isEmpty {
             loadInstalledAppsCatalog()
+        }
+    }
+
+    func refreshConnectedDisplays() {
+        let raw = DKDockBarController.connectedDisplaysInfo()
+        connectedDisplays = raw.compactMap { dict in
+            guard let uuid = dict["uuid"], !uuid.isEmpty else { return nil }
+            let name = dict["name"] ?? "Display"
+            let primary = (dict["primary"] == "1")
+            return CoveConnectedDisplayOption(id: uuid, name: name, isPrimary: primary)
+        }
+    }
+
+    func switchDockProfile(to name: String) {
+        guard let ctrl = controller else { return }
+        if ctrl.switch(toDockProfileNamed: name) {
+            syncFromController()
+        }
+    }
+
+    func saveCurrentAsProfile() {
+        guard let ctrl = controller else { return }
+        let target = newProfileDraftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = target.isEmpty ? activeProfileName : target
+        if ctrl.model.preferences.saveCurrentState(asProfileNamed: finalName) {
+            newProfileDraftName = ""
+            syncFromController()
+        }
+    }
+
+    func deleteActiveProfile() {
+        guard let ctrl = controller, activeProfileName != "Default" else { return }
+        if ctrl.model.preferences.deleteProfileNamed(activeProfileName) {
+            ctrl.model.rebuildFromPreferences()
+            if ctrl.model.observeSystem {
+                ctrl.model.syncRunningApplications()
+            }
+            ctrl.model.refreshAllIcons()
+            ctrl.actionsDidChangeDockPreferences(ctrl.actions)
+            syncFromController()
         }
     }
 
@@ -849,6 +925,22 @@ final class CoveSettingsStore: ObservableObject {
         p.bezelHUDBluetoothAndBattery = bezelHUDBluetoothAndBattery
         p.bezelHUDLiveMic = bezelHUDLiveMic
         p.bezelHUDDownloadsActivity = bezelHUDDownloadsActivity
+        p.externalDisplayDDCEnabled = externalDisplayDDCEnabled
+        if displayPlacementSelection == "primary" {
+            p.displayPlacementMode = DKDisplayPlacementPrimary
+            p.pinnedDisplayUUID = nil
+        } else if displayPlacementSelection == "active" {
+            p.displayPlacementMode = DKDisplayPlacementActiveDisplay
+            p.pinnedDisplayUUID = nil
+        } else if displayPlacementSelection.hasPrefix("pin:") {
+            let uuid = String(displayPlacementSelection.dropFirst(4))
+            p.displayPlacementMode = DKDisplayPlacementPinnedDisplay
+            p.pinnedDisplayUUID = uuid.isEmpty ? nil : uuid
+        } else {
+            p.displayPlacementMode = DKDisplayPlacementRoamBottomEdge
+            p.pinnedDisplayUUID = nil
+        }
+        p.privacyShieldMode = DKPrivacyShieldMode(rawValue: UInt32(privacyShieldMode))
         p.showMiniPlayer = showMiniPlayer
         p.showMessagesPill = showMessagesPill
         p.maxMessagesAvatars = max(1, min(3, maxMessagesAvatars))
@@ -3454,6 +3546,28 @@ struct CovePreferencesView: View {
                 .id("Position on Screen")
 
                 CoveSettingRow(
+                    title: "Display",
+                    description: "Roam Cove across displays by pushing the pointer to any bottom edge, or pin Cove to one display."
+                ) {
+                    Picker("", selection: $store.displayPlacementSelection) {
+                        Text("Automatic Bottom-Edge Roaming").tag("roam")
+                        Text("Primary Display").tag("primary")
+                        Text("Follow Active Display").tag("active")
+                        if !store.connectedDisplays.isEmpty {
+                            Divider()
+                            ForEach(store.connectedDisplays) { disp in
+                                Text(disp.isPrimary ? "\(disp.name) (Primary)" : disp.name)
+                                    .tag("pin:\(disp.id)")
+                            }
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 230)
+                    .onChange(of: store.displayPlacementSelection) { _, _ in store.applyAndSave() }
+                }
+
+                CoveSettingRow(
                     title: "Icon Size",
                     description: store.hasActiveInlinePills
                         ? "Minimum 40 pt while inline Dock widgets are active. Hold ⌥ while dragging the Dock separator to snap in 16 pt steps."
@@ -3547,8 +3661,59 @@ struct CovePreferencesView: View {
                         .onChange(of: store.festiveFinderIcon) { _, _ in store.applyAndSave() }
                 }
             }
+
+            Section("Dock Profiles") {
+                CoveSettingRow(
+                    title: "Active Profile",
+                    description: "Switch pinned apps and widget presets instantly or via cove://profile/set?name=Work."
+                ) {
+                    HStack(spacing: 8) {
+                        Picker("", selection: Binding(
+                            get: { store.activeProfileName },
+                            set: { store.switchDockProfile(to: $0) }
+                        )) {
+                            ForEach(store.availableProfiles, id: \.self) { name in
+                                Text(name).tag(name)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 150)
+
+                        if store.activeProfileName != "Default" {
+                            Button(role: .destructive) {
+                                store.deleteActiveProfile()
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Delete current profile")
+                        }
+                    }
+                }
+
+                CoveSettingRow(
+                    title: "Save Current Layout",
+                    description: "Save your current pinned apps and widget settings into a named profile."
+                ) {
+                    HStack(spacing: 6) {
+                        TextField("Profile name…", text: $store.newProfileDraftName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 145)
+                            .onSubmit { store.saveCurrentAsProfile() }
+                        Button("Save") {
+                            store.saveCurrentAsProfile()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
+        .onAppear {
+            store.refreshConnectedDisplays()
+        }
     }
 
     // MARK: - App Groups Tab (iOS 9/Page Groups + Glass Grid / Radial Arc Styles)
@@ -3695,6 +3860,15 @@ struct CovePreferencesView: View {
                     }
 
                     CoveSettingRow(
+                        title: "External Display DDC/CI",
+                        description: "Control brightness and fixed-volume HDMI/DisplayPort speakers on external monitors via Apple Silicon IOAVService."
+                    ) {
+                        Toggle("", isOn: $store.externalDisplayDDCEnabled)
+                            .labelsHidden()
+                            .onChange(of: store.externalDisplayDDCEnabled) { _, _ in store.applyAndSave() }
+                    }
+
+                    CoveSettingRow(
                         title: "Preview System HUD",
                         description: "Preview hardware sliders, elongating sun rays, input badges, and live microphone controls."
                     ) {
@@ -3744,6 +3918,21 @@ struct CovePreferencesView: View {
                     Toggle("", isOn: $store.stackHoverToOpen)
                         .labelsHidden()
                         .onChange(of: store.stackHoverToOpen) { _, _ in store.applyAndSave() }
+                }
+
+                CoveSettingRow(
+                    title: "Privacy Shield",
+                    description: "Mask Messages senders and Calendar event titles when screen sharing. Hold ⌥ while hovering to peek."
+                ) {
+                    Picker("", selection: $store.privacyShieldMode) {
+                        Text("Off").tag(Int(DKPrivacyShieldModeOff.rawValue))
+                        Text("Auto When Screen Shared").tag(Int(DKPrivacyShieldModeAutoWhenScreenShared.rawValue))
+                        Text("Always On").tag(Int(DKPrivacyShieldModeAlwaysOn.rawValue))
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 205)
+                    .onChange(of: store.privacyShieldMode) { _, _ in store.applyAndSave() }
                 }
             }
 
