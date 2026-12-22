@@ -218,6 +218,11 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
         _bezelHUDBluetoothAndBattery = YES;
         _bezelHUDLiveMic = YES;
         _bezelHUDDownloadsActivity = YES;
+        _externalDisplayDDCEnabled = YES;
+        _displayPlacementMode = DKDisplayPlacementRoamBottomEdge;
+        _pinnedDisplayUUID = nil;
+        _privacyShieldMode = DKPrivacyShieldModeOff;
+        _activeProfileName = @"Default";
         _appGroupStyle = DKAppGroupOpenStyleGlassGrid;
         _festiveFinderIcon = YES;
         _hasCompletedOnboarding = NO;
@@ -349,6 +354,25 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     if ([d objectForKey:@"bezel-hud-bluetooth-battery"]) self.bezelHUDBluetoothAndBattery = [d boolForKey:@"bezel-hud-bluetooth-battery"];
     if ([d objectForKey:@"bezel-hud-live-mic"]) self.bezelHUDLiveMic = [d boolForKey:@"bezel-hud-live-mic"];
     if ([d objectForKey:@"bezel-hud-downloads-activity"]) self.bezelHUDDownloadsActivity = [d boolForKey:@"bezel-hud-downloads-activity"];
+    if ([d objectForKey:@"external-display-ddc-enabled"]) self.externalDisplayDDCEnabled = [d boolForKey:@"external-display-ddc-enabled"];
+    if ([d objectForKey:@"display-placement-mode"]) {
+        NSInteger pm = [d integerForKey:@"display-placement-mode"];
+        if (pm >= DKDisplayPlacementPrimary && pm <= DKDisplayPlacementPinnedDisplay) {
+            self.displayPlacementMode = (DKDisplayPlacementMode)pm;
+        }
+    }
+    NSString *pinnedUUID = [d stringForKey:@"pinned-display-uuid"];
+    self.pinnedDisplayUUID = ([pinnedUUID isKindOfClass:[NSString class]] && pinnedUUID.length > 0) ? pinnedUUID : nil;
+    if ([d objectForKey:@"privacy-shield-mode"]) {
+        NSInteger psm = [d integerForKey:@"privacy-shield-mode"];
+        if (psm >= DKPrivacyShieldModeOff && psm <= DKPrivacyShieldModeAlwaysOn) {
+            self.privacyShieldMode = (DKPrivacyShieldMode)psm;
+        }
+    }
+    NSString *profName = [d stringForKey:@"active-profile-name"];
+    if ([profName isKindOfClass:[NSString class]] && profName.length > 0) {
+        self.activeProfileName = profName;
+    }
     if ([d objectForKey:@"app-group-style"]) {
         NSInteger st = [d integerForKey:@"app-group-style"];
         self.appGroupStyle = (st == DKAppGroupOpenStyleRadialArc) ? DKAppGroupOpenStyleRadialArc : DKAppGroupOpenStyleGlassGrid;
@@ -442,6 +466,15 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     [d setBool:self.bezelHUDBluetoothAndBattery forKey:@"bezel-hud-bluetooth-battery"];
     [d setBool:self.bezelHUDLiveMic forKey:@"bezel-hud-live-mic"];
     [d setBool:self.bezelHUDDownloadsActivity forKey:@"bezel-hud-downloads-activity"];
+    [d setBool:self.externalDisplayDDCEnabled forKey:@"external-display-ddc-enabled"];
+    [d setInteger:self.displayPlacementMode forKey:@"display-placement-mode"];
+    if (self.pinnedDisplayUUID.length > 0) {
+        [d setObject:self.pinnedDisplayUUID forKey:@"pinned-display-uuid"];
+    } else {
+        [d removeObjectForKey:@"pinned-display-uuid"];
+    }
+    [d setInteger:self.privacyShieldMode forKey:@"privacy-shield-mode"];
+    [d setObject:(self.activeProfileName.length > 0 ? self.activeProfileName : @"Default") forKey:@"active-profile-name"];
     [d setInteger:self.appGroupStyle forKey:@"app-group-style"];
     [d setBool:self.festiveFinderIcon forKey:@"festive-finder-icon"];
     [d setBool:self.hasCompletedOnboarding forKey:@"has-completed-onboarding"];
@@ -848,6 +881,437 @@ static NSString * const kDKLaunchAgentLabel = @"com.william.cove";
     (void)ran;
     (void)bootstrapStatus;
     return [self isLaunchAtLoginEnabled];
+}
+
+#pragma mark - Named Dock Profiles (profiles.json)
+
+static NSArray<NSString *> *DKBuiltinProfileNames(void) {
+    return @[@"Default", @"Work", @"Focus", @"Presentation"];
+}
+
++ (NSString *)defaultProfilesFilePath {
+    NSString *appSupport = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Cove"];
+    return [appSupport stringByAppendingPathComponent:@"profiles.json"];
+}
+
++ (nullable NSString *)sanitizedProfileName:(nullable NSString *)rawName {
+    if (![rawName isKindOfClass:[NSString class]]) return nil;
+    NSString *trimmed = [rawName stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0 || trimmed.length > 48) return nil;
+    if ([trimmed containsString:@"/"] || [trimmed containsString:@"\\"] || [trimmed containsString:@".."]) {
+        return nil;
+    }
+    NSCharacterSet *ctrl = NSCharacterSet.controlCharacterSet;
+    if ([trimmed rangeOfCharacterFromSet:ctrl].location != NSNotFound) {
+        return nil;
+    }
+    return trimmed;
+}
+
+- (NSDictionary<NSString *, id> *)serializedCurrentProfileSnapshot {
+    NSMutableArray *apps = [NSMutableArray arrayWithCapacity:self.persistentApps.count];
+    for (DKTileRecord *r in self.persistentApps) {
+        [apps addObject:[r toDictionary]];
+    }
+    NSMutableArray *others = [NSMutableArray arrayWithCapacity:self.persistentOthers.count];
+    for (DKTileRecord *r in self.persistentOthers) {
+        [others addObject:[r toDictionary]];
+    }
+    return @{
+        @"persistentApps": apps,
+        @"persistentOthers": others,
+        @"showMiniPlayer": @(self.showMiniPlayer),
+        @"showMessagesPill": @(self.showMessagesPill),
+        @"showCalendarWidget": @(self.showCalendarWidget),
+        @"showWeatherWidget": @(self.showWeatherWidget),
+        @"showRecents": @(self.showRecents),
+        @"privacyShieldMode": @(self.privacyShieldMode),
+        @"autohide": @(self.autohide),
+    };
+}
+
+- (void)applyProfileSnapshot:(NSDictionary<NSString *, id> *)snap {
+    if (![snap isKindOfClass:[NSDictionary class]]) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray *rawApps = snap[@"persistentApps"];
+    if ([rawApps isKindOfClass:[NSArray class]]) {
+        NSMutableArray<DKTileRecord *> *apps = [NSMutableArray arrayWithCapacity:rawApps.count];
+        for (id item in rawApps) {
+            DKTileRecord *r = [DKTileRecord fromDictionary:item];
+            if (r) {
+                DKNormalizeSystemAppRecord(r, fm);
+                [apps addObject:r];
+            }
+        }
+        self.persistentApps = apps;
+    }
+    NSArray *rawOthers = snap[@"persistentOthers"];
+    if ([rawOthers isKindOfClass:[NSArray class]]) {
+        NSMutableArray<DKTileRecord *> *others = [NSMutableArray arrayWithCapacity:rawOthers.count];
+        for (id item in rawOthers) {
+            DKTileRecord *r = [DKTileRecord fromDictionary:item];
+            if (r) [others addObject:r];
+        }
+        self.persistentOthers = others;
+    }
+    if ([snap[@"showMiniPlayer"] isKindOfClass:[NSNumber class]]) self.showMiniPlayer = [snap[@"showMiniPlayer"] boolValue];
+    if ([snap[@"showMessagesPill"] isKindOfClass:[NSNumber class]]) self.showMessagesPill = [snap[@"showMessagesPill"] boolValue];
+    if ([snap[@"showCalendarWidget"] isKindOfClass:[NSNumber class]]) self.showCalendarWidget = [snap[@"showCalendarWidget"] boolValue];
+    if ([snap[@"showWeatherWidget"] isKindOfClass:[NSNumber class]]) self.showWeatherWidget = [snap[@"showWeatherWidget"] boolValue];
+    if ([snap[@"showRecents"] isKindOfClass:[NSNumber class]]) self.showRecents = [snap[@"showRecents"] boolValue];
+    if ([snap[@"privacyShieldMode"] isKindOfClass:[NSNumber class]]) {
+        NSInteger m = [snap[@"privacyShieldMode"] integerValue];
+        if (m >= DKPrivacyShieldModeOff && m <= DKPrivacyShieldModeAlwaysOn) {
+            self.privacyShieldMode = (DKPrivacyShieldMode)m;
+        }
+    }
+    if ([snap[@"autohide"] isKindOfClass:[NSNumber class]]) self.autohide = [snap[@"autohide"] boolValue];
+}
+
++ (NSMutableDictionary<NSString *, NSDictionary<NSString *, id> *> *)loadProfilesStoreAtPath:(NSString *)filePath {
+    NSMutableDictionary<NSString *, NSDictionary<NSString *, id> *> *out = [NSMutableDictionary dictionary];
+    if (filePath.length == 0) return out;
+    NSData *data = [NSData dataWithContentsOfFile:filePath];
+    if (data.length == 0) return out;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![parsed isKindOfClass:[NSDictionary class]]) return out;
+    NSDictionary *profiles = ((NSDictionary *)parsed)[@"profiles"];
+    if (![profiles isKindOfClass:[NSDictionary class]]) return out;
+    for (id key in profiles) {
+        if ([key isKindOfClass:[NSString class]] && [profiles[key] isKindOfClass:[NSDictionary class]]) {
+            NSString *clean = [self sanitizedProfileName:key];
+            if (clean.length > 0) {
+                out[clean] = profiles[key];
+            }
+        }
+    }
+    return out;
+}
+
++ (BOOL)writeProfilesStore:(NSDictionary<NSString *, NSDictionary<NSString *, id> *> *)profiles toPath:(NSString *)filePath {
+    if (filePath.length == 0) return NO;
+    NSString *dir = filePath.stringByDeletingLastPathComponent;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (dir.length > 0 && ![fm fileExistsAtPath:dir]) {
+        if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
+            return NO;
+        }
+    }
+    NSDictionary *root = @{
+        @"version": @1,
+        @"profiles": profiles ?: @{},
+    };
+    NSError *err = nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:root
+                                                   options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
+                                                     error:&err];
+    if (!json || err) return NO;
+    return [json writeToFile:filePath options:NSDataWritingAtomic error:nil];
+}
+
+- (NSArray<NSString *> *)availableProfileNames {
+    return [self availableProfileNamesAtPath:[DKPreferences defaultProfilesFilePath]];
+}
+
+- (NSArray<NSString *> *)availableProfileNamesAtPath:(NSString *)filePath {
+    NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet orderedSetWithArray:DKBuiltinProfileNames()];
+    NSDictionary *stored = [DKPreferences loadProfilesStoreAtPath:filePath];
+    NSArray<NSString *> *sortedKeys = [stored.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    for (NSString *k in sortedKeys) {
+        [names addObject:k];
+    }
+    if (self.activeProfileName.length > 0) {
+        NSString *active = [DKPreferences sanitizedProfileName:self.activeProfileName];
+        if (active.length > 0) [names addObject:active];
+    }
+    return names.array;
+}
+
+- (BOOL)saveCurrentStateAsProfileNamed:(NSString *)name {
+    return [self saveCurrentStateAsProfileNamed:name atPath:[DKPreferences defaultProfilesFilePath]];
+}
+
+- (BOOL)saveCurrentStateAsProfileNamed:(NSString *)name atPath:(NSString *)filePath {
+    NSString *clean = [DKPreferences sanitizedProfileName:name];
+    if (clean.length == 0) return NO;
+    NSMutableDictionary<NSString *, NSDictionary<NSString *, id> *> *store = [DKPreferences loadProfilesStoreAtPath:filePath];
+    // Preserve previous Default profile snapshot before saving under a brand-new profile name
+    NSString *prevActive = [DKPreferences sanitizedProfileName:self.activeProfileName] ?: @"Default";
+    if (![prevActive isEqualToString:clean] && !store[prevActive]) {
+        store[prevActive] = [self serializedCurrentProfileSnapshot];
+    }
+    store[clean] = [self serializedCurrentProfileSnapshot];
+    if (![DKPreferences writeProfilesStore:store toPath:filePath]) {
+        return NO;
+    }
+    self.activeProfileName = clean;
+    [self save];
+    return YES;
+}
+
+- (BOOL)switchToProfileNamed:(NSString *)name {
+    return [self switchToProfileNamed:name atPath:[DKPreferences defaultProfilesFilePath]];
+}
+
+- (BOOL)switchToProfileNamed:(NSString *)name atPath:(NSString *)filePath {
+    NSString *clean = [DKPreferences sanitizedProfileName:name];
+    if (clean.length == 0) return NO;
+
+    NSMutableDictionary<NSString *, NSDictionary<NSString *, id> *> *store = [DKPreferences loadProfilesStoreAtPath:filePath];
+    NSString *matchedKey = nil;
+    for (NSString *k in store) {
+        if ([k caseInsensitiveCompare:clean] == NSOrderedSame) {
+            matchedKey = k;
+            break;
+        }
+    }
+    NSString *builtinMatch = nil;
+    for (NSString *b in DKBuiltinProfileNames()) {
+        if ([b caseInsensitiveCompare:clean] == NSOrderedSame) {
+            builtinMatch = b;
+            break;
+        }
+    }
+    NSString *targetName = matchedKey ?: builtinMatch;
+    if (targetName.length == 0) {
+        return NO;
+    }
+
+    NSString *currentActive = [DKPreferences sanitizedProfileName:self.activeProfileName] ?: @"Default";
+    if ([currentActive caseInsensitiveCompare:targetName] == NSOrderedSame) {
+        if (!store[currentActive]) {
+            store[currentActive] = [self serializedCurrentProfileSnapshot];
+            [DKPreferences writeProfilesStore:store toPath:filePath];
+        }
+        return YES;
+    }
+
+    // Snapshot current active profile before switching so switching back is lossless.
+    store[currentActive] = [self serializedCurrentProfileSnapshot];
+
+    NSDictionary<NSString *, id> *targetSnap = store[targetName];
+    if (targetSnap) {
+        [self applyProfileSnapshot:targetSnap];
+    } else if ([targetName isEqualToString:@"Focus"]) {
+        self.showMessagesPill = NO;
+        self.showMiniPlayer = NO;
+        self.showWeatherWidget = NO;
+        self.showRecents = NO;
+        self.showCalendarWidget = YES;
+        store[targetName] = [self serializedCurrentProfileSnapshot];
+    } else if ([targetName isEqualToString:@"Presentation"]) {
+        self.privacyShieldMode = DKPrivacyShieldModeAlwaysOn;
+        self.showMessagesPill = NO;
+        self.showWeatherWidget = NO;
+        self.showRecents = NO;
+        store[targetName] = [self serializedCurrentProfileSnapshot];
+    } else if ([targetName isEqualToString:@"Work"]) {
+        self.privacyShieldMode = DKPrivacyShieldModeAutoWhenScreenShared;
+        self.showCalendarWidget = YES;
+        self.showMessagesPill = YES;
+        self.showMiniPlayer = YES;
+        store[targetName] = [self serializedCurrentProfileSnapshot];
+    } else {
+        // Default profile not yet persisted: keep current layout and save it cleanly.
+        store[targetName] = [self serializedCurrentProfileSnapshot];
+    }
+
+    [DKPreferences writeProfilesStore:store toPath:filePath];
+    self.activeProfileName = targetName;
+    [self save];
+    return YES;
+}
+
+- (BOOL)deleteProfileNamed:(NSString *)name {
+    return [self deleteProfileNamed:name atPath:[DKPreferences defaultProfilesFilePath]];
+}
+
+- (BOOL)deleteProfileNamed:(NSString *)name atPath:(NSString *)filePath {
+    NSString *clean = [DKPreferences sanitizedProfileName:name];
+    if (clean.length == 0 || [clean caseInsensitiveCompare:@"Default"] == NSOrderedSame) {
+        return NO;
+    }
+    NSMutableDictionary<NSString *, NSDictionary<NSString *, id> *> *store = [DKPreferences loadProfilesStoreAtPath:filePath];
+    NSString *matchedKey = nil;
+    for (NSString *k in store) {
+        if ([k caseInsensitiveCompare:clean] == NSOrderedSame) {
+            matchedKey = k;
+            break;
+        }
+    }
+    if (!matchedKey) return NO;
+    [store removeObjectForKey:matchedKey];
+    if (![DKPreferences writeProfilesStore:store toPath:filePath]) {
+        return NO;
+    }
+    if ([self.activeProfileName caseInsensitiveCompare:matchedKey] == NSOrderedSame) {
+        [self switchToProfileNamed:@"Default" atPath:filePath];
+    }
+    return YES;
+}
+
+@end
+
+#pragma mark - cove:// Automation URL Parser & Strict Validator
+
+@interface DKCoveURLCommand ()
+@property (nonatomic, assign, readwrite) DKCoveURLCommandKind kind;
+@property (nonatomic, copy, readwrite, nullable) NSString *profileName;
+@property (nonatomic, copy, readwrite, nullable) NSString *filePath;
+@property (nonatomic, copy, readwrite, nullable) NSString *privacyShieldState;
+@property (nonatomic, copy, readwrite, nullable) NSString *activityID;
+@property (nonatomic, copy, readwrite, nullable) NSString *activityTitle;
+@property (nonatomic, assign, readwrite) float activityProgress;
+@property (nonatomic, assign, readwrite) BOOL hasActivityProgress;
+@property (nonatomic, assign, readwrite) BOOL clearActivity;
+@end
+
+@implementation DKCoveURLCommand
+
+static NSString * _Nullable DKQueryValue(NSArray<NSURLQueryItem *> *items, NSString *key) {
+    for (NSURLQueryItem *item in items) {
+        if ([item.name caseInsensitiveCompare:key] == NSOrderedSame) {
+            return item.value;
+        }
+    }
+    return nil;
+}
+
+static BOOL DKIsValidActivityID(NSString *raw) {
+    if (raw.length == 0 || raw.length > 64) return NO;
+    for (NSUInteger i = 0; i < raw.length; ++i) {
+        unichar c = [raw characterAtIndex:i];
+        BOOL ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) return NO;
+    }
+    if ([raw isEqualToString:@"."] || [raw isEqualToString:@".."]) return NO;
+    return YES;
+}
+
+static NSString * _Nullable DKSanitizeActivityTitle(NSString * _Nullable raw) {
+    if (![raw isKindOfClass:[NSString class]]) return nil;
+    NSMutableString *out = [NSMutableString stringWithCapacity:MIN((NSUInteger)64, raw.length)];
+    for (NSUInteger i = 0; i < raw.length; ++i) {
+        unichar c = [raw characterAtIndex:i];
+        if (c < 0x20 || c == 0x7F) {
+            [out appendString:@" "];
+        } else {
+            [out appendFormat:@"%C", c];
+        }
+    }
+    NSString *trimmed = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) return nil;
+    if (trimmed.length > 64) {
+        trimmed = [trimmed substringToIndex:64];
+    }
+    return trimmed;
+}
+
+static BOOL DKValidateAbsoluteNoTraversalPath(NSString *rawPath, NSString * _Nullable * _Nullable outCleanPath) {
+    if (![rawPath isKindOfClass:[NSString class]] || rawPath.length == 0 || rawPath.length > 4096) return NO;
+    if (![rawPath hasPrefix:@"/"]) return NO;
+    for (NSUInteger i = 0; i < rawPath.length; ++i) {
+        unichar c = [rawPath characterAtIndex:i];
+        if (c == 0 || c < 0x20 || c == 0x7F) return NO;
+    }
+    NSArray<NSString *> *components = [rawPath pathComponents];
+    for (NSString *comp in components) {
+        if ([comp isEqualToString:@".."]) {
+            return NO;
+        }
+    }
+    NSString *standardized = [rawPath stringByStandardizingPath];
+    if (![standardized hasPrefix:@"/"]) return NO;
+    if (outCleanPath) *outCleanPath = standardized;
+    return YES;
+}
+
++ (nullable instancetype)parseURL:(nullable NSURL *)url {
+    if (![url isKindOfClass:[NSURL class]]) return nil;
+    if (!url.scheme || [url.scheme caseInsensitiveCompare:@"cove"] != NSOrderedSame) {
+        return nil;
+    }
+    NSURLComponents *comps = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    if (!comps) return nil;
+
+    NSString *host = comps.host.lowercaseString ?: @"";
+    NSString *path = comps.path.lowercaseString ?: @"";
+    if ([path hasSuffix:@"/"] && path.length > 1) {
+        path = [path substringToIndex:path.length - 1];
+    }
+    NSArray<NSURLQueryItem *> *q = comps.queryItems ?: @[];
+
+    if ([host isEqualToString:@"profile"] && [path isEqualToString:@"/set"]) {
+        NSString *name = [DKPreferences sanitizedProfileName:DKQueryValue(q, @"name")];
+        if (name.length == 0) return nil;
+        DKCoveURLCommand *cmd = [[DKCoveURLCommand alloc] init];
+        cmd.kind = DKCoveURLCommandProfileSet;
+        cmd.profileName = name;
+        return cmd;
+    }
+
+    if ([host isEqualToString:@"dropshelf"] && [path isEqualToString:@"/add"]) {
+        // Also reject raw percent-encoded NUL bytes (%00) before decoding
+        NSString *rawPercentQuery = comps.percentEncodedQuery ?: @"";
+        if ([rawPercentQuery.lowercaseString containsString:@"%00"]) return nil;
+        NSString *rawPath = DKQueryValue(q, @"path");
+        NSString *cleanPath = nil;
+        if (!DKValidateAbsoluteNoTraversalPath(rawPath, &cleanPath)) {
+            return nil;
+        }
+        DKCoveURLCommand *cmd = [[DKCoveURLCommand alloc] init];
+        cmd.kind = DKCoveURLCommandDropShelfAdd;
+        cmd.filePath = cleanPath;
+        return cmd;
+    }
+
+    if ([host isEqualToString:@"privacy-shield"] && (path.length == 0 || [path isEqualToString:@"/"])) {
+        NSString *state = DKQueryValue(q, @"state").lowercaseString;
+        if (!([state isEqualToString:@"on"] ||
+              [state isEqualToString:@"off"] ||
+              [state isEqualToString:@"auto"] ||
+              [state isEqualToString:@"toggle"])) {
+            return nil;
+        }
+        DKCoveURLCommand *cmd = [[DKCoveURLCommand alloc] init];
+        cmd.kind = DKCoveURLCommandPrivacyShield;
+        cmd.privacyShieldState = state;
+        return cmd;
+    }
+
+    if ([host isEqualToString:@"notch"] && [path isEqualToString:@"/activity"]) {
+        NSString *actID = DKQueryValue(q, @"id");
+        if (!DKIsValidActivityID(actID)) return nil;
+
+        NSString *progressStr = [DKQueryValue(q, @"progress") stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        BOOL isClear = (progressStr.length > 0 && [progressStr caseInsensitiveCompare:@"clear"] == NSOrderedSame);
+        DKCoveURLCommand *cmd = [[DKCoveURLCommand alloc] init];
+        cmd.kind = DKCoveURLCommandNotchActivity;
+        cmd.activityID = actID;
+        cmd.clearActivity = isClear;
+
+        if (!isClear) {
+            NSString *title = DKSanitizeActivityTitle(DKQueryValue(q, @"title"));
+            if (title.length == 0) return nil;
+            cmd.activityTitle = title;
+
+            if (progressStr.length > 0) {
+                NSScanner *sc = [NSScanner scannerWithString:progressStr];
+                double val = 0.0;
+                if (![sc scanDouble:&val] || !sc.isAtEnd || !isfinite(val)) {
+                    return nil;
+                }
+                if (val < 0.0) val = 0.0;
+                if (val > 1.0) val = 1.0;
+                cmd.activityProgress = (float)val;
+                cmd.hasActivityProgress = YES;
+            }
+        }
+        return cmd;
+    }
+
+    return nil;
 }
 
 @end

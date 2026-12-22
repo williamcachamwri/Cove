@@ -66,6 +66,21 @@ typedef enum DKWeatherTempUnit {
     DKWeatherTempUnitFahrenheit = 2,
 } DKWeatherTempUnit;
 
+// Multi-monitor Dock placement modes
+typedef enum DKDisplayPlacementMode {
+    DKDisplayPlacementPrimary        = 0,
+    DKDisplayPlacementRoamBottomEdge = 1,
+    DKDisplayPlacementActiveDisplay  = 2,
+    DKDisplayPlacementPinnedDisplay  = 3,
+} DKDisplayPlacementMode;
+
+// Screen-share & streamer Privacy Shield modes
+typedef enum DKPrivacyShieldMode {
+    DKPrivacyShieldModeOff                  = 0,
+    DKPrivacyShieldModeAutoWhenScreenShared = 1,
+    DKPrivacyShieldModeAlwaysOn             = 2,
+} DKPrivacyShieldMode;
+
 // Exact DockMenus.plist showas / displayas / arrangement values
 typedef enum DKStackShowAs {
     DKStackShowAsAutomatic = 0, // 6001
@@ -164,6 +179,8 @@ typedef enum DKMenuCommand {
     DKMenuCommandRecentsServers     = 20029,
     DKMenuCommandRecentsVolumes     = 20030,
     DKMenuCommandRecentsItems       = 20031,
+    DKMenuCommandTogglePrivacyShield = 20032,
+    DKMenuCommandSelectProfile      = 20033,
     DKMenuCommandQuitDockClone      = 20099,
 } DKMenuCommand;
 

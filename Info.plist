@@ -24,6 +24,19 @@
 	<string>Cove</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.william.cove.url</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>cove</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.11</string>
 	<key>CFBundleVersion</key>

@@ -67,6 +67,11 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) BOOL bezelHUDBluetoothAndBattery; // Transient Bluetooth connect + battery & MagSafe/low-battery badges
 @property (nonatomic, assign) BOOL bezelHUDLiveMic;             // Layer 2 Live Activity: live Mic indicator + 1-click Mute/Unmute
 @property (nonatomic, assign) BOOL bezelHUDDownloadsActivity;   // Layer 2 Live Activity: Downloads & Finder copy -> Drop Shelf handoff
+@property (nonatomic, assign) BOOL externalDisplayDDCEnabled;   // Tier-3 Apple Silicon IOAVService DDC/CI fallback for external monitors
+@property (nonatomic, assign) DKDisplayPlacementMode displayPlacementMode; // Primary / Bottom-Edge Roaming / Active Display / Pinned UUID
+@property (nonatomic, copy, nullable) NSString *pinnedDisplayUUID;         // CGDisplay UUID string when displayPlacementMode == PinnedDisplay
+@property (nonatomic, assign) DKPrivacyShieldMode privacyShieldMode;       // Redact Messages & Calendar widgets when screen sharing
+@property (nonatomic, copy) NSString *activeProfileName;                   // Named Dock Profile ("Default", "Work", "Focus", "Presentation", ...)
 @property (nonatomic, assign) DKAppGroupOpenStyle appGroupStyle; // Default open style for App Groups (Glass Grid vs Radial Arc)
 @property (nonatomic, assign) BOOL festiveFinderIcon;     // Christmas Santa hat & knit scarf overlay on Finder Dock icon
 @property (nonatomic, assign) BOOL hasCompletedOnboarding; // Guided first-launch tour completed
@@ -94,6 +99,39 @@ extern NSString * const DKPreferencesDidChangeNotification;
 + (BOOL)isLaunchAtLoginEnabled;
 + (BOOL)setLaunchAtLoginEnabled:(BOOL)enabled error:(NSError * _Nullable * _Nullable)outError;
 
+// Named Dock Profiles (stored in ~/Library/Application Support/Cove/profiles.json)
++ (NSString *)defaultProfilesFilePath;
++ (nullable NSString *)sanitizedProfileName:(nullable NSString *)rawName;
+- (NSArray<NSString *> *)availableProfileNames;
+- (NSArray<NSString *> *)availableProfileNamesAtPath:(NSString *)filePath;
+- (BOOL)saveCurrentStateAsProfileNamed:(NSString *)name;
+- (BOOL)saveCurrentStateAsProfileNamed:(NSString *)name atPath:(NSString *)filePath;
+- (BOOL)switchToProfileNamed:(NSString *)name;
+- (BOOL)switchToProfileNamed:(NSString *)name atPath:(NSString *)filePath;
+- (BOOL)deleteProfileNamed:(NSString *)name;
+- (BOOL)deleteProfileNamed:(NSString *)name atPath:(NSString *)filePath;
+
+@end
+
+typedef NS_ENUM(NSInteger, DKCoveURLCommandKind) {
+    DKCoveURLCommandProfileSet    = 1,
+    DKCoveURLCommandDropShelfAdd  = 2,
+    DKCoveURLCommandPrivacyShield = 3,
+    DKCoveURLCommandNotchActivity = 4,
+};
+
+@interface DKCoveURLCommand : NSObject
+@property (nonatomic, assign, readonly) DKCoveURLCommandKind kind;
+@property (nonatomic, copy, readonly, nullable) NSString *profileName;
+@property (nonatomic, copy, readonly, nullable) NSString *filePath;
+@property (nonatomic, copy, readonly, nullable) NSString *privacyShieldState;
+@property (nonatomic, copy, readonly, nullable) NSString *activityID;
+@property (nonatomic, copy, readonly, nullable) NSString *activityTitle;
+@property (nonatomic, assign, readonly) float activityProgress;
+@property (nonatomic, assign, readonly) BOOL hasActivityProgress;
+@property (nonatomic, assign, readonly) BOOL clearActivity;
+
++ (nullable instancetype)parseURL:(nullable NSURL *)url;
 @end
 
 NS_ASSUME_NONNULL_END
