@@ -1108,7 +1108,8 @@ static NSShadow *DKCalendarSoftLegibilityShadow(BOOL dark) {
 }
 
 - (void)openEventItem:(DKCalendarEventSummary *)item {
-    if (item.meetingURL) {
+    BOOL masked = self.privacyShieldActive && ((NSEvent.modifierFlags & NSEventModifierFlagOption) == 0);
+    if (!masked && item.meetingURL) {
         [self dismissAnimated:YES];
         [NSWorkspace.sharedWorkspace openURL:item.meetingURL];
         return;
@@ -1623,15 +1624,31 @@ static NSShadow *DKCalendarSoftLegibilityShadow(BOOL dark) {
     const CGFloat rowGap = 3.0;
     NSUInteger showCount = MIN(maxVisible, events.count);
     CGFloat lowestRowY = hostH;
+    BOOL maskForPrivacy = self.privacyShieldActive && ((NSEvent.modifierFlags & NSEventModifierFlagOption) == 0);
     for (NSUInteger i = 0; i < showCount; ++i) {
         DKCalendarEventSummary *ev = events[i];
+        DKCalendarEventSummary *displayEv = ev;
+        if (maskForPrivacy) {
+            DKCalendarEventSummary *masked = [[DKCalendarEventSummary alloc] init];
+            NSString *cd = (!ev.isAllDay && self.showCountdown)
+                ? [DKCalendarPeekController countdownStringFromDate:self.referenceToday toEventStart:ev.startDate eventEnd:ev.endDate]
+                : nil;
+            masked.title = (cd.length > 0) ? [NSString stringWithFormat:@"Busy • %@", cd] : NSLocalizedString(@"Busy", nil);
+            masked.startDate = ev.startDate;
+            masked.endDate = ev.endDate;
+            masked.allDay = ev.isAllDay;
+            masked.calendarColor = ev.calendarColor;
+            masked.meetingURL = nil; // Hide private meeting URLs while screen sharing
+            masked.eventIdentifier = ev.eventIdentifier;
+            displayEv = masked;
+        }
         NSString *timeStr = ev.isAllDay
             ? NSLocalizedString(@"All-day", nil)
             : [NSString stringWithFormat:@"%@ – %@", [tf stringFromDate:ev.startDate] ?: @"", [tf stringFromDate:ev.endDate] ?: @""];
         CGFloat ry = hostH - (CGFloat)(i + 1) * rowH - (CGFloat)i * rowGap;
         lowestRowY = ry;
         DKCalendarAgendaRowView *rowV = [[DKCalendarAgendaRowView alloc] initWithFrame:NSMakeRect(0.0, ry, hostW, rowH)
-                                                                             eventItem:ev
+                                                                             eventItem:displayEv
                                                                              timeLabel:timeStr
                                                                         darkAppearance:dark];
         rowV.onActivate = ^(DKCalendarEventSummary *item) {

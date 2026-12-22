@@ -146,6 +146,18 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
     [self updateAppearanceColors];
 }
 
+- (void)setPrivacyShieldActive:(BOOL)privacyShieldActive {
+    if (_privacyShieldActive == privacyShieldActive) return;
+    _privacyShieldActive = privacyShieldActive;
+    [self recomputeSummaryText];
+}
+
+- (void)setTemporarilyUnmasked:(BOOL)temporarilyUnmasked {
+    if (_temporarilyUnmasked == temporarilyUnmasked) return;
+    _temporarilyUnmasked = temporarilyUnmasked;
+    [self recomputeSummaryText];
+}
+
 - (void)recomputeSummaryText {
     NSDate *now = self.referenceDate ?: NSDate.date;
     DKCalendarEventSummary *chosen = nil;
@@ -169,8 +181,11 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
     self.activeEvent = chosen;
 
     if (chosen) {
-        self.displayedTitle = (chosen.title.length > 0) ? chosen.title : NSLocalizedString(@"Untitled Event", nil);
+        BOOL maskForPrivacy = (self.privacyShieldActive && !self.temporarilyUnmasked);
         if (chosen.isAllDay) {
+            self.displayedTitle = maskForPrivacy
+                ? NSLocalizedString(@"Busy", nil)
+                : ((chosen.title.length > 0) ? chosen.title : NSLocalizedString(@"Untitled Event", nil));
             self.displayedSubtitle = NSLocalizedString(@"All-day", nil);
             self.subtitleHighlighted = NO;
         } else {
@@ -182,26 +197,39 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
             NSString *cd = self.showCountdown
                 ? [DKCalendarPeekController countdownStringFromDate:now toEventStart:chosen.startDate eventEnd:chosen.endDate]
                 : nil;
-            if (cd.length > 0) {
-                if ([cd isEqualToString:NSLocalizedString(@"Now", nil)]) {
-                    NSString *endStr = [tf stringFromDate:chosen.endDate] ?: @"";
-                    self.displayedSubtitle = (endStr.length > 0)
-                        ? [NSString stringWithFormat:@"Now · %@", endStr]
-                        : NSLocalizedString(@"Now", nil);
-                    self.subtitleHighlighted = YES;
-                } else {
-                    NSTimeInterval toStart = [chosen.startDate timeIntervalSinceDate:now];
-                    self.displayedSubtitle = (startStr.length > 0)
-                        ? [NSString stringWithFormat:@"%@ · %@", startStr, cd]
-                        : cd;
-                    self.subtitleHighlighted = (toStart <= 60.0 * 60.0);
-                }
-            } else {
+            if (maskForPrivacy) {
+                self.displayedTitle = (cd.length > 0)
+                    ? [NSString stringWithFormat:@"Busy • %@", cd]
+                    : NSLocalizedString(@"Busy", nil);
                 NSString *endStr = [tf stringFromDate:chosen.endDate] ?: @"";
-                self.displayedSubtitle = (endStr.length > 0)
+                self.displayedSubtitle = (startStr.length > 0 && endStr.length > 0)
                     ? [NSString stringWithFormat:@"%@ – %@", startStr, endStr]
                     : startStr;
-                self.subtitleHighlighted = NO;
+                NSTimeInterval toStart = [chosen.startDate timeIntervalSinceDate:now];
+                self.subtitleHighlighted = (cd.length > 0 && ([cd isEqualToString:NSLocalizedString(@"Now", nil)] || toStart <= 60.0 * 60.0));
+            } else {
+                self.displayedTitle = (chosen.title.length > 0) ? chosen.title : NSLocalizedString(@"Untitled Event", nil);
+                if (cd.length > 0) {
+                    if ([cd isEqualToString:NSLocalizedString(@"Now", nil)]) {
+                        NSString *endStr = [tf stringFromDate:chosen.endDate] ?: @"";
+                        self.displayedSubtitle = (endStr.length > 0)
+                            ? [NSString stringWithFormat:@"Now · %@", endStr]
+                            : NSLocalizedString(@"Now", nil);
+                        self.subtitleHighlighted = YES;
+                    } else {
+                        NSTimeInterval toStart = [chosen.startDate timeIntervalSinceDate:now];
+                        self.displayedSubtitle = (startStr.length > 0)
+                            ? [NSString stringWithFormat:@"%@ · %@", startStr, cd]
+                            : cd;
+                        self.subtitleHighlighted = (toStart <= 60.0 * 60.0);
+                    }
+                } else {
+                    NSString *endStr = [tf stringFromDate:chosen.endDate] ?: @"";
+                    self.displayedSubtitle = (endStr.length > 0)
+                        ? [NSString stringWithFormat:@"%@ – %@", startStr, endStr]
+                        : startStr;
+                    self.subtitleHighlighted = NO;
+                }
             }
         }
         NSColor *barC = chosen.calendarColor ?: [NSColor colorWithSRGBRed:0.04 green:0.52 blue:1.00 alpha:1.0];

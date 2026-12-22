@@ -41,6 +41,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, readonly, nullable) NSDate *selectedDate;
 @property (nonatomic, assign) BOOL showCountdown;
 @property (nonatomic, assign) BOOL showLunarDate;
+@property (nonatomic, assign) BOOL privacyShieldActive;
 @property (nonatomic, copy, readonly) NSArray<DKCalendarEventSummary *> *todayEvents;
 @property (nonatomic, readonly) BOOL hasInjectedTestEvents;
 

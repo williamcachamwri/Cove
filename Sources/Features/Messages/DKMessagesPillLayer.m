@@ -171,21 +171,70 @@ static NSString *DKShortContactName(NSString *raw) {
     return self;
 }
 
-- (void)setThreads:(NSArray<DKUnreadMessageThread *> *)threads {
-    _threads = [threads copy] ?: @[];
+static CGImageRef _Nullable DKCreateRedactedMessageAvatarCGImage(BOOL dark) {
+    NSImage *sym = [NSImage imageWithSystemSymbolName:@"message.fill" accessibilityDescription:@"New Message"];
+    NSImage *img = [NSImage imageWithSize:NSMakeSize(64.0, 64.0) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+        [(dark ? [NSColor colorWithWhite:0.30 alpha:0.95] : [NSColor colorWithWhite:0.78 alpha:0.95]) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:dstRect] fill];
+        if (sym) {
+            NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:24.0 weight:NSFontWeightMedium];
+            NSImage *tinted = [sym imageWithSymbolConfiguration:cfg] ?: sym;
+            [tinted drawInRect:NSInsetRect(dstRect, 18.0, 18.0) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:0.85];
+        }
+        return YES;
+    }];
+    CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+    return cg ? CGImageRetain(cg) : NULL;
+}
+
+- (void)refreshSlotDisplayContent {
+    CGImageRef redactedCG = self.privacyShieldActive ? DKCreateRedactedMessageAvatarCGImage(self.darkAppearance) : NULL;
     for (NSUInteger i = 0; i < self.slots.count; ++i) {
         DKMessagesAvatarSlot *slot = self.slots[i];
         if (i < _threads.count) {
             DKUnreadMessageThread *th = _threads[i];
-            NSImage *img = th.avatarImage;
-            CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
-            slot.photoLayer.contents = (__bridge id)cg;
-            slot.nameLayer.string = DKShortContactName(th.displayName);
+            if (self.privacyShieldActive) {
+                slot.photoLayer.contents = (__bridge id)redactedCG;
+                slot.nameLayer.string = NSLocalizedString(@"New Message", nil);
+            } else {
+                NSImage *img = th.avatarImage;
+                CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+                slot.photoLayer.contents = (__bridge id)cg;
+                slot.nameLayer.string = DKShortContactName(th.displayName);
+            }
         } else {
             slot.photoLayer.contents = nil;
             slot.nameLayer.string = @"";
         }
     }
+    if (redactedCG) CGImageRelease(redactedCG);
+}
+
+- (void)setThreads:(NSArray<DKUnreadMessageThread *> *)threads {
+    _threads = [threads copy] ?: @[];
+    [self refreshSlotDisplayContent];
+}
+
+- (void)setPrivacyShieldActive:(BOOL)privacyShieldActive {
+    if (_privacyShieldActive == privacyShieldActive) return;
+    _privacyShieldActive = privacyShieldActive;
+    [self refreshSlotDisplayContent];
+}
+
+- (NSString *)displayedNameForThreadAtIndex:(NSUInteger)index {
+    if (index >= self.threads.count) return @"";
+    if (self.privacyShieldActive) {
+        return NSLocalizedString(@"New Message", nil);
+    }
+    return self.threads[index].displayName ?: @"";
+}
+
+- (nullable NSString *)displayedPreviewTextForThreadAtIndex:(NSUInteger)index {
+    if (index >= self.threads.count) return nil;
+    if (self.privacyShieldActive) {
+        return nil;
+    }
+    return self.threads[index].previewText;
 }
 
 - (void)setHoveredAvatarIndex:(NSInteger)hoveredAvatarIndex {

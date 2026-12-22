@@ -15,8 +15,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger hoveredAvatarIndex;  // -1 when none
 @property (nonatomic, assign) NSInteger pressedAvatarIndex;  // -1 when none
 @property (nonatomic, assign) BOOL usesExternalLiquidGlass;  // YES when backed by real NSGlassEffectView
+@property (nonatomic, assign) BOOL privacyShieldActive;      // Redacts sender names, portraits & hover previews
 @property (nonatomic, assign, readonly) CGRect capsuleFrameInSuperlayer;
 @property (nonatomic, assign, readonly) CGFloat capsuleCornerRadius;
+
+- (NSString *)displayedNameForThreadAtIndex:(NSUInteger)index;
+- (nullable NSString *)displayedPreviewTextForThreadAtIndex:(NSUInteger)index;
 
 - (void)layoutForPillRect:(CGRect)pillRect
         messagesTileFrame:(CGRect)messagesTileRect

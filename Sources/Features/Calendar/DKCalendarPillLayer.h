@@ -20,6 +20,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL hovered;
 @property (nonatomic, assign) BOOL pressed;
 @property (nonatomic, assign) BOOL usesExternalLiquidGlass;  // YES when backed by real NSGlassEffectView
+@property (nonatomic, assign) BOOL privacyShieldActive;      // Masks event titles ("Busy • in Xm") while keeping countdowns
+@property (nonatomic, assign) BOOL temporarilyUnmasked;      // Option+hover on-demand unmasking while Privacy Shield is active
 @property (nonatomic, assign, readonly) CGRect capsuleFrameInSuperlayer;
 @property (nonatomic, assign, readonly) CGFloat capsuleCornerRadius;
 @property (nonatomic, strong, readonly, nullable) DKCalendarEventSummary *activeEvent;
