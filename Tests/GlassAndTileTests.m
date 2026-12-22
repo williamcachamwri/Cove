@@ -1713,13 +1713,26 @@ int main(int argc, const char *argv[]) {
                                                                      outWeatherScale:&w4W];
                     assert(w4W < (DK_WEATHER_PILL_SCALE_H + 0.95f) && w4W >= 2.39f);
 
-                    // 27g. Sleep pauses weatherMonitor cleanly
+                    // 27g. Privacy hardening: coarse 0.01-deg coordinate quantization, WeatherKit entitlement probe,
+                    //      and zero IP geolocation network requests when Location Services isn't granted
+                    assert(fabs([DKWeatherMonitor quantizeCoordinateForPrivacy:10.823145] - 10.82) < 1e-6);
+                    assert(fabs([DKWeatherMonitor quantizeCoordinateForPrivacy:-122.4194] - (-122.42)) < 1e-6);
+                    assert([DKWeatherMonitor isAppleWeatherKitEntitled] == NO);
+                    if (![DKWeatherMonitor hasLocationAccess]) {
+                        DKWeatherMonitor *privMon = [[DKWeatherMonitor alloc] init];
+                        [privMon start];
+                        assert(privMon.isFetching == NO);
+                        assert(privMon.locationAuthorizationRequired == YES);
+                        [privMon stop];
+                    }
+
+                    // 27h. Sleep pauses weatherMonitor cleanly
                     [ctrl handleSystemWillSleep:nil];
                     assert(ctrl.weatherMonitor.isPaused == YES);
                     [ctrl handleSystemDidWake:nil];
                     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
                     [ctrl.weatherMonitor injectTestSnapshot:nil];
-                    printf("  Weather engine (Open-Meteo/WMO/thermal), Liquid Glass Pill, 2-column Popover & 4-pill compression tests passed\n");
+                    printf("  Weather engine (WeatherKit/coarse-grid/zero-IP/WMO/thermal), Liquid Glass Pill, 2-column Popover & 4-pill compression tests passed\n");
                 }
 
                 // 28. Verify macOS 14-27 parity: forced Dark Glass Floor, era-calibrated tooltip & Stack Grid,

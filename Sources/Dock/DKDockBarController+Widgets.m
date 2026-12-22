@@ -371,7 +371,9 @@
                                 latitude:p.weatherCustomLatitude
                                longitude:p.weatherCustomLongitude];
     self.weatherPeekController.tempUnit = p.weatherTempUnit;
+    self.weatherPeekController.locationAuthorizationRequired = self.weatherMonitor.locationAuthorizationRequired;
     self.weatherPillLayer.tempUnit = p.weatherTempUnit;
+    self.weatherPillLayer.locationAuthorizationRequired = self.weatherMonitor.locationAuthorizationRequired;
     self.weatherPillLayer.snapshot = self.weatherMonitor.currentSnapshot;
     if (self.weatherPeekController.isVisible) {
         [self.weatherPeekController updateWithSnapshot:self.weatherMonitor.currentSnapshot];
@@ -390,11 +392,12 @@
 }
 
 - (void)weatherMonitor:(DKWeatherMonitor *)monitor didUpdateSnapshot:(nullable DKWeatherSnapshot *)snapshot {
-    (void)monitor;
     self.weatherPillLayer.tempUnit = self.model.preferences.weatherTempUnit;
+    self.weatherPillLayer.locationAuthorizationRequired = monitor.locationAuthorizationRequired;
     self.weatherPillLayer.snapshot = snapshot;
     if (self.weatherPeekController.isVisible) {
         self.weatherPeekController.tempUnit = self.model.preferences.weatherTempUnit;
+        self.weatherPeekController.locationAuthorizationRequired = monitor.locationAuthorizationRequired;
         [self.weatherPeekController updateWithSnapshot:snapshot];
     }
     [self relayoutImmediate];
@@ -406,6 +409,7 @@
     NSScreen *screen = [self targetScreen];
     if (!screen) return;
     self.weatherPeekController.tempUnit = self.model.preferences.weatherTempUnit;
+    self.weatherPeekController.locationAuthorizationRequired = self.weatherMonitor.locationAuthorizationRequired;
     if (self.windowPreviewController.isVisible) {
         [self.windowPreviewController dismissAnimated:NO];
     }

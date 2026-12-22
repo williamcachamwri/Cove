@@ -179,11 +179,19 @@ static NSString *DKWeatherShortCityName(NSString *city) {
     [self updateAppearanceColors];
 }
 
+- (void)setLocationAuthorizationRequired:(BOOL)locationAuthorizationRequired {
+    if (_locationAuthorizationRequired == locationAuthorizationRequired) return;
+    _locationAuthorizationRequired = locationAuthorizationRequired;
+    [self recomputeDisplayContent];
+}
+
 - (void)recomputeDisplayContent {
     DKWeatherSnapshot *s = self.snapshot;
     if (!s) {
         self.displayedPrimaryLine = NSLocalizedString(@"Weather", nil);
-        self.displayedSecondaryLine = NSLocalizedString(@"Updating…", nil);
+        self.displayedSecondaryLine = self.locationAuthorizationRequired
+            ? NSLocalizedString(@"Allow Location", nil)
+            : NSLocalizedString(@"Updating…", nil);
         self.rainHighlighted = NO;
         self.thermalBarLayer.colors = @[
             (__bridge id)[DKWeatherMonitor thermalColorForCelsius:16.0].CGColor,

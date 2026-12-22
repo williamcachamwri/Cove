@@ -1,8 +1,12 @@
 #import "DKWeatherMonitor.h"
+#import "CoveSwiftUI-Swift.h"
 #import <CoreLocation/CoreLocation.h>
+#import <MapKit/MapKit.h>
+#import <Security/Security.h>
 #import <math.h>
 
 static NSString * const kDKWeatherCacheDefaultsKey = @"dk.weather.cachedSnapshot.v1";
+static NSString * const kDKWeatherLocationAuthChangedNotification = @"DKWeatherLocationAuthChangedNotification";
 static const NSTimeInterval kDKWeatherRefreshIntervalSec = 15.0 * 60.0;
 static const NSTimeInterval kDKWeatherWakeStaleSec = 10.0 * 60.0;
 
@@ -67,6 +71,7 @@ static const NSTimeInterval kDKWeatherWakeStaleSec = 10.0 * 60.0;
     c.dailyEntries = days;
     c.usingCustomCity = self.usingCustomCity;
     c.sampleData = self.sampleData;
+    c.sourceName = self.sourceName;
     return c;
 }
 @end
@@ -104,8 +109,11 @@ static const NSTimeInterval kDKWeatherWakeStaleSec = 10.0 * 60.0;
 
 - (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
     CLAuthorizationStatus st = manager.authorizationStatus;
-    if (st == kCLAuthorizationStatusNotDetermined) return;
     BOOL granted = (st == kCLAuthorizationStatusAuthorizedAlways);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:kDKWeatherLocationAuthChangedNotification object:nil];
+    });
+    if (st == kCLAuthorizationStatusNotDetermined) return;
     void (^cb)(BOOL) = self.pendingCompletion;
     self.pendingCompletion = nil;
     if (cb) {
@@ -157,7 +165,7 @@ static const NSTimeInterval kDKWeatherWakeStaleSec = 10.0 * 60.0;
     self.requestingOneShotLocation = YES;
     [self.manager startUpdatingLocation];
 
-    // Bounded 4s timeout so IP geolocation fallback kicks in cleanly if CoreLocation stalls
+    // Bounded 4s timeout so location lookup never stalls indefinitely
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
@@ -221,6 +229,7 @@ static NSDictionary *DKWeatherSerializeSnapshot(DKWeatherSnapshot *snap) {
         @"wind": @(snap.windSpeedKmh),
         @"at": @(snap.fetchedAt ? snap.fetchedAt.timeIntervalSince1970 : NSDate.date.timeIntervalSince1970),
         @"custom": @(snap.usingCustomCity),
+        @"src": snap.sourceName ?: @"",
         @"hourly": hrs,
         @"daily": days,
     };
@@ -257,6 +266,8 @@ static DKWeatherSnapshot * _Nullable DKWeatherDeserializeSnapshot(NSDictionary *
     s.windSpeedKmh = [dict[@"wind"] doubleValue];
     s.fetchedAt = [NSDate dateWithTimeIntervalSince1970:atTs];
     s.usingCustomCity = [dict[@"custom"] boolValue];
+    NSString *src = dict[@"src"];
+    s.sourceName = ([src isKindOfClass:[NSString class]] && src.length > 0) ? src : nil;
 
     NSMutableArray<DKWeatherHourEntry *> *hrs = [NSMutableArray array];
     NSArray *rawH = dict[@"hourly"];
@@ -305,6 +316,8 @@ static DKWeatherSnapshot * _Nullable DKWeatherDeserializeSnapshot(NSDictionary *
 @property (nonatomic, strong, nullable) DKWeatherSnapshot *liveSnapshot;
 @property (nonatomic, strong, nullable) DKWeatherSnapshot *injectedSnapshot;
 @property (nonatomic, assign, readwrite, getter=isFetching) BOOL fetching;
+@property (nonatomic, assign, readwrite) BOOL locationAuthorizationRequired;
+@property (nonatomic, strong) CLGeocoder *geocoder;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, strong, nullable) NSURLSessionDataTask *activeFetch;
 @property (nonatomic, assign) uint64_t fetchGeneration;
@@ -325,6 +338,7 @@ static DKWeatherSnapshot * _Nullable DKWeatherDeserializeSnapshot(NSDictionary *
     if (self) {
         _tempUnit = DKWeatherTempUnitAuto;
         _customCity = @"";
+        _geocoder = [[CLGeocoder alloc] init];
         _timerQueue = dispatch_queue_create("com.william.cove.weather-timer", DISPATCH_QUEUE_SERIAL);
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         cfg.timeoutIntervalForRequest = 10.0;
@@ -528,6 +542,7 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
     snap.longitude = longitude;
     snap.usingCustomCity = usingCustomCity;
     snap.fetchedAt = NSDate.date;
+    snap.sourceName = @"Open-Meteo (Coarse Grid)";
 
     snap.currentTempC = curTempNum.doubleValue;
     snap.apparentTempC = [current[@"apparent_temperature"] isKindOfClass:[NSNumber class]]
@@ -784,7 +799,35 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
     }
 }
 
-#pragma mark - Open-Meteo City Search
++ (BOOL)isAppleWeatherKitEntitled {
+    static BOOL entitled = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        SecCodeRef selfCode = NULL;
+        if (SecCodeCopySelf(kSecCSDefaultFlags, &selfCode) == errSecSuccess && selfCode) {
+            CFDictionaryRef info = NULL;
+            if (SecCodeCopySigningInformation(selfCode, kSecCSSigningInformation, &info) == errSecSuccess && info) {
+                NSDictionary *dict = (__bridge NSDictionary *)info;
+                NSDictionary *ents = [dict[(__bridge NSString *)kSecCodeInfoEntitlementsDict] isKindOfClass:[NSDictionary class]]
+                    ? dict[(__bridge NSString *)kSecCodeInfoEntitlementsDict]
+                    : nil;
+                id wkVal = ents[@"com.apple.developer.weatherkit"];
+                entitled = ([wkVal respondsToSelector:@selector(boolValue)] && [wkVal boolValue]);
+                CFRelease(info);
+            }
+            CFRelease(selfCode);
+        }
+    });
+    return entitled;
+}
+
++ (double)quantizeCoordinateForPrivacy:(double)coordinate {
+    // Round to 0.01 deg (~1.1 km city-block grid) so exact street/home GPS never leaves the Mac.
+    if (!isfinite(coordinate)) return 0.0;
+    return round(coordinate * 100.0) / 100.0;
+}
+
+#pragma mark - Native Apple MapKit City Search (1:1 Weather.app)
 
 + (void)searchCitiesMatchingQuery:(NSString *)query
                        completion:(void (^)(NSArray<DKWeatherCityResult *> *results))completion {
@@ -794,55 +837,48 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
         dispatch_async(dispatch_get_main_queue(), ^{ completion(@[]); });
         return;
     }
-    NSURLComponents *comps = [NSURLComponents componentsWithString:@"https://geocoding-api.open-meteo.com/v1/search"];
-    comps.queryItems = @[
-        [NSURLQueryItem queryItemWithName:@"name" value:trimmed],
-        [NSURLQueryItem queryItemWithName:@"count" value:@"6"],
-        [NSURLQueryItem queryItemWithName:@"language" value:@"en"],
-        [NSURLQueryItem queryItemWithName:@"format" value:@"json"],
-    ];
-    NSURL *url = comps.URL;
-    if (!url) {
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(@[]); });
-        return;
-    }
 
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    cfg.timeoutIntervalForRequest = 8.0;
-    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
-    NSURLSessionDataTask *task = [sess dataTaskWithURL:url completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable resp, NSError * _Nullable err) {
-        (void)resp;
-        [sess finishTasksAndInvalidate];
+    MKLocalSearchRequest *req = [[MKLocalSearchRequest alloc] init];
+    req.naturalLanguageQuery = trimmed;
+    if (@available(macOS 14.0, *)) {
+        req.resultTypes = MKLocalSearchResultTypeAddress;
+    }
+    MKLocalSearch *search = [[MKLocalSearch alloc] initWithRequest:req];
+    [search startWithCompletionHandler:^(MKLocalSearchResponse * _Nullable response, NSError * _Nullable error) {
         NSMutableArray<DKWeatherCityResult *> *out = [NSMutableArray array];
-        if (!err && data.length > 0) {
-            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            NSArray *arr = [obj isKindOfClass:[NSDictionary class]] ? obj[@"results"] : nil;
-            if ([arr isKindOfClass:[NSArray class]]) {
-                for (id item in arr) {
-                    if (![item isKindOfClass:[NSDictionary class]]) continue;
-                    NSString *name = item[@"name"];
-                    NSNumber *lat = item[@"latitude"];
-                    NSNumber *lon = item[@"longitude"];
-                    if (![name isKindOfClass:[NSString class]] || ![lat isKindOfClass:[NSNumber class]] || ![lon isKindOfClass:[NSNumber class]]) continue;
-                    DKWeatherCityResult *r = [[DKWeatherCityResult alloc] init];
-                    r.name = name;
-                    r.admin1 = [item[@"admin1"] isKindOfClass:[NSString class]] ? item[@"admin1"] : nil;
-                    r.country = [item[@"country"] isKindOfClass:[NSString class]] ? item[@"country"] : nil;
-                    r.latitude = lat.doubleValue;
-                    r.longitude = lon.doubleValue;
-                    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:name];
-                    if (r.admin1.length > 0 && ![r.admin1 isEqualToString:name]) [parts addObject:r.admin1];
-                    if (r.country.length > 0) [parts addObject:r.country];
-                    r.displayLabel = [parts componentsJoinedByString:@", "];
-                    [out addObject:r];
-                }
+        NSMutableSet<NSString *> *seen = [NSMutableSet set];
+        if (!error && response.mapItems.count > 0) {
+            for (MKMapItem *item in response.mapItems) {
+                CLPlacemark *pm = item.placemark;
+                if (!pm || !pm.location) continue;
+                NSString *city = pm.locality ?: (pm.subAdministrativeArea ?: (pm.administrativeArea ?: item.name));
+                if (city.length == 0) continue;
+                NSString *admin = pm.administrativeArea;
+                NSString *country = pm.country;
+
+                NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:city];
+                if (admin.length > 0 && ![admin isEqualToString:city]) [parts addObject:admin];
+                if (country.length > 0 && ![country isEqualToString:city]) [parts addObject:country];
+                NSString *display = [parts componentsJoinedByString:@", "];
+                NSString *dedupKey = display.lowercaseString;
+                if ([seen containsObject:dedupKey]) continue;
+                [seen addObject:dedupKey];
+
+                DKWeatherCityResult *r = [[DKWeatherCityResult alloc] init];
+                r.name = city;
+                r.admin1 = admin;
+                r.country = country;
+                r.displayLabel = display;
+                r.latitude = [self quantizeCoordinateForPrivacy:pm.location.coordinate.latitude];
+                r.longitude = [self quantizeCoordinateForPrivacy:pm.location.coordinate.longitude];
+                [out addObject:r];
+                if (out.count >= 6) break;
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             completion(out);
         });
     }];
-    [task resume];
 }
 
 #pragma mark - Lifecycle & Polling
@@ -867,13 +903,27 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
         }
     }
 
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handleLocationAuthorizationChanged:)
+                                               name:kDKWeatherLocationAuthChangedNotification
+                                             object:nil];
     [self startRefreshTimer];
     [self refreshNow];
 }
 
+- (void)handleLocationAuthorizationChanged:(NSNotification *)note {
+    (void)note;
+    if (!self.started || self.customCity.length > 0) return;
+    [self refreshNow];
+}
+
 - (void)stop {
+    [NSNotificationCenter.defaultCenter removeObserver:self
+                                                  name:kDKWeatherLocationAuthChangedNotification
+                                                object:nil];
     self.started = NO;
     self.fetchGeneration++;
+    [self.geocoder cancelGeocode];
     [self.activeFetch cancel];
     self.activeFetch = nil;
     self.fetching = NO;
@@ -960,194 +1010,171 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
     }
 }
 
-#pragma mark - Fetch Pipeline (Custom City -> CoreLocation -> IP Geolocation -> Open-Meteo)
+#pragma mark - Fetch Pipeline (Custom City / CoreLocation + CLGeocoder -> Apple WeatherKit or Coarse-Grid Forecast; ZERO IP Tracking)
+
+- (void)commitFetchedSnapshot:(nullable DKWeatherSnapshot *)snap generation:(uint64_t)gen {
+    if (self.fetchGeneration != gen) return;
+    self.fetching = NO;
+    if (!snap) return;
+    self.locationAuthorizationRequired = NO;
+    self.liveSnapshot = snap;
+    if (!self.injectedSnapshot) {
+        self.currentSnapshot = snap;
+        NSDictionary *serialized = DKWeatherSerializeSnapshot(snap);
+        if (serialized.count > 0) {
+            [NSUserDefaults.standardUserDefaults setObject:serialized forKey:kDKWeatherCacheDefaultsKey];
+        }
+        [self notifyDelegate];
+    }
+}
 
 - (void)refreshNow {
     if (self.injectedSnapshot) {
         self.currentSnapshot = self.injectedSnapshot;
+        self.locationAuthorizationRequired = NO;
         [self notifyDelegate];
         return;
     }
     if (!self.started || self.paused) return;
 
     uint64_t gen = ++self.fetchGeneration;
+    [self.geocoder cancelGeocode];
     [self.activeFetch cancel];
     self.activeFetch = nil;
-    self.fetching = YES;
 
     if (self.customCity.length > 0 && (fabs(self.customLatitude) > 1e-5 || fabs(self.customLongitude) > 1e-5)) {
-        [self fetchOpenMeteoForLatitude:self.customLatitude
-                              longitude:self.customLongitude
-                               cityName:self.customCity
-                             regionName:nil
-                        usingCustomCity:YES
-                             generation:gen];
+        self.locationAuthorizationRequired = NO;
+        self.fetching = YES;
+        [self fetchForecastForLatitude:self.customLatitude
+                             longitude:self.customLongitude
+                              cityName:self.customCity
+                            regionName:nil
+                       usingCustomCity:YES
+                            generation:gen];
         return;
     }
 
-    // Automatic location: prefer already-authorized CoreLocation (never prompting), else IP geolocation
-    if ([DKWeatherMonitor hasLocationAccess]) {
-        __weak typeof(self) weakSelf = self;
-        [[DKWeatherLocationRequester sharedRequester] requestOneShotLocationWithCompletion:^(CLLocation * _Nullable loc) {
-            __strong typeof(weakSelf) s = weakSelf;
-            if (!s || s.fetchGeneration != gen) return;
-            if (loc) {
-                [s reverseGeocodeAndFetchForLatitude:loc.coordinate.latitude
-                                           longitude:loc.coordinate.longitude
-                                          generation:gen];
-            } else {
-                [s resolveIPGeolocationAndFetchWithGeneration:gen];
-            }
-        }];
-    } else {
-        [self resolveIPGeolocationAndFetchWithGeneration:gen];
+    // Strict privacy: Automatic location uses ONLY Apple CoreLocation (never third-party IP geolocation).
+    if (![DKWeatherMonitor hasLocationAccess]) {
+        self.fetching = NO;
+        self.locationAuthorizationRequired = YES;
+        if (self.liveSnapshot && !self.liveSnapshot.usingCustomCity) {
+            self.liveSnapshot = nil;
+            self.currentSnapshot = nil;
+        }
+        [self notifyDelegate];
+        return;
     }
+
+    self.locationAuthorizationRequired = NO;
+    self.fetching = YES;
+    __weak typeof(self) weakSelf = self;
+    [[DKWeatherLocationRequester sharedRequester] requestOneShotLocationWithCompletion:^(CLLocation * _Nullable loc) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.fetchGeneration != gen) return;
+        if (loc) {
+            [s reverseGeocodeWithAppleCLGeocoderForLocation:loc generation:gen];
+        } else if (s.hasResolvedAutoCoords) {
+            [s fetchForecastForLatitude:s.resolvedAutoLat
+                              longitude:s.resolvedAutoLon
+                               cityName:(s.resolvedAutoCity ?: NSLocalizedString(@"Current Location", nil))
+                             regionName:s.resolvedAutoRegion
+                        usingCustomCity:NO
+                             generation:gen];
+        } else {
+            s.fetching = NO;
+        }
+    }];
 }
 
-- (void)reverseGeocodeAndFetchForLatitude:(double)lat longitude:(double)lon generation:(uint64_t)gen {
-    NSURLComponents *comps = [NSURLComponents componentsWithString:@"https://api.bigdatacloud.net/data/reverse-geocode-client"];
-    comps.queryItems = @[
-        [NSURLQueryItem queryItemWithName:@"latitude" value:[NSString stringWithFormat:@"%.4f", lat]],
-        [NSURLQueryItem queryItemWithName:@"longitude" value:[NSString stringWithFormat:@"%.4f", lon]],
-        [NSURLQueryItem queryItemWithName:@"localityLanguage" value:@"en"],
-    ];
-    NSURL *url = comps.URL;
-    if (!url) {
-        [self fetchOpenMeteoForLatitude:lat longitude:lon cityName:NSLocalizedString(@"Local Weather", nil) regionName:nil usingCustomCity:NO generation:gen];
-        return;
-    }
+- (void)reverseGeocodeWithAppleCLGeocoderForLocation:(CLLocation *)location generation:(uint64_t)gen {
+    double lat = location.coordinate.latitude;
+    double lon = location.coordinate.longitude;
     __weak typeof(self) weakSelf = self;
-    NSURLSessionDataTask *task = [self.urlSession dataTaskWithURL:url completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable resp, NSError * _Nullable err) {
-        (void)resp;
+    [self.geocoder cancelGeocode];
+    [self.geocoder reverseGeocodeLocation:location completionHandler:^(NSArray<CLPlacemark *> * _Nullable placemarks, NSError * _Nullable error) {
         NSString *city = nil;
         NSString *region = nil;
-        if (!err && data.length > 0) {
-            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if ([obj isKindOfClass:[NSDictionary class]]) {
-                NSString *c = obj[@"city"];
-                NSString *loc = obj[@"locality"];
-                NSString *sub = obj[@"principalSubdivision"];
-                city = ([c isKindOfClass:[NSString class]] && c.length > 0) ? c :
-                       (([loc isKindOfClass:[NSString class]] && loc.length > 0) ? loc : sub);
-                region = ([sub isKindOfClass:[NSString class]] && sub.length > 0 && ![sub isEqualToString:city]) ? sub : obj[@"countryName"];
-            }
+        if (!error && placemarks.count > 0) {
+            CLPlacemark *pm = placemarks.firstObject;
+            city = pm.locality ?: (pm.subAdministrativeArea ?: pm.administrativeArea);
+            NSString *admin = pm.administrativeArea;
+            region = (admin.length > 0 && ![admin isEqualToString:city]) ? admin : pm.country;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
             if (!s || s.fetchGeneration != gen) return;
-            NSString *finalCity = (city.length > 0) ? city : (s.resolvedAutoCity.length > 0 ? s.resolvedAutoCity : NSLocalizedString(@"Current Location", nil));
+            NSString *finalCity = (city.length > 0)
+                ? city
+                : (s.resolvedAutoCity.length > 0 ? s.resolvedAutoCity : NSLocalizedString(@"Current Location", nil));
             s.resolvedAutoCity = finalCity;
             s.resolvedAutoRegion = region;
             s.resolvedAutoLat = lat;
             s.resolvedAutoLon = lon;
             s.hasResolvedAutoCoords = YES;
-            [s fetchOpenMeteoForLatitude:lat longitude:lon cityName:finalCity regionName:region usingCustomCity:NO generation:gen];
+            [s fetchForecastForLatitude:lat
+                              longitude:lon
+                               cityName:finalCity
+                             regionName:region
+                        usingCustomCity:NO
+                             generation:gen];
         });
     }];
-    self.activeFetch = task;
-    [task resume];
 }
 
-- (void)resolveIPGeolocationAndFetchWithGeneration:(uint64_t)gen {
-    NSURL *url = [NSURL URLWithString:@"https://get.geojs.io/v1/ip/geo.json"];
-    __weak typeof(self) weakSelf = self;
-    NSURLSessionDataTask *task = [self.urlSession dataTaskWithURL:url completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable resp, NSError * _Nullable err) {
-        (void)resp;
-        BOOL ok = NO;
-        double lat = 0.0, lon = 0.0;
-        NSString *city = nil;
-        NSString *region = nil;
-        if (!err && data.length > 0) {
-            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if ([obj isKindOfClass:[NSDictionary class]]) {
-                id latV = obj[@"latitude"];
-                id lonV = obj[@"longitude"];
-                if (([latV isKindOfClass:[NSString class]] || [latV isKindOfClass:[NSNumber class]]) &&
-                    ([lonV isKindOfClass:[NSString class]] || [lonV isKindOfClass:[NSNumber class]])) {
-                    lat = [latV doubleValue];
-                    lon = [lonV doubleValue];
-                    if (isfinite(lat) && isfinite(lon) && (fabs(lat) > 1e-4 || fabs(lon) > 1e-4)) {
-                        ok = YES;
-                        city = [obj[@"city"] isKindOfClass:[NSString class]] ? obj[@"city"] : nil;
-                        region = [obj[@"region"] isKindOfClass:[NSString class]] ? obj[@"region"] :
-                                 ([obj[@"country"] isKindOfClass:[NSString class]] ? obj[@"country"] : nil);
-                    }
-                }
-            }
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
+- (void)fetchForecastForLatitude:(double)lat
+                       longitude:(double)lon
+                        cityName:(NSString *)cityName
+                      regionName:(nullable NSString *)regionName
+                 usingCustomCity:(BOOL)usingCustomCity
+                      generation:(uint64_t)gen {
+    // Tier 1: Native Apple WeatherKit.framework when signed with com.apple.developer.weatherkit
+    if ([DKWeatherMonitor isAppleWeatherKitEntitled]) {
+        __weak typeof(self) weakSelf = self;
+        [CoveWeatherKitBridge fetchWeatherWithLatitude:lat
+                                             longitude:lon
+                                              cityName:cityName
+                                            regionName:regionName
+                                       usingCustomCity:usingCustomCity
+                                            completion:^(DKWeatherSnapshot * _Nullable wkSnap) {
             __strong typeof(weakSelf) s = weakSelf;
             if (!s || s.fetchGeneration != gen) return;
-            if (ok) {
-                s.resolvedAutoCity = city.length > 0 ? city : NSLocalizedString(@"Local Weather", nil);
-                s.resolvedAutoRegion = region;
-                s.resolvedAutoLat = lat;
-                s.resolvedAutoLon = lon;
-                s.hasResolvedAutoCoords = YES;
-                [s fetchOpenMeteoForLatitude:lat longitude:lon cityName:s.resolvedAutoCity regionName:region usingCustomCity:NO generation:gen];
+            if (wkSnap) {
+                [s commitFetchedSnapshot:wkSnap generation:gen];
             } else {
-                [s resolveFallbackIPWhoIsWithGeneration:gen];
+                // Clean coarse-grid fallback if WeatherKit service is transiently unreachable
+                [s fetchCoarseOpenMeteoForLatitude:lat
+                                         longitude:lon
+                                          cityName:cityName
+                                        regionName:regionName
+                                   usingCustomCity:usingCustomCity
+                                        generation:gen];
             }
-        });
-    }];
-    self.activeFetch = task;
-    [task resume];
+        }];
+        return;
+    }
+
+    // Tier 2: Coarse 0.01-deg (~1.1 km) privacy-preserving forecast fallback (zero IP geolocation)
+    [self fetchCoarseOpenMeteoForLatitude:lat
+                                longitude:lon
+                                 cityName:cityName
+                               regionName:regionName
+                          usingCustomCity:usingCustomCity
+                               generation:gen];
 }
 
-- (void)resolveFallbackIPWhoIsWithGeneration:(uint64_t)gen {
-    NSURL *url = [NSURL URLWithString:@"https://ipwho.is/"];
-    __weak typeof(self) weakSelf = self;
-    NSURLSessionDataTask *task = [self.urlSession dataTaskWithURL:url completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable resp, NSError * _Nullable err) {
-        (void)resp;
-        BOOL ok = NO;
-        double lat = 0.0, lon = 0.0;
-        NSString *city = nil;
-        NSString *region = nil;
-        if (!err && data.length > 0) {
-            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if ([obj isKindOfClass:[NSDictionary class]] && [obj[@"success"] boolValue]) {
-                NSNumber *latV = obj[@"latitude"];
-                NSNumber *lonV = obj[@"longitude"];
-                if ([latV isKindOfClass:[NSNumber class]] && [lonV isKindOfClass:[NSNumber class]]) {
-                    lat = latV.doubleValue;
-                    lon = lonV.doubleValue;
-                    ok = YES;
-                    city = [obj[@"city"] isKindOfClass:[NSString class]] ? obj[@"city"] : nil;
-                    region = [obj[@"country"] isKindOfClass:[NSString class]] ? obj[@"country"] : nil;
-                }
-            }
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) s = weakSelf;
-            if (!s || s.fetchGeneration != gen) return;
-            if (ok) {
-                s.resolvedAutoCity = city.length > 0 ? city : NSLocalizedString(@"Local Weather", nil);
-                s.resolvedAutoRegion = region;
-                s.resolvedAutoLat = lat;
-                s.resolvedAutoLon = lon;
-                s.hasResolvedAutoCoords = YES;
-                [s fetchOpenMeteoForLatitude:lat longitude:lon cityName:s.resolvedAutoCity regionName:region usingCustomCity:NO generation:gen];
-            } else if (s.hasResolvedAutoCoords) {
-                [s fetchOpenMeteoForLatitude:s.resolvedAutoLat longitude:s.resolvedAutoLon cityName:(s.resolvedAutoCity ?: @"Local Weather") regionName:s.resolvedAutoRegion usingCustomCity:NO generation:gen];
-            } else {
-                s.fetching = NO;
-            }
-        });
-    }];
-    self.activeFetch = task;
-    [task resume];
-}
-
-- (void)fetchOpenMeteoForLatitude:(double)lat
-                        longitude:(double)lon
-                         cityName:(NSString *)cityName
-                       regionName:(nullable NSString *)regionName
-                  usingCustomCity:(BOOL)usingCustomCity
-                       generation:(uint64_t)gen {
+- (void)fetchCoarseOpenMeteoForLatitude:(double)lat
+                              longitude:(double)lon
+                               cityName:(NSString *)cityName
+                             regionName:(nullable NSString *)regionName
+                        usingCustomCity:(BOOL)usingCustomCity
+                             generation:(uint64_t)gen {
+    double coarseLat = [DKWeatherMonitor quantizeCoordinateForPrivacy:lat];
+    double coarseLon = [DKWeatherMonitor quantizeCoordinateForPrivacy:lon];
     NSURLComponents *comps = [NSURLComponents componentsWithString:@"https://api.open-meteo.com/v1/forecast"];
     comps.queryItems = @[
-        [NSURLQueryItem queryItemWithName:@"latitude" value:[NSString stringWithFormat:@"%.4f", lat]],
-        [NSURLQueryItem queryItemWithName:@"longitude" value:[NSString stringWithFormat:@"%.4f", lon]],
+        [NSURLQueryItem queryItemWithName:@"latitude" value:[NSString stringWithFormat:@"%.2f", coarseLat]],
+        [NSURLQueryItem queryItemWithName:@"longitude" value:[NSString stringWithFormat:@"%.2f", coarseLon]],
         [NSURLQueryItem queryItemWithName:@"current" value:@"temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m"],
         [NSURLQueryItem queryItemWithName:@"hourly" value:@"temperature_2m,weather_code,precipitation_probability,is_day"],
         [NSURLQueryItem queryItemWithName:@"daily" value:@"weather_code,temperature_2m_max,temperature_2m_min,uv_index_max,precipitation_probability_max"],
@@ -1168,25 +1195,15 @@ static NSDate * _Nullable DKParseOpenMeteoLocalDateTime(NSString *str, NSTimeZon
             parsed = [DKWeatherMonitor parseOpenMeteoJSON:data
                                                  cityName:cityName
                                                regionName:regionName
-                                                 latitude:lat
-                                                longitude:lon
+                                                 latitude:coarseLat
+                                                longitude:coarseLon
                                           usingCustomCity:usingCustomCity
                                             referenceDate:nil];
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
-            if (!s || s.fetchGeneration != gen) return;
-            s.fetching = NO;
-            if (!parsed) return;
-            s.liveSnapshot = parsed;
-            if (!s.injectedSnapshot) {
-                s.currentSnapshot = parsed;
-                NSDictionary *serialized = DKWeatherSerializeSnapshot(parsed);
-                if (serialized.count > 0) {
-                    [NSUserDefaults.standardUserDefaults setObject:serialized forKey:kDKWeatherCacheDefaultsKey];
-                }
-                [s notifyDelegate];
-            }
+            if (!s) return;
+            [s commitFetchedSnapshot:parsed generation:gen];
         });
     }];
     self.activeFetch = task;

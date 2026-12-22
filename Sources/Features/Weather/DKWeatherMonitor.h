@@ -56,6 +56,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSArray<DKWeatherDayEntry *> *dailyEntries;
 @property (nonatomic, assign) BOOL usingCustomCity;
 @property (nonatomic, assign) BOOL sampleData;
+@property (nonatomic, copy, nullable) NSString *sourceName;
 @end
 
 @class DKWeatherMonitor;
@@ -64,10 +65,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)weatherMonitor:(DKWeatherMonitor *)monitor didUpdateSnapshot:(nullable DKWeatherSnapshot *)snapshot;
 @end
 
-// Live weather engine mirroring Apple Weather.app / WeatherKit data semantics, WMO->SF Symbol
-// mapping, and WeatherUI continuous thermal color ramp. Fetches real forecasts via Open-Meteo
-// (NOAA / ECMWF / DWD ICON / JMA) with passive CoreLocation + zero-prompt IP geolocation fallback
-// and NSUserDefaults instant-launch caching.
+// Privacy-first Weather engine mirroring Apple Weather.app / WeatherKit semantics,
+// WMO->SF Symbol mapping, and WeatherUI continuous thermal spectrum ramp.
+// - Location: Apple CoreLocation (coarse kCLLocationAccuracyKilometer) + Apple CLGeocoder ONLY
+//   (zero third-party IP geolocation or third-party reverse geocoding APIs!).
+// - City Search: Apple MapKit (MKLocalSearch) ONLY.
+// - Forecast: Native Apple WeatherKit (WeatherService.shared) whenever signed with the
+//   com.apple.developer.weatherkit entitlement, with coarse 0.01-deg (~1.1 km) Open-Meteo fallback.
 @interface DKWeatherMonitor : NSObject
 
 @property (nonatomic, weak, nullable) id<DKWeatherMonitorDelegate> delegate;
@@ -79,6 +83,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, getter=isPaused) BOOL paused;
 @property (nonatomic, readonly) BOOL hasInjectedTestSnapshot;
 @property (nonatomic, readonly, getter=isFetching) BOOL fetching;
+@property (nonatomic, readonly) BOOL locationAuthorizationRequired;
 
 - (void)start;
 - (void)stop;
@@ -106,12 +111,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (DKWeatherSnapshot *)samplePreviewSnapshot;
 
-// Location permission (passive check; never prompts unless user explicitly clicks Grant)
+// Location permission & privacy helpers (zero IP geolocation ever)
 + (BOOL)hasLocationAccess;
 + (BOOL)isLocationAccessDenied;
 + (void)requestLocationAccessWithCompletion:(nullable void (^)(BOOL granted))completion;
++ (BOOL)isAppleWeatherKitEntitled;
++ (double)quantizeCoordinateForPrivacy:(double)coordinate;
 
-// Geocoding city search via Open-Meteo Geocoding API
+// Native Apple MapKit city search (MKLocalSearch — matching Weather.app)
 + (void)searchCitiesMatchingQuery:(NSString *)query
                        completion:(void (^)(NSArray<DKWeatherCityResult *> *results))completion;
 

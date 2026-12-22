@@ -880,9 +880,13 @@ final class CoveSettingsStore: ObservableObject {
         if let wSnap = controller?.weatherMonitor.currentSnapshot {
             let unit = DKWeatherTempUnit(rawValue: UInt32(weatherTempUnit))
             let tempStr = DKWeatherMonitor.formattedTemperature(fromCelsius: wSnap.currentTempC, unit: unit)
-            weatherLiveSummary = "\(wSnap.cityName) · \(tempStr) \(wSnap.conditionName)"
+            let srcSuffix = (wSnap.sourceName?.isEmpty == false) ? " · \(wSnap.sourceName!)" : ""
+            weatherLiveSummary = "\(wSnap.cityName) · \(tempStr) \(wSnap.conditionName)\(srcSuffix)"
+        } else if !weatherUseCustomCity && !locationGranted {
+            weatherLiveSummary = "Grant Location Services below or pick a Custom City (zero IP tracking)"
         } else {
-            weatherLiveSummary = "Automatic local forecast (Open-Meteo)"
+            let backend = DKWeatherMonitor.isAppleWeatherKitEntitled() ? "Apple WeatherKit" : "CoreLocation + coarse city grid"
+            weatherLiveSummary = "Private local forecast (\(backend))"
         }
 
         if let snap = controller?.nowPlayingMonitor.currentSnapshot, snap.hasVisibleMetadata {
@@ -4361,7 +4365,7 @@ struct CovePreferencesView: View {
                 snapzyPermissionRow(
                     icon: "location.fill",
                     name: "Location Services",
-                    description: "Optional — enables exact GPS/Wi-Fi city detection. Without it, Cove detects your city automatically via IP.",
+                    description: "Required for Automatic location (uses Apple CoreLocation + CLGeocoder — Cove never sends your IP address to third-party geolocation services). Or pick a Custom City above.",
                     granted: store.locationGranted,
                     isRequired: false,
                     actionTitle: (store.locationGranted || store.locationAccessDenied) ? "Open Settings" : "Grant",
@@ -4427,7 +4431,7 @@ struct CovePreferencesView: View {
                 snapzyPermissionRow(
                     icon: "location.fill",
                     name: "Location Services",
-                    description: "Optional — refines local city coordinates for Cove's Liquid Glass Weather Pill & Popover.",
+                    description: "Optional — enables Automatic local weather via Apple CoreLocation (Cove never uses IP geolocation).",
                     granted: store.locationGranted,
                     isRequired: false,
                     actionTitle: (store.locationGranted || store.locationAccessDenied) ? "Open Settings" : "Grant",

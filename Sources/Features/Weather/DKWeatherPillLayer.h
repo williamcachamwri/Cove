@@ -18,6 +18,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL hovered;
 @property (nonatomic, assign) BOOL pressed;
 @property (nonatomic, assign) BOOL usesExternalLiquidGlass;  // YES when backed by real NSGlassEffectView
+@property (nonatomic, assign) BOOL locationAuthorizationRequired; // YES when Automatic mode awaits CoreLocation permission
 @property (nonatomic, assign, readonly) CGRect capsuleFrameInSuperlayer;
 @property (nonatomic, assign, readonly) CGFloat capsuleCornerRadius;
 @property (nonatomic, copy, readonly) NSString *displayedPrimaryLine;

@@ -19,6 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL usesNativeGlassEffectView;
 @property (nonatomic, readonly) DKGlassStyle glassStyle;
 @property (nonatomic, assign) DKWeatherTempUnit tempUnit;
+@property (nonatomic, assign) BOOL locationAuthorizationRequired;
 @property (nonatomic, strong, readonly, nullable) DKWeatherSnapshot *displayedSnapshot;
 
 @property (nonatomic, copy, nullable) void (^onVisibilityChanged)(BOOL visible);

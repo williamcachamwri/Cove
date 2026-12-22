@@ -43,7 +43,7 @@ done < <(find Sources -type d | LC_ALL=C sort)
 common_flags=("-mmacosx-version-min=${DEPLOYMENT_TARGET}" -arch arm64 -g "-fdebug-prefix-map=$PWD=." "-ffile-prefix-map=$PWD=." -Wall -Wextra -Werror "${include_flags[@]}" "-I$out/obj" -Fbuild/Sparkle "${flags[@]}")
 c_flags=(-std=c11 "${common_flags[@]}")
 objc_flags=(-fobjc-arc "${common_flags[@]}")
-link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework CoreImage -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework CoreAudio -framework AudioToolbox -framework IOKit -framework Contacts -framework EventKit -framework CoreLocation -weak_framework ScreenCaptureKit -framework Vision -framework PDFKit -framework Quartz -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift -Wl,-rpath,@executable_path/../Frameworks)
+link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework SwiftUI -framework Combine -framework CoreGraphics -framework CoreImage -framework QuartzCore -framework QuickLookThumbnailing -framework CoreText -framework CoreServices -framework ApplicationServices -framework Metal -framework Carbon -framework CoreAudio -framework AudioToolbox -framework IOKit -framework Contacts -framework EventKit -framework CoreLocation -framework MapKit -framework Security -weak_framework WeatherKit -weak_framework ScreenCaptureKit -framework Vision -framework PDFKit -framework Quartz -lsqlite3 -lm "-L$sdk_path/usr/lib/swift" -Wl,-rpath,/usr/lib/swift -Wl,-rpath,@executable_path/../Frameworks)
 
 objects=()
 
@@ -62,7 +62,7 @@ xcrun swiftc -parse-as-library -whole-module-optimization \
   -F build/Sparkle \
   -import-objc-header Sources/App/CoveSwiftBridge.h \
   -module-name CoveSwiftUI \
-  -emit-object -emit-objc-header -emit-objc-header-path "$out/obj/CoveSwiftUI-Swift.h" \
+  -emit-object -emit-module-path "$out/obj/CoveSwiftUI.swiftmodule" -emit-objc-header -emit-objc-header-path "$out/obj/CoveSwiftUI-Swift.h" \
   "${swift_sources[@]}" \
   -o "$swift_obj"
 objects+=("$swift_obj")

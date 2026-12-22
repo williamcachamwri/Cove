@@ -684,11 +684,32 @@ static NSImage * _Nullable DKWeatherMulticolorSymbol(NSString *symbolName, CGFlo
     [overlay addSubview:refreshBtn];
 
     if (!snap) {
-        NSTextField *empty = [NSTextField wrappingLabelWithString:NSLocalizedString(@"Fetching current forecast from your location…", nil)];
-        empty.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+        BOOL needsLoc = self.locationAuthorizationRequired;
+        if (needsLoc) {
+            cityFld.stringValue = NSLocalizedString(@"Location Required", nil);
+        }
+        NSString *emptyMsg = needsLoc
+            ? NSLocalizedString(@"Grant Location Services or pick a Custom City in Settings. Cove never sends your IP to third parties.", nil)
+            : NSLocalizedString(@"Fetching current forecast from your location…", nil);
+        NSTextField *empty = [NSTextField wrappingLabelWithString:emptyMsg];
+        empty.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
         empty.textColor = DKWeatherSecondaryInk(dark);
-        empty.frame = NSMakeRect(leftX, panelH * 0.44, leftW, 36.0);
+        empty.frame = NSMakeRect(leftX, panelH * 0.34, leftW, 64.0);
         [overlay addSubview:empty];
+
+        if (needsLoc) {
+            DKWeatherFooterButton *allowBtn = [[DKWeatherFooterButton alloc] initWithFrame:NSMakeRect(leftX - 3.0, 14.0, 140.0, 19.0)
+                                                                                     title:NSLocalizedString(@"Allow Location…", nil)
+                                                                            darkAppearance:dark];
+            allowBtn.onClick = ^{
+                [DKWeatherMonitor requestLocationAccessWithCompletion:^(BOOL granted) {
+                    if (granted && weakSelf.onRequestRefresh) {
+                        weakSelf.onRequestRefresh();
+                    }
+                }];
+            };
+            [overlay addSubview:allowBtn];
+        }
 
         NSTextField *rHdr = [NSTextField labelWithString:NSLocalizedString(@"5-DAY FORECAST", nil)];
         rHdr.font = [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold];
