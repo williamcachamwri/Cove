@@ -187,6 +187,17 @@
             if (!s) return NO;
             return [s.windowMinimizeManager restoreMinimizedWindowWithID:windowID shiftHeld:NO controlHeld:NO];
         };
+        _windowPreviewController.onCloseMinimizedWindow = ^(CGWindowID windowID) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            DKMinimizedWindowEntry *entry = [s.windowMinimizeManager entryForWindowID:windowID];
+            if (entry && entry.hiddenBySelfWindow && entry.selfWindow) {
+                [s.windowMinimizeManager removeMinimizedEntryForInProcessWindow:entry.selfWindow animated:YES];
+                [entry.selfWindow close];
+            } else if (entry) {
+                [s.model removeMinimizedWindowTileWithWindowID:windowID animated:YES];
+            }
+        };
 
         _calendarPeekController = [[DKCalendarPeekController alloc] init];
         _calendarPeekController.onVisibilityChanged = ^(BOOL visible) {
@@ -335,6 +346,8 @@
         _bezelHUDLayer.hidden = YES;
         _bezelHUDLayer.zPosition = 3.0;
         _bezelHUDDismissDelay = 1.65;
+        _activeCustomNotchActivities = [NSMutableDictionary dictionary];
+        _activeCustomNotchOrder = [NSMutableArray array];
         _hoveredMessagesAvatarIndex = -1;
         _pressedMessagesAvatarIndex = -1;
         _labelWindow = [[DKLabelWindow alloc] init];
@@ -366,6 +379,7 @@
         [self setupDisplayLink];
         [self syncCalendarWidgetState];
         [self syncWeatherWidgetState];
+        [self syncPrivacyShieldState];
     }
     return self;
 }
@@ -449,10 +463,33 @@
 }
 
 - (void)setupDisplayLink {
-    CADisplayLink *dl = [self.hostView displayLinkWithTarget:self selector:@selector(onDisplayLinkTick:)];
-    dl.paused = YES;
+    [self retargetDisplayLinkForScreen:[self targetScreen]];
+}
+
+- (void)retargetDisplayLinkForScreen:(nullable NSScreen *)screen {
+    NSScreen *target = screen ?: self.dockWindow.screen ?: [self targetScreen];
+    if (self.displayLink && target != nil && target == self.displayLinkScreen) {
+        return;
+    }
+    BOOL wasRunning = (self.displayLink != nil && !self.displayLink.paused);
+    if (self.displayLink) {
+        [self.displayLink invalidate];
+        self.displayLink = nil;
+    }
+    CADisplayLink *dl = target
+        ? [target displayLinkWithTarget:self selector:@selector(onDisplayLinkTick:)]
+        : [self.hostView displayLinkWithTarget:self selector:@selector(onDisplayLinkTick:)];
+    dl.paused = !wasRunning;
     [dl addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     self.displayLink = dl;
+    self.displayLinkScreen = target;
+}
+
+- (void)dockWindowDidChangeScreen:(nullable NSNotification *)note {
+    (void)note;
+    [self retargetDisplayLinkForScreen:self.dockWindow.screen ?: [self targetScreen]];
+    [self refreshFullscreenState];
+    [self relayoutImmediate];
 }
 
 - (void)wakeupAnimationLoop {
@@ -538,11 +575,235 @@
     return nil;
 }
 
-- (NSScreen *)targetScreen {
-    if (self.preferredScreen && [NSScreen.screens containsObject:self.preferredScreen]) {
-        return self.preferredScreen;
++ (nullable NSString *)displayUUIDForScreen:(NSScreen *)screen {
+    if (!screen) return nil;
+    NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
+    if (!num) return nil;
+    CGDirectDisplayID did = (CGDirectDisplayID)num.unsignedIntValue;
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(did);
+    if (!uuid) return nil;
+    CFStringRef strRef = CFUUIDCreateString(kCFAllocatorDefault, uuid);
+    CFRelease(uuid);
+    return strRef ? CFBridgingRelease(strRef) : nil;
+}
+
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)connectedDisplaysInfo {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *out = [NSMutableArray arrayWithCapacity:screens.count];
+    for (NSUInteger i = 0; i < screens.count; ++i) {
+        NSScreen *s = screens[i];
+        NSString *uuid = [self displayUUIDForScreen:s] ?: [NSString stringWithFormat:@"display-%lu", (unsigned long)i];
+        NSString *name = (s.localizedName.length > 0)
+            ? s.localizedName
+            : [NSString stringWithFormat:@"Display %lu", (unsigned long)(i + 1)];
+        [out addObject:@{
+            @"uuid": uuid,
+            @"name": name,
+            @"primary": (i == 0) ? @"1" : @"0",
+        }];
     }
-    return NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    return out;
+}
+
++ (BOOL)isScreenCurrentlyBeingShared {
+    typedef bool (*DKScreenWatcherPresentFn)(void);
+    static DKScreenWatcherPresentFn cgsFn = NULL;
+    static DKScreenWatcherPresentFn slsFn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        cgsFn = (DKScreenWatcherPresentFn)dlsym(RTLD_DEFAULT, "CGSIsScreenWatcherPresent");
+        slsFn = (DKScreenWatcherPresentFn)dlsym(RTLD_DEFAULT, "SLSIsScreenWatcherPresent");
+        if (!cgsFn && !slsFn) {
+            void *sl = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+            if (sl) {
+                slsFn = (DKScreenWatcherPresentFn)dlsym(sl, "SLSIsScreenWatcherPresent");
+                cgsFn = (DKScreenWatcherPresentFn)dlsym(sl, "CGSIsScreenWatcherPresent");
+            }
+        }
+    });
+    if (cgsFn && cgsFn()) return YES;
+    if (slsFn && slsFn()) return YES;
+
+    // Fallback check for active macOS Screen Sharing / Screen Recording agents.
+    NSArray<NSString *> *sharingAgents = @[
+        @"com.apple.ScreenSharingAgent",
+        @"com.apple.ScreenSharingViewService",
+    ];
+    for (NSString *bid in sharingAgents) {
+        if ([NSRunningApplication runningApplicationsWithBundleIdentifier:bid].count > 0) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)syncPrivacyShieldState {
+    DKPrivacyShieldMode mode = self.model.preferences.privacyShieldMode;
+    BOOL shouldBeActive = NO;
+
+    if (mode == DKPrivacyShieldModeAlwaysOn) {
+        shouldBeActive = YES;
+        [self.privacyShieldPollTimer invalidate];
+        self.privacyShieldPollTimer = nil;
+    } else if (mode == DKPrivacyShieldModeOff) {
+        shouldBeActive = NO;
+        [self.privacyShieldPollTimer invalidate];
+        self.privacyShieldPollTimer = nil;
+    } else {
+        // Auto When Screen Shared: gently poll every 2.0s ONLY while Dock is visible & awake.
+        if (!self.systemAsleepOrLocked && self.autoHideAnim.now < 0.85f) {
+            shouldBeActive = [DKDockBarController isScreenCurrentlyBeingShared];
+        } else {
+            shouldBeActive = self.privacyShieldActive;
+        }
+        if (self.model.observeSystem && !self.systemAsleepOrLocked && !self.privacyShieldPollTimer) {
+            __weak typeof(self) weakSelf = self;
+            self.privacyShieldPollTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+                (void)timer;
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                if (s.model.preferences.privacyShieldMode != DKPrivacyShieldModeAutoWhenScreenShared) {
+                    [s.privacyShieldPollTimer invalidate];
+                    s.privacyShieldPollTimer = nil;
+                    return;
+                }
+                if (s.systemAsleepOrLocked || s.autoHideAnim.now >= 0.85f) return;
+                BOOL sharing = [DKDockBarController isScreenCurrentlyBeingShared];
+                if (sharing != s.privacyShieldActive) {
+                    [s applyPrivacyShieldActive:sharing];
+                }
+            }];
+            self.privacyShieldPollTimer.tolerance = 0.5;
+        }
+    }
+
+    [self applyPrivacyShieldActive:shouldBeActive];
+}
+
+- (void)applyPrivacyShieldActive:(BOOL)active {
+    BOOL changed = (self.privacyShieldActive != active) ||
+                   (self.messagesPillLayer.privacyShieldActive != active) ||
+                   (self.calendarPillLayer.privacyShieldActive != active) ||
+                   (self.calendarPeekController.privacyShieldActive != active);
+    self.privacyShieldActive = active;
+    self.messagesPillLayer.privacyShieldActive = active;
+    self.calendarPillLayer.privacyShieldActive = active;
+    self.calendarPeekController.privacyShieldActive = active;
+    if (changed) {
+        [self wakeupAnimationLoop];
+        [self relayoutImmediate];
+    }
+}
+
+- (BOOL)switchToDockProfileNamed:(NSString *)name {
+    if (![self.model.preferences switchToProfileNamed:name]) {
+        return NO;
+    }
+    [self.model rebuildFromPreferences];
+    if (self.model.observeSystem) {
+        [self.model syncRunningApplications];
+    }
+    [self.model refreshAllIcons];
+    [self syncTileSublayers];
+    [self actionsDidChangeDockPreferences:self.actions];
+    return YES;
+}
+
+- (BOOL)handleCoveURL:(NSURL *)url {
+    DKCoveURLCommand *cmd = [DKCoveURLCommand parseURL:url];
+    if (!cmd) return NO;
+
+    switch (cmd.kind) {
+        case DKCoveURLCommandProfileSet:
+            return [self switchToDockProfileNamed:cmd.profileName];
+
+        case DKCoveURLCommandDropShelfAdd: {
+            if (cmd.filePath.length == 0 || ![NSFileManager.defaultManager fileExistsAtPath:cmd.filePath]) {
+                return NO;
+            }
+            NSURL *fileURL = [NSURL fileURLWithPath:cmd.filePath];
+            [self.dropShelfController addFileURLs:@[fileURL]];
+            return YES;
+        }
+
+        case DKCoveURLCommandPrivacyShield: {
+            DKPreferences *p = self.model.preferences;
+            if ([cmd.privacyShieldState isEqualToString:@"on"]) {
+                p.privacyShieldMode = DKPrivacyShieldModeAlwaysOn;
+            } else if ([cmd.privacyShieldState isEqualToString:@"off"]) {
+                p.privacyShieldMode = DKPrivacyShieldModeOff;
+            } else if ([cmd.privacyShieldState isEqualToString:@"auto"]) {
+                p.privacyShieldMode = DKPrivacyShieldModeAutoWhenScreenShared;
+            } else if ([cmd.privacyShieldState isEqualToString:@"toggle"]) {
+                p.privacyShieldMode = (p.privacyShieldMode == DKPrivacyShieldModeAlwaysOn || self.privacyShieldActive)
+                    ? DKPrivacyShieldModeOff
+                    : DKPrivacyShieldModeAlwaysOn;
+            } else {
+                return NO;
+            }
+            [p save];
+            [self syncPrivacyShieldState];
+            [self relayoutImmediate];
+            return YES;
+        }
+
+        case DKCoveURLCommandNotchActivity: {
+            NSString *actID = cmd.activityID;
+            if (actID.length == 0) return NO;
+            if (cmd.clearActivity) {
+                [self.activeCustomNotchActivities removeObjectForKey:actID];
+                [self.activeCustomNotchOrder removeObject:actID];
+            } else {
+                DKSystemHUDEvent *ev = [[DKSystemHUDEvent alloc] init];
+                ev.kind = DKSystemHUDKindCustomActivity;
+                ev.titleText = cmd.activityTitle ?: @"Activity";
+                ev.hasNumericValue = cmd.hasActivityProgress;
+                ev.value = cmd.activityProgress;
+                ev.persistent = YES;
+                ev.activeFlag = YES;
+                ev.direction = 1;
+                self.activeCustomNotchActivities[actID] = ev;
+                [self.activeCustomNotchOrder removeObject:actID];
+                [self.activeCustomNotchOrder addObject:actID];
+            }
+            if (!self.showingTransientBezelEvent) {
+                [self reconcileLiveBezelActivityAfterTransient];
+            }
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (NSScreen *)targetScreen {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    NSScreen *primary = screens.firstObject ?: NSScreen.mainScreen;
+    DKDisplayPlacementMode mode = self.model.preferences.displayPlacementMode;
+    switch (mode) {
+        case DKDisplayPlacementPrimary:
+            return primary;
+        case DKDisplayPlacementActiveDisplay:
+            return NSScreen.mainScreen ?: primary;
+        case DKDisplayPlacementPinnedDisplay: {
+            NSString *pinned = self.model.preferences.pinnedDisplayUUID;
+            if (pinned.length > 0) {
+                for (NSScreen *s in screens) {
+                    NSString *uuid = [DKDockBarController displayUUIDForScreen:s];
+                    if (uuid && [uuid caseInsensitiveCompare:pinned] == NSOrderedSame) {
+                        return s;
+                    }
+                }
+            }
+            return primary;
+        }
+        case DKDisplayPlacementRoamBottomEdge:
+        default:
+            if (self.model.preferences.orientation == DKOrientationBottom &&
+                self.preferredScreen && [screens containsObject:self.preferredScreen]) {
+                return self.preferredScreen;
+            }
+            return primary;
+    }
 }
 
 - (BOOL)isDarkAppearance {
@@ -564,6 +825,7 @@
     [self syncCalendarWidgetState];
     [self syncWeatherWidgetState];
     [self syncBezelHUDMonitorState];
+    [self syncPrivacyShieldState];
     [self syncTileSublayers];
     [self syncFolderProgressSubscribers];
     [self relayoutImmediate];
@@ -571,6 +833,7 @@
 
     // Observe screen changes, appearance, and accessibility
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dockWindowDidChangeScreen:) name:NSWindowDidChangeScreenNotification object:self.dockWindow];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:DKGlassAppearanceDidChangeNotification object:nil];
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(screenOrAppearanceChanged:) name:@"AppleInterfaceThemeChangedNotification" object:nil];
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(springingPreferencesDidChange:) name:@"com.apple.springing.prefchanged" object:nil];
@@ -716,11 +979,25 @@
     self.miniPlayerHideTimer = nil;
     [self.bezelHUDDismissTimer invalidate];
     self.bezelHUDDismissTimer = nil;
+    [self.bezelFullscreenCompactTimer invalidate];
+    self.bezelFullscreenCompactTimer = nil;
+    [self.privacyShieldPollTimer invalidate];
+    self.privacyShieldPollTimer = nil;
+    [self.roamDwellTimer invalidate];
+    self.roamDwellTimer = nil;
+    self.roamCandidateScreen = nil;
+    if (self.displayLink) {
+        [self.displayLink invalidate];
+        self.displayLink = nil;
+    }
+    self.displayLinkScreen = nil;
     self.pointerInsideBezelHUD = NO;
     self.scrubbingBezelHUD = NO;
     self.bezelHUDLayer.actionPillHovered = NO;
     self.activeLiveMicEvent = nil;
     self.activeLiveDownloadEvent = nil;
+    [self.activeCustomNotchActivities removeAllObjects];
+    [self.activeCustomNotchOrder removeAllObjects];
     self.showingTransientBezelEvent = NO;
     [self hideStandaloneBezelHUDWindow];
     self.contextMenuOpen = NO;
@@ -803,12 +1080,26 @@
     [self.systemHUDMonitor pauseForSleepOrLock];
     [self.bezelHUDDismissTimer invalidate];
     self.bezelHUDDismissTimer = nil;
+    [self.bezelFullscreenCompactTimer invalidate];
+    self.bezelFullscreenCompactTimer = nil;
+    [self.privacyShieldPollTimer invalidate];
+    self.privacyShieldPollTimer = nil;
+    [self.roamDwellTimer invalidate];
+    self.roamDwellTimer = nil;
+    self.roamCandidateScreen = nil;
+    if (self.displayLink) {
+        [self.displayLink invalidate];
+        self.displayLink = nil;
+    }
+    self.displayLinkScreen = nil;
     self.bezelHUDTarget = 0.0;
     self.bezelHUDSpringPos = 0.0;
     self.bezelHUDSpringVel = 0.0;
     self.bezelHUDLayer.actionPillHovered = NO;
     self.activeLiveMicEvent = nil;
     self.activeLiveDownloadEvent = nil;
+    [self.activeCustomNotchActivities removeAllObjects];
+    [self.activeCustomNotchOrder removeAllObjects];
     self.showingTransientBezelEvent = NO;
     self.bezelHUDLayer.hidden = YES;
     [self hideStandaloneBezelHUDWindow];
@@ -839,6 +1130,7 @@
             [s.calendarPeekController refreshTodayEventsNow];
         }
         [s syncFolderProgressSubscribers];
+        [s syncPrivacyShieldState];
         [s screenOrAppearanceChanged:nil];
         [s syncMiniPlayerVisualTimer];
     });
@@ -877,6 +1169,7 @@
         igv.glassTintColor = iconMon.glassTintColor;
         [igv refreshOptics];
     }
+    [self retargetDisplayLinkForScreen:[self targetScreen]];
     [self refreshFullscreenState];
     [self relayoutImmediate];
 }

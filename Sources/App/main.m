@@ -7,15 +7,85 @@
 #import "DKSparkleUpdater.h"
 #import "CoveSwiftUI-Swift.h"
 
+static NSString * const kDKAutomationOpenURLNotification = @"com.william.cove.automation.openURL";
+
+static NSArray<NSURL *> *DKAutomationURLsFromArguments(NSArray<NSString *> *args) {
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    NSCharacterSet *qAllowed = NSCharacterSet.URLQueryAllowedCharacterSet;
+    for (NSUInteger i = 1; i < args.count; ++i) {
+        NSString *arg = args[i];
+        if ([arg isEqualToString:@"--open-url"] && i + 1 < args.count) {
+            NSURL *u = [NSURL URLWithString:args[++i]];
+            if (u) [urls addObject:u];
+        } else if ([arg hasPrefix:@"--open-url="]) {
+            NSURL *u = [NSURL URLWithString:[arg substringFromIndex:@"--open-url=".length]];
+            if (u) [urls addObject:u];
+        } else if ([arg isEqualToString:@"--profile"] && i + 1 < args.count) {
+            NSString *val = [args[++i] stringByAddingPercentEncodingWithAllowedCharacters:qAllowed] ?: @"";
+            NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"cove://profile/set?name=%@", val]];
+            if (u) [urls addObject:u];
+        } else if ([arg hasPrefix:@"--profile="]) {
+            NSString *raw = [arg substringFromIndex:@"--profile=".length];
+            NSString *val = [raw stringByAddingPercentEncodingWithAllowedCharacters:qAllowed] ?: @"";
+            NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"cove://profile/set?name=%@", val]];
+            if (u) [urls addObject:u];
+        } else if ([arg isEqualToString:@"--drop-shelf-add"] && i + 1 < args.count) {
+            NSString *val = [args[++i] stringByAddingPercentEncodingWithAllowedCharacters:qAllowed] ?: @"";
+            NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"cove://dropshelf/add?path=%@", val]];
+            if (u) [urls addObject:u];
+        } else if ([arg hasPrefix:@"--drop-shelf-add="]) {
+            NSString *raw = [arg substringFromIndex:@"--drop-shelf-add=".length];
+            NSString *val = [raw stringByAddingPercentEncodingWithAllowedCharacters:qAllowed] ?: @"";
+            NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"cove://dropshelf/add?path=%@", val]];
+            if (u) [urls addObject:u];
+        }
+    }
+    return urls;
+}
+
 @interface DKAppDelegate : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) DKPreferences *preferences;
 @property (nonatomic, strong) DKDockModel *model;
 @property (nonatomic, strong) DKDockBarController *controller;
+@property (nonatomic, strong) NSMutableArray<NSURL *> *pendingOpenURLs;
 @property (nonatomic, strong) dispatch_source_t sigtermSource;
 @property (nonatomic, strong) dispatch_source_t sigintSource;
 @end
 
 @implementation DKAppDelegate
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _pendingOpenURLs = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (void)handleAutomationOpenURLNotification:(NSNotification *)note {
+    NSString *urlStr = [note.userInfo[@"url"] isKindOfClass:[NSString class]] ? note.userInfo[@"url"] : nil;
+    if (urlStr.length == 0) return;
+    NSURL *u = [NSURL URLWithString:urlStr];
+    if (!u) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.controller) {
+            [self.controller handleCoveURL:u];
+        } else {
+            [self.pendingOpenURLs addObject:u];
+        }
+    });
+}
+
+- (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
+    (void)application;
+    for (NSURL *u in urls) {
+        if (self.controller) {
+            [self.controller handleCoveURL:u];
+        } else {
+            [self.pendingOpenURLs addObject:u];
+        }
+    }
+}
 
 - (void)installSignalHandlers {
     signal(SIGTERM, SIG_IGN);
@@ -125,12 +195,21 @@
                           [args containsObject:@"--preview-bezel-download"] ||
                           [args containsObject:@"--preview-bezel-download-done"];
 
+    NSArray<NSURL *> *cliURLs = DKAutomationURLsFromArguments(args);
     NSString *bid = NSBundle.mainBundle.bundleIdentifier;
     if (bid.length > 0 && !allowSecondary) {
         NSArray<NSRunningApplication *> *others = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
         pid_t me = NSProcessInfo.processInfo.processIdentifier;
         for (NSRunningApplication *app in others) {
             if (app.processIdentifier != me) {
+                for (NSURL *u in cliURLs) {
+                    if ([DKCoveURLCommand parseURL:u] != nil) {
+                        [NSDistributedNotificationCenter.defaultCenter postNotificationName:kDKAutomationOpenURLNotification
+                                                                                     object:nil
+                                                                                   userInfo:@{ @"url": u.absoluteString }
+                                                                         deliverImmediately:YES];
+                    }
+                }
                 [NSApp terminate:nil];
                 return;
             }
@@ -155,6 +234,20 @@
     };
     [self.controller start];
     [DKSparkleUpdater.sharedUpdater startUpdaterIfNeeded];
+    [NSDistributedNotificationCenter.defaultCenter addObserver:self
+                                                      selector:@selector(handleAutomationOpenURLNotification:)
+                                                          name:kDKAutomationOpenURLNotification
+                                                        object:nil];
+    if (cliURLs.count > 0) {
+        [self.pendingOpenURLs addObjectsFromArray:cliURLs];
+    }
+    if (self.pendingOpenURLs.count > 0) {
+        NSArray<NSURL *> *queued = [self.pendingOpenURLs copy];
+        [self.pendingOpenURLs removeAllObjects];
+        for (NSURL *u in queued) {
+            [self.controller handleCoveURL:u];
+        }
+    }
 
     if ([args containsObject:@"--preview-messages"]) {
         self.preferences.showMessagesPill = YES;
@@ -414,6 +507,7 @@
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification;
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
     [self.controller stop];
     [DKSystemHUDMonitor restoreSystemOSDOnTermination];
 }
@@ -421,9 +515,37 @@
 @end
 
 int main(int argc, const char * argv[]) {
-    (void)argc;
-    (void)argv;
     @autoreleasepool {
+        NSMutableArray<NSString *> *rawArgs = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(0, argc)];
+        for (int i = 0; i < argc; ++i) {
+            if (argv[i]) [rawArgs addObject:[NSString stringWithUTF8String:argv[i]]];
+        }
+        NSArray<NSURL *> *cliURLs = DKAutomationURLsFromArguments(rawArgs);
+        if (cliURLs.count > 0) {
+            NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"com.william.cove";
+            NSArray<NSRunningApplication *> *others = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
+            pid_t me = NSProcessInfo.processInfo.processIdentifier;
+            BOOL hasRunning = NO;
+            for (NSRunningApplication *a in others) {
+                if (a.processIdentifier != me) {
+                    hasRunning = YES;
+                    break;
+                }
+            }
+            if (hasRunning) {
+                BOOL forwarded = NO;
+                for (NSURL *u in cliURLs) {
+                    if ([DKCoveURLCommand parseURL:u] != nil) {
+                        [NSDistributedNotificationCenter.defaultCenter postNotificationName:kDKAutomationOpenURLNotification
+                                                                                     object:nil
+                                                                                   userInfo:@{ @"url": u.absoluteString }
+                                                                         deliverImmediately:YES];
+                        forwarded = YES;
+                    }
+                }
+                return forwarded ? 0 : 1;
+            }
+        }
         NSApplication *app = [NSApplication sharedApplication];
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
         DKAppDelegate *delegate = [[DKAppDelegate alloc] init];

@@ -47,6 +47,18 @@ extern void DKShowPoofAtScreenPoint(NSPoint screenPt);
 @property (nonatomic, assign) NSRect bezelHUDHitRect;
 @end
 
+@protocol DKStandaloneBezelContentViewDelegate <NSObject>
+- (void)standaloneBezelMouseMovedAtLocalPoint:(NSPoint)localPt screenPoint:(NSPoint)screenPt;
+- (void)standaloneBezelMouseExited;
+- (void)standaloneBezelMouseDown:(NSEvent *)event;
+- (void)standaloneBezelMouseDragged:(NSEvent *)event;
+- (void)standaloneBezelMouseUp:(NSEvent *)event;
+@end
+
+@interface DKStandaloneBezelContentView : NSView
+@property (nonatomic, weak, nullable) id<DKStandaloneBezelContentViewDelegate> delegate;
+@end
+
 
 #pragma mark - DKDockBarController
 
@@ -149,10 +161,21 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign) BOOL scrubbingBezelHUD;
 @property (nonatomic, strong, nullable) DKSystemHUDEvent *activeLiveMicEvent;
 @property (nonatomic, strong, nullable) DKSystemHUDEvent *activeLiveDownloadEvent;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, DKSystemHUDEvent *> *activeCustomNotchActivities;
+@property (nonatomic, strong) NSMutableArray<NSString *> *activeCustomNotchOrder;
 @property (nonatomic, assign) BOOL showingTransientBezelEvent;
+@property (nonatomic, assign, readwrite, getter=isPrivacyShieldActive) BOOL privacyShieldActive;
+@property (nonatomic, strong, nullable) NSTimer *privacyShieldPollTimer;
 @property (nonatomic, strong, nullable) NSPanel *bezelStandaloneWindow;
+@property (nonatomic, strong, nullable) DKStandaloneBezelContentView *bezelStandaloneContentView;
 @property (nonatomic, strong, nullable) DKGlassFloorView *bezelStandaloneGlassView;
 @property (nonatomic, strong, nullable) DKBezelHUDLayer *bezelStandaloneHUDLayer;
+@property (nonatomic, assign) CGRect bezelStandaloneHUDLocalFrame;
+@property (nonatomic, assign) BOOL pointerInsideStandaloneBezelHUD;
+@property (nonatomic, assign) BOOL scrubbingStandaloneBezelHUD;
+@property (nonatomic, assign) double bezelLiveActivityAmbientStartSec;
+@property (nonatomic, assign) CGFloat bezelFullscreenCompactAmount;
+@property (nonatomic, strong, nullable) NSTimer *bezelFullscreenCompactTimer;
 @property (nonatomic, assign) NSRect lastLocalDockBaseFloorRect;
 @property (nonatomic, assign) BOOL messagesPillBodyPressed;
 @property (nonatomic, assign) DKDraggedWidgetPill draggedWidgetPill;
@@ -180,6 +203,9 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, copy) NSSet<NSNumber *> *liveUnresponsivePIDs;
 @property (nonatomic, copy) NSSet<NSString *> *liveUnresponsiveBundleIDs;
 @property (nonatomic, strong, nullable) NSScreen *preferredScreen;
+@property (nonatomic, weak, nullable) NSScreen *roamCandidateScreen;
+@property (nonatomic, strong, nullable) NSTimer *roamDwellTimer;
+@property (nonatomic, weak, nullable) NSScreen *displayLinkScreen;
 
 // Exact Apple DockBar animated state
 @property (nonatomic, assign) DKFloatAnim fishAnim;      // 0..1 fisheye strength
@@ -283,6 +309,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 // Internal methods implemented in DKDockBarController.m
 - (void)createDockWindow;
 - (void)setupDisplayLink;
+- (void)retargetDisplayLinkForScreen:(nullable NSScreen *)screen;
+- (void)dockWindowDidChangeScreen:(nullable NSNotification *)note;
 - (void)wakeupAnimationLoop;
 - (void)sleepAnimationLoopIfIdle;
 - (void)stopMiniPlayerVisualTimer;
@@ -394,8 +422,10 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
                                       screen:(NSScreen *)screen
                               darkAppearance:(BOOL)darkAppearance
                                        scale:(CGFloat)scale
-                                   useFused:(BOOL)useFused;
+                                    useFused:(BOOL)useFused
+                     dockBaseFloorScreenRect:(NSRect)dockBaseFloorScreenRect;
 - (void)hideStandaloneBezelHUDWindow;
+- (void)scheduleFullscreenBezelCompactionTimerIfNeeded;
 - (void)systemHUDMonitor:(DKSystemHUDMonitor *)monitor didReceiveEvent:(DKSystemHUDEvent *)event;
 - (BOOL)isPointAtAutohideTriggerEdge:(NSPoint)screenPt screen:(NSScreen *)screen;
 - (void)handleGlobalMouseMoved:(NSPoint)screenPt;
@@ -453,7 +483,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
                                     outWeatherScale:(float * _Nullable)outWeatherScale;
 @end
 
-@interface DKDockBarController (InteractionInternal) <DKDockHostViewDelegate>
+@interface DKDockBarController (InteractionInternal) <DKDockHostViewDelegate, DKStandaloneBezelContentViewDelegate>
 - (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt;
 - (void)dockViewMouseExited;
 - (NSTimeInterval)menuPopupInterval;

@@ -432,6 +432,11 @@
                                               commandHeld:(flags & NSEventModifierFlagCommand) != 0];
 }
 
+- (NSSet<NSNumber *> *)actionsParkedWindowIDs:(DKActions *)actions {
+    (void)actions;
+    return [self.windowMinimizeManager snapshotParkedWindowIDs];
+}
+
 - (BOOL)actions:(DKActions *)actions didRequestRestoreWindowID:(CGWindowID)windowID forPID:(pid_t)pid {
     (void)actions;
     if (windowID == kCGNullWindowID) return NO;
@@ -756,6 +761,8 @@
     [self syncCalendarWidgetState];
     [self syncWeatherWidgetState];
     [self syncBezelHUDMonitorState];
+    [self syncPrivacyShieldState];
+    [self retargetDisplayLinkForScreen:[self targetScreen]];
     [self.model refreshRecentsVisibilityAnimated:YES];
     [self applyLiveBadgesAndLayout:NO];
     [self relayoutImmediate];

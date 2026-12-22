@@ -99,6 +99,17 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
 - (void)handleSystemWillSleep:(nullable NSNotification *)note;
 - (void)handleSystemDidWake:(nullable NSNotification *)note;
 
+// Multi-monitor display identification helpers (used by SwiftUI Settings Display picker & roaming)
++ (nullable NSString *)displayUUIDForScreen:(NSScreen *)screen;
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)connectedDisplaysInfo;
+
+// Privacy Shield, Dock Profiles & cove:// automation bridge
+@property (nonatomic, readonly, getter=isPrivacyShieldActive) BOOL privacyShieldActive;
++ (BOOL)isScreenCurrentlyBeingShared;
+- (void)syncPrivacyShieldState;
+- (BOOL)switchToDockProfileNamed:(NSString *)name;
+- (BOOL)handleCoveURL:(NSURL *)url;
+
 @end
 
 @interface DKDockBarController (Widgets) <DKNowPlayingMonitorDelegate, DKMessagesMonitorDelegate, DKWeatherMonitorDelegate, DKSystemHUDMonitorDelegate>

@@ -662,28 +662,70 @@
     NSScreen *screen = [self targetScreen];
     if (!screen) return;
 
-    // Multi-monitor Dock switching: pushing the pointer against the trigger edge of another
-    // display moves Cove there and immediately re-evaluates per-display fullscreen state.
-    if (NSScreen.screens.count > 1 &&
-        !self.draggedTile &&
-        !self.draggingSeparatorResize &&
-        !self.stackController.isExpanded &&
-        !self.appGroupController.isExpanded &&
-        !self.windowPreviewController.isVisible &&
-        !self.calendarPeekController.isVisible &&
-        !self.weatherPeekController.isVisible &&
-        !self.dropShelfController.isVisible) {
+    // Authentic Dock.app Bottom-Edge Roaming: when displayPlacementMode == RoamBottomEdge
+    // and orientation == Bottom, pushing into the bottom 2pt edge of another monitor and
+    // dwelling for 180ms (with no mouse button held and no drag/popup active) migrates Cove
+    // cleanly to that display and re-targets CADisplayLink to its native refresh rate.
+    BOOL canRoam = (self.model.preferences.displayPlacementMode == DKDisplayPlacementRoamBottomEdge &&
+                    self.model.preferences.orientation == DKOrientationBottom &&
+                    NSScreen.screens.count > 1 &&
+                    NSEvent.pressedMouseButtons == 0 &&
+                    !self.draggedTile &&
+                    self.draggedWidgetPill == DKDraggedWidgetPillNone &&
+                    !self.draggingSeparatorResize &&
+                    !self.stackController.isExpanded &&
+                    !self.appGroupController.isExpanded &&
+                    !self.windowPreviewController.isVisible &&
+                    !self.calendarPeekController.isVisible &&
+                    !self.weatherPeekController.isVisible &&
+                    !self.dropShelfController.isVisible);
+    if (canRoam) {
         NSScreen *pointerScreen = [self screenAtPoint:screenPt];
-        if (pointerScreen && pointerScreen != screen &&
-            [self isPointAtAutohideTriggerEdge:screenPt screen:pointerScreen]) {
-            self.preferredScreen = pointerScreen;
-            screen = pointerScreen;
-            [self refreshFullscreenState];
-            [self relayoutImmediate];
-            if ([self effectiveAutoHideEnabled] && !self.autoHideRevealed) {
-                [self startAutoShow];
+        BOOL atBottomTwoPtEdge = (pointerScreen != nil &&
+                                  pointerScreen != screen &&
+                                  screenPt.y <= pointerScreen.frame.origin.y + 2.0 &&
+                                  screenPt.x >= pointerScreen.frame.origin.x &&
+                                  screenPt.x <= NSMaxX(pointerScreen.frame));
+        if (atBottomTwoPtEdge) {
+            if (self.roamCandidateScreen != pointerScreen || !self.roamDwellTimer) {
+                [self.roamDwellTimer invalidate];
+                self.roamDwellTimer = nil;
+                self.roamCandidateScreen = pointerScreen;
+                __weak typeof(self) weakSelf = self;
+                __weak NSScreen *weakTarget = pointerScreen;
+                self.roamDwellTimer = [NSTimer scheduledTimerWithTimeInterval:0.18 repeats:NO block:^(NSTimer * _Nonnull timer) {
+                    (void)timer;
+                    __strong typeof(weakSelf) s = weakSelf;
+                    NSScreen *dst = weakTarget;
+                    if (!s || !dst || ![NSScreen.screens containsObject:dst]) return;
+                    s.roamDwellTimer = nil;
+                    s.roamCandidateScreen = nil;
+                    if (NSEvent.pressedMouseButtons != 0 || s.draggedTile || s.draggingSeparatorResize ||
+                        s.stackController.isExpanded || s.appGroupController.isExpanded) {
+                        return;
+                    }
+                    NSPoint curPt = NSEvent.mouseLocation;
+                    if (curPt.y <= dst.frame.origin.y + 4.0 &&
+                        curPt.x >= dst.frame.origin.x && curPt.x <= NSMaxX(dst.frame)) {
+                        s.preferredScreen = dst;
+                        [s retargetDisplayLinkForScreen:dst];
+                        [s refreshFullscreenState];
+                        [s relayoutImmediate];
+                        if ([s effectiveAutoHideEnabled] && !s.autoHideRevealed) {
+                            [s startAutoShow];
+                        }
+                    }
+                }];
             }
+        } else if (self.roamDwellTimer) {
+            [self.roamDwellTimer invalidate];
+            self.roamDwellTimer = nil;
+            self.roamCandidateScreen = nil;
         }
+    } else if (self.roamDwellTimer) {
+        [self.roamDwellTimer invalidate];
+        self.roamDwellTimer = nil;
+        self.roamCandidateScreen = nil;
     }
 
     NSRect interactiveRect = [self dockInteractiveScreenRect];
@@ -691,6 +733,18 @@
     BOOL inStackBridge = [self.stackController containsOrBridgesScreenPoint:screenPt];
     BOOL inCalendarBridge = [self.calendarPeekController containsOrBridgesScreenPoint:screenPt];
     BOOL inWeatherBridge = [self.weatherPeekController containsOrBridgesScreenPoint:screenPt];
+
+    // Track pointer hover over the standalone Bezel Notch even when passive (ignoresMouseEvents == YES)
+    // so compacted fullscreen Layer-2 capsules smoothly expand on hover without stealing clicks.
+    if (self.bezelStandaloneWindow.isVisible) {
+        BOOL inStandalone = NSPointInRect(screenPt, self.bezelStandaloneWindow.frame);
+        if (inStandalone) {
+            NSPoint stLocal = [self.bezelStandaloneWindow convertPointFromScreen:screenPt];
+            [self standaloneBezelMouseMovedAtLocalPoint:stLocal screenPoint:screenPt];
+        } else if (self.pointerInsideStandaloneBezelHUD && !self.scrubbingStandaloneBezelHUD) {
+            [self standaloneBezelMouseExited];
+        }
+    }
 
     if ([self effectiveAutoHideEnabled]) {
         if (!self.autoHideRevealed) {
@@ -757,8 +811,13 @@
 #pragma mark - Dock-Anchored Liquid Glass Bezel HUD (2-Layer Priority Scheduler)
 
 - (nullable DKSystemHUDEvent *)highestPriorityLiveBezelEvent {
-    // Active Downloads / Finder copy takes visual precedence over Live Mic when both run simultaneously.
+    // Active Downloads / Finder copy takes precedence, then scriptable custom notch activities, then Live Mic.
     if (self.activeLiveDownloadEvent) return self.activeLiveDownloadEvent;
+    for (NSInteger i = (NSInteger)self.activeCustomNotchOrder.count - 1; i >= 0; --i) {
+        NSString *key = self.activeCustomNotchOrder[(NSUInteger)i];
+        DKSystemHUDEvent *custom = self.activeCustomNotchActivities[key];
+        if (custom) return custom;
+    }
     if (self.activeLiveMicEvent) return self.activeLiveMicEvent;
     return nil;
 }
@@ -772,14 +831,40 @@
     }
 }
 
+- (void)scheduleFullscreenBezelCompactionTimerIfNeeded {
+    [self.bezelFullscreenCompactTimer invalidate];
+    self.bezelFullscreenCompactTimer = nil;
+    if (!self.fullscreenActive || self.showingTransientBezelEvent || ![self highestPriorityLiveBezelEvent]) {
+        return;
+    }
+    if (self.bezelLiveActivityAmbientStartSec <= 0.0) {
+        self.bezelLiveActivityAmbientStartSec = CACurrentMediaTime();
+    }
+    NSTimeInterval elapsed = CACurrentMediaTime() - self.bezelLiveActivityAmbientStartSec;
+    NSTimeInterval remaining = MAX(0.05, 4.05 - elapsed);
+    __weak typeof(self) weakSelf = self;
+    self.bezelFullscreenCompactTimer = [NSTimer scheduledTimerWithTimeInterval:remaining repeats:NO block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.bezelFullscreenCompactTimer = nil;
+        [s wakeupAnimationLoop];
+    }];
+}
+
 - (void)reconcileLiveBezelActivityAfterTransient {
     self.showingTransientBezelEvent = NO;
     DKSystemHUDEvent *live = [self highestPriorityLiveBezelEvent];
     if (live && self.model.preferences.showBezelHUD && !self.systemAsleepOrLocked) {
+        self.bezelLiveActivityAmbientStartSec = CACurrentMediaTime();
         [self applyBezelHUDEventToLayers:live];
         [self setBezelHUDVisible:YES];
+        [self scheduleFullscreenBezelCompactionTimerIfNeeded];
         [self wakeupAnimationLoop];
     } else {
+        self.bezelLiveActivityAmbientStartSec = 0.0;
+        [self.bezelFullscreenCompactTimer invalidate];
+        self.bezelFullscreenCompactTimer = nil;
         [self setBezelHUDVisible:NO];
     }
 }
@@ -790,6 +875,7 @@
     self.systemHUDMonitor.monitorBluetoothAndBattery = p.bezelHUDBluetoothAndBattery;
     self.systemHUDMonitor.monitorLiveMic = p.bezelHUDLiveMic;
     self.systemHUDMonitor.monitorDownloadsActivity = p.bezelHUDDownloadsActivity;
+    self.systemHUDMonitor.externalDisplayDDCEnabled = p.externalDisplayDDCEnabled;
 
     if (!p.showBezelHUD) {
         [self.systemHUDMonitor stop];
@@ -797,6 +883,8 @@
         self.bezelHUDDismissTimer = nil;
         self.activeLiveMicEvent = nil;
         self.activeLiveDownloadEvent = nil;
+        [self.activeCustomNotchActivities removeAllObjects];
+        [self.activeCustomNotchOrder removeAllObjects];
         self.showingTransientBezelEvent = NO;
         [self setBezelHUDVisible:NO];
         return;
@@ -848,7 +936,8 @@
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         s.bezelHUDDismissTimer = nil;
-        if (s.pointerInsideBezelHUD || s.scrubbingBezelHUD) {
+        if (s.pointerInsideBezelHUD || s.scrubbingBezelHUD ||
+            s.pointerInsideStandaloneBezelHUD || s.scrubbingStandaloneBezelHUD) {
             return;
         }
         [s reconcileLiveBezelActivityAfterTransient];
@@ -870,17 +959,15 @@
                              NSWindowCollectionBehaviorStationary |
                              NSWindowCollectionBehaviorIgnoresCycle;
 
-    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 316, 40)];
-    root.wantsLayer = YES;
-    root.layer.masksToBounds = NO;
+    DKStandaloneBezelContentView *root = [[DKStandaloneBezelContentView alloc] initWithFrame:NSMakeRect(0, 0, 316, 40)];
+    root.delegate = self;
     win.contentView = root;
 
     DKGlassFloorView *glass = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
     glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     glass.glassStyle = DKGlassStyleDockFloor;
-    glass.bezelEarStandaloneMode = YES;
-    glass.bezelEarCornerRadius = 13.0;
-    glass.bezelEarFilletRadius = 12.0;
+    glass.bezelEarStandaloneMode = NO;
+    glass.cornerRadius = 20.0;
     [root addSubview:glass];
 
     DKTilesOverlayView *overlay = [[DKTilesOverlayView alloc] initWithFrame:root.bounds];
@@ -891,6 +978,7 @@
     [overlay.layer addSublayer:hud];
 
     self.bezelStandaloneWindow = win;
+    self.bezelStandaloneContentView = root;
     self.bezelStandaloneGlassView = glass;
     self.bezelStandaloneHUDLayer = hud;
     DKSystemHUDEvent *seed = self.showingTransientBezelEvent
@@ -902,6 +990,10 @@
 }
 
 - (void)hideStandaloneBezelHUDWindow {
+    self.bezelStandaloneWindow.ignoresMouseEvents = YES;
+    self.pointerInsideStandaloneBezelHUD = NO;
+    self.scrubbingStandaloneBezelHUD = NO;
+    self.bezelStandaloneHUDLocalFrame = CGRectZero;
     if (self.bezelStandaloneWindow.isVisible) {
         [self.bezelStandaloneWindow orderOut:nil];
     }
@@ -912,35 +1004,67 @@
                                       screen:(NSScreen *)screen
                               darkAppearance:(BOOL)darkAppearance
                                        scale:(CGFloat)scale
-                                   useFused:(BOOL)useFused {
+                                    useFused:(BOOL)useFused
+                     dockBaseFloorScreenRect:(NSRect)dockBaseFloorScreenRect {
     if (useFused || progress <= 0.004 || !screen) {
         [self hideStandaloneBezelHUDWindow];
         return;
     }
     [self ensureStandaloneBezelHUDWindow];
-    CGFloat earW = [DKBezelHUDLayer preferredEarWidthForDockWidth:screen.frame.size.width];
-    CGFloat filletR = 13.0 * MIN(1.0, progress * 1.45);
-    CGFloat topR = 13.0 * MIN(1.0, progress * 1.35);
+    DKPreferences *prefs = self.model.preferences;
+    BOOL dockVisibleOnBottom = (prefs.orientation == DKOrientationBottom && self.autoHideAnim.now < 0.35f);
+    BOOL detachedCapsule = !dockVisibleOnBottom;
+
+    CGFloat compact = detachedCapsule ? MAX(0.0, MIN(1.0, self.bezelFullscreenCompactAmount)) : 0.0;
+    CGFloat baseEarW = [DKBezelHUDLayer preferredEarWidthForDockWidth:screen.frame.size.width];
+    CGFloat earW = baseEarW * (1.0 - 0.18 * compact);
+    CGFloat baseEarH = [DKBezelHUDLayer preferredEarHeight] * (1.0 - 0.32 * compact);
+    CGFloat totalH = MAX(2.0, baseEarH * progress);
+
+    BOOL useFlatFilletShape = (!detachedCapsule && [self.bezelStandaloneGlassView supportsUnifiedBezelEar]);
+    CGFloat filletR = useFlatFilletShape ? (13.0 * MIN(1.0, progress * 1.45)) : 0.0;
+    CGFloat topR = useFlatFilletShape ? (13.0 * MIN(1.0, progress * 1.35)) : (totalH * 0.5);
     CGFloat totalW = earW + 2.0 * filletR;
-    CGFloat totalH = MAX(2.0, [DKBezelHUDLayer preferredEarHeight] * progress);
 
     NSRect sf = screen.frame;
-    NSRect winF = NSMakeRect(round(NSMidX(sf) - totalW * 0.5),
-                             floor(sf.origin.y),
-                             ceil(totalW),
-                             ceil(totalH));
+    CGFloat winY = 0.0;
+    CGFloat winX = 0.0;
+    if (dockVisibleOnBottom && !NSIsEmptyRect(dockBaseFloorScreenRect)) {
+        // Fallback when NSGlassEffectView lacks _setPath: -> flush seamlessly above the Dock floor
+        winX = round(NSMidX(dockBaseFloorScreenRect) - totalW * 0.5);
+        winY = floor(NSMaxY(dockBaseFloorScreenRect));
+    } else {
+        // Detached floating rounded glass capsule offset +8pt above sf.origin.y so bottom edge
+        // interaction NEVER triggers macOS's hidden com.apple.dock edge strip at y = 0..2.
+        winX = round(NSMidX(sf) - totalW * 0.5);
+        winY = floor(sf.origin.y) + 8.0;
+    }
+    NSRect winF = NSMakeRect(winX, winY, ceil(totalW), ceil(totalH));
     if (!NSEqualRects(self.bezelStandaloneWindow.frame, winF)) {
         [self.bezelStandaloneWindow setFrame:winF display:NO];
     }
+    self.bezelStandaloneWindow.alphaValue = 1.0 - 0.42 * compact;
+
     self.bezelStandaloneGlassView.darkAppearance = darkAppearance;
-    self.bezelStandaloneGlassView.bezelEarStandaloneMode = YES;
+    self.bezelStandaloneGlassView.bezelEarStandaloneMode = useFlatFilletShape;
+    self.bezelStandaloneGlassView.bezelEarHeight = 0.0;
+    self.bezelStandaloneGlassView.cornerRadius = useFlatFilletShape ? topR : (totalH * 0.5);
     self.bezelStandaloneGlassView.bezelEarCornerRadius = topR;
     self.bezelStandaloneGlassView.bezelEarFilletRadius = filletR;
     self.bezelStandaloneGlassView.frame = NSMakeRect(0.0, 0.0, winF.size.width, winF.size.height);
 
     CGRect hudRect = CGRectMake(filletR, 0.0, earW, totalH);
+    self.bezelStandaloneHUDLocalFrame = hudRect;
     self.bezelStandaloneHUDLayer.revealProgress = progress;
     [self.bezelStandaloneHUDLayer layoutForEarRect:hudRect darkAppearance:darkAppearance scale:scale];
+
+    // Dynamically enable mouse events ONLY while visible (> 0.05) AND hosting an interactive control
+    // (Volume/Brightness/Backlight scrub bar or Mic Mute / Download -> Drop Shelf action pill).
+    BOOL interactiveNow = (progress > 0.05 && [self.bezelStandaloneHUDLayer hasInteractiveControl]);
+    if (self.bezelStandaloneWindow.ignoresMouseEvents == interactiveNow) {
+        self.bezelStandaloneWindow.ignoresMouseEvents = !interactiveNow;
+    }
+
     if (!self.bezelStandaloneWindow.isVisible) {
         [self.bezelStandaloneWindow orderFrontRegardless];
         [self.bezelStandaloneGlassView refreshOptics];
@@ -969,8 +1093,12 @@
         if (event.persistent) {
             self.activeLiveDownloadEvent = [event copy];
             if (!self.showingTransientBezelEvent) {
+                if (self.bezelLiveActivityAmbientStartSec <= 0.0) {
+                    self.bezelLiveActivityAmbientStartSec = CACurrentMediaTime();
+                }
                 [self applyBezelHUDEventToLayers:self.activeLiveDownloadEvent];
                 [self setBezelHUDVisible:YES];
+                [self scheduleFullscreenBezelCompactionTimerIfNeeded];
                 [self wakeupAnimationLoop];
             }
             return;
@@ -988,6 +1116,9 @@
 
     // Layer 1: Transient Events (Volume, Brightness, Backlight, Input Source, Caps Lock, Bluetooth, Battery, Download Done)
     self.showingTransientBezelEvent = YES;
+    self.bezelLiveActivityAmbientStartSec = 0.0;
+    [self.bezelFullscreenCompactTimer invalidate];
+    self.bezelFullscreenCompactTimer = nil;
     [self applyBezelHUDEventToLayers:event];
     [self setBezelHUDVisible:YES];
     [self wakeupAnimationLoop];

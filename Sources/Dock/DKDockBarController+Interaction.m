@@ -3,6 +3,126 @@
 
 @implementation DKDockBarController (Interaction)
 
+#pragma mark - Shared Bezel HUD Interaction (Fused Dock Ear & Standalone Capsule)
+
+- (BOOL)performBezelHUDActionOrScrubMouseDownAtLocalPoint:(CGPoint)hudLocal
+                                                  inLayer:(DKBezelHUDLayer *)layer
+                                             isStandalone:(BOOL)isStandalone {
+    if (!layer) return NO;
+    if ([layer containsActionPillLocalPoint:hudLocal]) {
+        DKSystemHUDKind kind = layer.currentKind;
+        if (kind == DKSystemHUDKindMicActivity) {
+            [self.systemHUDMonitor toggleInputMicMute];
+        } else if (kind == DKSystemHUDKindDownloadActivity && layer.currentActionFileURL != nil) {
+            NSURL *fileURL = layer.currentActionFileURL;
+            [self.dropShelfController addFileURLs:@[fileURL]];
+            [self.bezelHUDDismissTimer invalidate];
+            self.bezelHUDDismissTimer = nil;
+            [self reconcileLiveBezelActivityAfterTransient];
+        }
+        [self wakeupAnimationLoop];
+        return YES;
+    }
+    if ([layer containsProgressBarLocalPoint:hudLocal]) {
+        if (isStandalone) {
+            self.scrubbingStandaloneBezelHUD = YES;
+        } else {
+            self.scrubbingBezelHUD = YES;
+        }
+        layer.barInteractiveActive = YES;
+        [self.bezelHUDDismissTimer invalidate];
+        self.bezelHUDDismissTimer = nil;
+        float frac = [layer progressFractionAtLocalPoint:hudLocal];
+        DKSystemHUDKind kind = layer.currentKind;
+        if (kind == DKSystemHUDKindVolume) [self.systemHUDMonitor setVolumeLevel:frac];
+        else if (kind == DKSystemHUDKindBrightness) [self.systemHUDMonitor setBrightnessLevel:frac];
+        else [self.systemHUDMonitor setKeyboardBacklightLevel:frac];
+        [self wakeupAnimationLoop];
+        return YES;
+    }
+    return NO;
+}
+
+- (void)applyBezelHUDScrubDragAtLocalPoint:(CGPoint)hudLocal inLayer:(DKBezelHUDLayer *)layer {
+    if (!layer) return;
+    float frac = [layer progressFractionAtLocalPoint:hudLocal];
+    DKSystemHUDKind kind = layer.currentKind;
+    if (kind == DKSystemHUDKindVolume) [self.systemHUDMonitor setVolumeLevel:frac];
+    else if (kind == DKSystemHUDKindBrightness) [self.systemHUDMonitor setBrightnessLevel:frac];
+    else [self.systemHUDMonitor setKeyboardBacklightLevel:frac];
+    [self wakeupAnimationLoop];
+}
+
+- (void)standaloneBezelMouseMovedAtLocalPoint:(NSPoint)localPt screenPoint:(NSPoint)screenPt {
+    (void)screenPt;
+    if (!self.bezelStandaloneHUDLayer || self.bezelHUDSpringPos <= 0.05) return;
+    BOOL wasInside = self.pointerInsideStandaloneBezelHUD;
+    self.pointerInsideStandaloneBezelHUD = YES;
+    if (self.showingTransientBezelEvent) {
+        [self.bezelHUDDismissTimer invalidate];
+        self.bezelHUDDismissTimer = nil;
+    }
+    CGPoint hudLocal = CGPointMake(localPt.x - self.bezelStandaloneHUDLocalFrame.origin.x,
+                                   localPt.y - self.bezelStandaloneHUDLocalFrame.origin.y);
+    BOOL overBar = [self.bezelStandaloneHUDLayer containsProgressBarLocalPoint:hudLocal];
+    BOOL overAction = [self.bezelStandaloneHUDLayer containsActionPillLocalPoint:hudLocal];
+    self.bezelStandaloneHUDLayer.barInteractiveActive = overBar;
+    self.bezelStandaloneHUDLayer.actionPillHovered = overAction;
+    if (overBar || overAction) {
+        [NSCursor.pointingHandCursor set];
+    } else if (wasInside) {
+        [NSCursor.arrowCursor set];
+    }
+    if (!wasInside || self.bezelFullscreenCompactAmount > 0.01) {
+        [self wakeupAnimationLoop];
+    }
+}
+
+- (void)standaloneBezelMouseExited {
+    if (!self.pointerInsideStandaloneBezelHUD) return;
+    self.pointerInsideStandaloneBezelHUD = NO;
+    self.bezelStandaloneHUDLayer.barInteractiveActive = NO;
+    self.bezelStandaloneHUDLayer.actionPillHovered = NO;
+    [NSCursor.arrowCursor set];
+    if (self.showingTransientBezelEvent && self.bezelHUDTarget > 0.5 &&
+        !self.scrubbingStandaloneBezelHUD && !self.bezelHUDDismissTimer) {
+        [self scheduleBezelHUDDismissAfterDelay:0.95];
+    } else if (self.fullscreenActive && !self.showingTransientBezelEvent && [self highestPriorityLiveBezelEvent] != nil) {
+        self.bezelLiveActivityAmbientStartSec = CACurrentMediaTime();
+        [self scheduleFullscreenBezelCompactionTimerIfNeeded];
+    }
+    [self wakeupAnimationLoop];
+}
+
+- (void)standaloneBezelMouseDown:(NSEvent *)event {
+    if (!self.bezelStandaloneHUDLayer || self.bezelHUDSpringPos <= 0.05) return;
+    NSPoint localPt = event.locationInWindow;
+    CGPoint hudLocal = CGPointMake(localPt.x - self.bezelStandaloneHUDLocalFrame.origin.x,
+                                   localPt.y - self.bezelStandaloneHUDLocalFrame.origin.y);
+    [self performBezelHUDActionOrScrubMouseDownAtLocalPoint:hudLocal
+                                                    inLayer:self.bezelStandaloneHUDLayer
+                                               isStandalone:YES];
+}
+
+- (void)standaloneBezelMouseDragged:(NSEvent *)event {
+    if (!self.scrubbingStandaloneBezelHUD || !self.bezelStandaloneHUDLayer) return;
+    NSPoint localPt = event.locationInWindow;
+    CGPoint hudLocal = CGPointMake(localPt.x - self.bezelStandaloneHUDLocalFrame.origin.x,
+                                   localPt.y - self.bezelStandaloneHUDLocalFrame.origin.y);
+    [self applyBezelHUDScrubDragAtLocalPoint:hudLocal inLayer:self.bezelStandaloneHUDLayer];
+}
+
+- (void)standaloneBezelMouseUp:(NSEvent *)event {
+    (void)event;
+    if (!self.scrubbingStandaloneBezelHUD) return;
+    self.scrubbingStandaloneBezelHUD = NO;
+    self.bezelStandaloneHUDLayer.barInteractiveActive = self.pointerInsideStandaloneBezelHUD;
+    if (self.showingTransientBezelEvent) {
+        [self scheduleBezelHUDDismissAfterDelay:MAX(0.8, self.bezelHUDDismissDelay)];
+    }
+    [self wakeupAnimationLoop];
+}
+
 #pragma mark - DKDockHostViewDelegate (Mouse, Drag Reorder, Resize, External DnD)
 
 - (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt {
@@ -80,6 +200,8 @@
         }
     }
     self.calendarPillLayer.hovered = inCalendarPillContent;
+    BOOL optionHeldNow = (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0;
+    self.calendarPillLayer.temporarilyUnmasked = (inCalendarPillContent && optionHeldNow);
 
     BOOL inWeatherPill = (!inMiniPlayer && !inMessagesPill && !inCalendarPill && self.weatherPillSpringPos > 0.35 &&
                           !CGRectIsEmpty(self.weatherPillLayer.frame) &&
@@ -283,6 +405,7 @@
     self.pointerInsideMessagesPill = NO;
     self.pointerInsideCalendarPill = NO;
     self.calendarPillLayer.hovered = NO;
+    self.calendarPillLayer.temporarilyUnmasked = NO;
     self.pointerInsideWeatherPill = NO;
     self.weatherPillLayer.hovered = NO;
     if (self.pointerInsideBezelHUD) {
@@ -409,33 +532,9 @@
         CGRectContainsPoint(self.bezelHUDCurrentFrame, localPt)) {
         CGPoint hudLocal = CGPointMake(localPt.x - self.bezelHUDCurrentFrame.origin.x,
                                        localPt.y - self.bezelHUDCurrentFrame.origin.y);
-        if ([self.bezelHUDLayer containsActionPillLocalPoint:hudLocal]) {
-            DKSystemHUDKind kind = self.bezelHUDLayer.currentKind;
-            if (kind == DKSystemHUDKindMicActivity) {
-                [self.systemHUDMonitor toggleInputMicMute];
-            } else if (kind == DKSystemHUDKindDownloadActivity && self.bezelHUDLayer.currentActionFileURL != nil) {
-                NSURL *fileURL = self.bezelHUDLayer.currentActionFileURL;
-                [self.dropShelfController addFileURLs:@[fileURL]];
-                [self.bezelHUDDismissTimer invalidate];
-                self.bezelHUDDismissTimer = nil;
-                [self reconcileLiveBezelActivityAfterTransient];
-            }
-            [self wakeupAnimationLoop];
-            return;
-        }
-        if ([self.bezelHUDLayer containsProgressBarLocalPoint:hudLocal]) {
-            self.scrubbingBezelHUD = YES;
-            self.bezelHUDLayer.barInteractiveActive = YES;
-            [self.bezelHUDDismissTimer invalidate];
-            self.bezelHUDDismissTimer = nil;
-            float frac = [self.bezelHUDLayer progressFractionAtLocalPoint:hudLocal];
-            DKSystemHUDKind kind = self.bezelHUDLayer.currentKind;
-            if (kind == DKSystemHUDKindVolume) [self.systemHUDMonitor setVolumeLevel:frac];
-            else if (kind == DKSystemHUDKindBrightness) [self.systemHUDMonitor setBrightnessLevel:frac];
-            else [self.systemHUDMonitor setKeyboardBacklightLevel:frac];
-            [self wakeupAnimationLoop];
-            return;
-        }
+        [self performBezelHUDActionOrScrubMouseDownAtLocalPoint:hudLocal
+                                                        inLayer:self.bezelHUDLayer
+                                                   isStandalone:NO];
         return;
     }
 
@@ -1447,12 +1546,7 @@
         NSPoint localPt = event.locationInWindow;
         CGPoint hudLocal = CGPointMake(localPt.x - self.bezelHUDCurrentFrame.origin.x,
                                        localPt.y - self.bezelHUDCurrentFrame.origin.y);
-        float frac = [self.bezelHUDLayer progressFractionAtLocalPoint:hudLocal];
-        DKSystemHUDKind kind = self.bezelHUDLayer.currentKind;
-        if (kind == DKSystemHUDKindVolume) [self.systemHUDMonitor setVolumeLevel:frac];
-        else if (kind == DKSystemHUDKindBrightness) [self.systemHUDMonitor setBrightnessLevel:frac];
-        else [self.systemHUDMonitor setKeyboardBacklightLevel:frac];
-        [self wakeupAnimationLoop];
+        [self applyBezelHUDScrubDragAtLocalPoint:hudLocal inLayer:self.bezelHUDLayer];
         return;
     }
 

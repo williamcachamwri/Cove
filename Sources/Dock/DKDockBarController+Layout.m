@@ -27,38 +27,22 @@
     }
 
     double nowSec = nowMs / 1000.0;
-    double dt = (self.lastFrameTimeSec > 0.0) ? (nowSec - self.lastFrameTimeSec) : (1.0 / 60.0);
-    if (dt < 0.001 || dt > 0.05) dt = 1.0 / 60.0;
+    double rawDt = (self.lastFrameTimeSec > 0.0) ? (nowSec - self.lastFrameTimeSec) : (1.0 / 60.0);
+    double dt = fmax(0.0005, fmin(rawDt, 0.12));
     self.lastFrameTimeSec = nowSec;
 
     BOOL anyAnimating = NO;
     if (!DKFloatAnimUpdate([self fishAnimPtr], nowMs)) anyAnimating = YES;
     if (!DKFloatAnimUpdate([self autoHideAnimPtr], nowMs)) anyAnimating = YES;
 
-    // Advance silky critically-damped 2nd-order spring for Mini Player reveal / collapse (zero overshoot, zero jitter!)
+    // Advance silky critically-damped 2nd-order sub-stepped springs (identical settling across 60Hz, 120Hz & hitches)
     if (fabs(self.miniPlayerSpringPos - self.miniPlayerTarget) > 0.0008 || fabs(self.miniPlayerSpringVel) > 0.002) {
         BOOL opening = (self.miniPlayerTarget > 0.5);
-        double stiffness = opening ? 210.0 : 185.0;
-        double damping   = opening ? 28.5  : 28.0; // critically damped: silky smooth glide with zero back-and-forth jitter
-        double subDt = dt / 4.0;
-        for (int step = 0; step < 4; ++step) {
-            double force = -stiffness * (self.miniPlayerSpringPos - self.miniPlayerTarget) - damping * self.miniPlayerSpringVel;
-            self.miniPlayerSpringVel += force * subDt;
-            self.miniPlayerSpringPos += self.miniPlayerSpringVel * subDt;
-        }
-        if (self.miniPlayerSpringPos < 0.0) {
-            self.miniPlayerSpringPos = 0.0;
-            if (self.miniPlayerTarget <= 0.001) self.miniPlayerSpringVel = 0.0;
-        } else if (self.miniPlayerSpringPos > 1.0) {
-            self.miniPlayerSpringPos = 1.0;
-            if (self.miniPlayerTarget >= 0.999) self.miniPlayerSpringVel = 0.0;
-        }
-        if (fabs(self.miniPlayerSpringPos - self.miniPlayerTarget) < 0.0012 && fabs(self.miniPlayerSpringVel) < 0.003) {
-            self.miniPlayerSpringPos = self.miniPlayerTarget;
-            self.miniPlayerSpringVel = 0.0;
-        } else {
-            anyAnimating = YES;
-        }
+        DKSpringState st = { self.miniPlayerSpringPos, self.miniPlayerSpringVel };
+        BOOL settled = DKSpringStepSubstepped(&st, self.miniPlayerTarget, opening ? 210.0 : 185.0, opening ? 28.5 : 28.0, dt, true);
+        self.miniPlayerSpringPos = st.pos;
+        self.miniPlayerSpringVel = st.vel;
+        if (!settled) anyAnimating = YES;
     }
 
     // Passive Mini Player visual ticks (marquee scroll, 1s timestamp, scrub bar) are decoupled from
@@ -66,104 +50,39 @@
     BOOL miniPlayerNeedsVisualTick = [self.miniPlayerLayer tickVisualsWithDeltaSeconds:dt];
     self.lastMiniPlayerVisualTickSec = nowSec;
 
-    // Advance critically-damped spring for inline Messages unread avatars pill
     if (fabs(self.messagesPillSpringPos - self.messagesPillTarget) > 0.0008 || fabs(self.messagesPillSpringVel) > 0.002) {
         BOOL opening = (self.messagesPillTarget > 0.5);
-        double stiffness = opening ? 210.0 : 185.0;
-        double damping   = opening ? 28.5  : 28.0;
-        double subDt = dt / 4.0;
-        for (int step = 0; step < 4; ++step) {
-            double force = -stiffness * (self.messagesPillSpringPos - self.messagesPillTarget) - damping * self.messagesPillSpringVel;
-            self.messagesPillSpringVel += force * subDt;
-            self.messagesPillSpringPos += self.messagesPillSpringVel * subDt;
-        }
-        if (self.messagesPillSpringPos < 0.0) {
-            self.messagesPillSpringPos = 0.0;
-            if (self.messagesPillTarget <= 0.001) self.messagesPillSpringVel = 0.0;
-        } else if (self.messagesPillSpringPos > 1.0) {
-            self.messagesPillSpringPos = 1.0;
-            if (self.messagesPillTarget >= 0.999) self.messagesPillSpringVel = 0.0;
-        }
-        if (fabs(self.messagesPillSpringPos - self.messagesPillTarget) < 0.0012 && fabs(self.messagesPillSpringVel) < 0.003) {
-            self.messagesPillSpringPos = self.messagesPillTarget;
-            self.messagesPillSpringVel = 0.0;
-        } else {
-            anyAnimating = YES;
-        }
+        DKSpringState st = { self.messagesPillSpringPos, self.messagesPillSpringVel };
+        BOOL settled = DKSpringStepSubstepped(&st, self.messagesPillTarget, opening ? 210.0 : 185.0, opening ? 28.5 : 28.0, dt, true);
+        self.messagesPillSpringPos = st.pos;
+        self.messagesPillSpringVel = st.vel;
+        if (!settled) anyAnimating = YES;
     }
 
-    // Advance critically-damped spring for inline Calendar Liquid Glass capsule
     if (fabs(self.calendarPillSpringPos - self.calendarPillTarget) > 0.0008 || fabs(self.calendarPillSpringVel) > 0.002) {
         BOOL opening = (self.calendarPillTarget > 0.5);
-        double stiffness = opening ? 210.0 : 185.0;
-        double damping   = opening ? 28.5  : 28.0;
-        double subDt = dt / 4.0;
-        for (int step = 0; step < 4; ++step) {
-            double force = -stiffness * (self.calendarPillSpringPos - self.calendarPillTarget) - damping * self.calendarPillSpringVel;
-            self.calendarPillSpringVel += force * subDt;
-            self.calendarPillSpringPos += self.calendarPillSpringVel * subDt;
-        }
-        if (self.calendarPillSpringPos < 0.0) {
-            self.calendarPillSpringPos = 0.0;
-            if (self.calendarPillTarget <= 0.001) self.calendarPillSpringVel = 0.0;
-        } else if (self.calendarPillSpringPos > 1.0) {
-            self.calendarPillSpringPos = 1.0;
-            if (self.calendarPillTarget >= 0.999) self.calendarPillSpringVel = 0.0;
-        }
-        if (fabs(self.calendarPillSpringPos - self.calendarPillTarget) < 0.0012 && fabs(self.calendarPillSpringVel) < 0.003) {
-            self.calendarPillSpringPos = self.calendarPillTarget;
-            self.calendarPillSpringVel = 0.0;
-        } else {
-            anyAnimating = YES;
-        }
+        DKSpringState st = { self.calendarPillSpringPos, self.calendarPillSpringVel };
+        BOOL settled = DKSpringStepSubstepped(&st, self.calendarPillTarget, opening ? 210.0 : 185.0, opening ? 28.5 : 28.0, dt, true);
+        self.calendarPillSpringPos = st.pos;
+        self.calendarPillSpringVel = st.vel;
+        if (!settled) anyAnimating = YES;
     }
 
-    // Advance critically-damped spring for inline Weather Liquid Glass pill
     if (fabs(self.weatherPillSpringPos - self.weatherPillTarget) > 0.0008 || fabs(self.weatherPillSpringVel) > 0.002) {
         BOOL opening = (self.weatherPillTarget > 0.5);
-        double stiffness = opening ? 210.0 : 185.0;
-        double damping   = opening ? 28.5  : 28.0;
-        double subDt = dt / 4.0;
-        for (int step = 0; step < 4; ++step) {
-            double force = -stiffness * (self.weatherPillSpringPos - self.weatherPillTarget) - damping * self.weatherPillSpringVel;
-            self.weatherPillSpringVel += force * subDt;
-            self.weatherPillSpringPos += self.weatherPillSpringVel * subDt;
-        }
-        if (self.weatherPillSpringPos < 0.0) {
-            self.weatherPillSpringPos = 0.0;
-            if (self.weatherPillTarget <= 0.001) self.weatherPillSpringVel = 0.0;
-        } else if (self.weatherPillSpringPos > 1.0) {
-            self.weatherPillSpringPos = 1.0;
-            if (self.weatherPillTarget >= 0.999) self.weatherPillSpringVel = 0.0;
-        }
-        if (fabs(self.weatherPillSpringPos - self.weatherPillTarget) < 0.0012 && fabs(self.weatherPillSpringVel) < 0.003) {
-            self.weatherPillSpringPos = self.weatherPillTarget;
-            self.weatherPillSpringVel = 0.0;
-        } else {
-            anyAnimating = YES;
-        }
+        DKSpringState st = { self.weatherPillSpringPos, self.weatherPillSpringVel };
+        BOOL settled = DKSpringStepSubstepped(&st, self.weatherPillTarget, opening ? 210.0 : 185.0, opening ? 28.5 : 28.0, dt, true);
+        self.weatherPillSpringPos = st.pos;
+        self.weatherPillSpringVel = st.vel;
+        if (!settled) anyAnimating = YES;
     }
 
-    // Advance critically-damped spring for live external drag-to-pin gap opening
     if (fabs(self.externalDragGapSpringPos - self.externalDragGapTarget) > 0.0008 || fabs(self.externalDragGapSpringVel) > 0.002) {
-        double stiffness = 240.0;
-        double damping   = 30.0;
-        double subDt = dt / 4.0;
-        for (int step = 0; step < 4; ++step) {
-            double force = -stiffness * (self.externalDragGapSpringPos - self.externalDragGapTarget) - damping * self.externalDragGapSpringVel;
-            self.externalDragGapSpringVel += force * subDt;
-            self.externalDragGapSpringPos += self.externalDragGapSpringVel * subDt;
-        }
-        if (self.externalDragGapSpringPos < 0.0) {
-            self.externalDragGapSpringPos = 0.0;
-            if (self.externalDragGapTarget <= 0.001) self.externalDragGapSpringVel = 0.0;
-        } else if (self.externalDragGapSpringPos > 1.0) {
-            self.externalDragGapSpringPos = 1.0;
-            if (self.externalDragGapTarget >= 0.999) self.externalDragGapSpringVel = 0.0;
-        }
-        if (fabs(self.externalDragGapSpringPos - self.externalDragGapTarget) < 0.0012 && fabs(self.externalDragGapSpringVel) < 0.003) {
-            self.externalDragGapSpringPos = self.externalDragGapTarget;
-            self.externalDragGapSpringVel = 0.0;
+        DKSpringState st = { self.externalDragGapSpringPos, self.externalDragGapSpringVel };
+        BOOL settled = DKSpringStepSubstepped(&st, self.externalDragGapTarget, 240.0, 30.0, dt, true);
+        self.externalDragGapSpringPos = st.pos;
+        self.externalDragGapSpringVel = st.vel;
+        if (settled) {
             if (self.externalDragGapTarget <= 0.001) {
                 self.externalDragGapActive = NO;
             }
@@ -172,30 +91,13 @@
         }
     }
 
-    // Advance crisp organic spring for Dock-anchored Liquid Glass Bezel HUD ear
     if (fabs(self.bezelHUDSpringPos - self.bezelHUDTarget) > 0.0008 || fabs(self.bezelHUDSpringVel) > 0.002) {
         BOOL opening = (self.bezelHUDTarget > 0.5);
-        double stiffness = opening ? 360.0 : 275.0;
-        double damping   = opening ? 29.0  : 28.0;
-        double subDt = dt / 4.0;
-        for (int step = 0; step < 4; ++step) {
-            double force = -stiffness * (self.bezelHUDSpringPos - self.bezelHUDTarget) - damping * self.bezelHUDSpringVel;
-            self.bezelHUDSpringVel += force * subDt;
-            self.bezelHUDSpringPos += self.bezelHUDSpringVel * subDt;
-        }
-        if (self.bezelHUDSpringPos < 0.0) {
-            self.bezelHUDSpringPos = 0.0;
-            if (self.bezelHUDTarget <= 0.001) self.bezelHUDSpringVel = 0.0;
-        } else if (self.bezelHUDSpringPos > 1.0) {
-            self.bezelHUDSpringPos = 1.0;
-            if (self.bezelHUDTarget >= 0.999) self.bezelHUDSpringVel = 0.0;
-        }
-        if (fabs(self.bezelHUDSpringPos - self.bezelHUDTarget) < 0.0012 && fabs(self.bezelHUDSpringVel) < 0.003) {
-            self.bezelHUDSpringPos = self.bezelHUDTarget;
-            self.bezelHUDSpringVel = 0.0;
-        } else {
-            anyAnimating = YES;
-        }
+        DKSpringState st = { self.bezelHUDSpringPos, self.bezelHUDSpringVel };
+        BOOL settled = DKSpringStepSubstepped(&st, self.bezelHUDTarget, opening ? 360.0 : 275.0, opening ? 29.0 : 28.0, dt, true);
+        self.bezelHUDSpringPos = st.pos;
+        self.bezelHUDSpringVel = st.vel;
+        if (!settled) anyAnimating = YES;
     }
     if (self.bezelHUDSpringPos > 0.004 || self.bezelHUDTarget > 0.5) {
         if ([self.bezelHUDLayer tickVisualsWithDeltaSeconds:dt]) {
@@ -203,6 +105,32 @@
         }
         if (self.bezelStandaloneHUDLayer && !self.bezelStandaloneHUDLayer.hidden) {
             if ([self.bezelStandaloneHUDLayer tickVisualsWithDeltaSeconds:dt]) {
+                anyAnimating = YES;
+            }
+        }
+    }
+
+    // Smoothly compact persistent Layer-2 Live Activity in Fullscreen after 4.0s of inactivity
+    // so bottom video subtitles remain unobstructed, expanding smoothly on hover or transient Layer-1 events.
+    BOOL wantsFullscreenCompact = (self.fullscreenActive &&
+                                   !self.showingTransientBezelEvent &&
+                                   [self highestPriorityLiveBezelEvent] != nil &&
+                                   !self.pointerInsideStandaloneBezelHUD &&
+                                   !self.pointerInsideBezelHUD &&
+                                   !self.scrubbingBezelHUD &&
+                                   !self.scrubbingStandaloneBezelHUD &&
+                                   self.bezelLiveActivityAmbientStartSec > 0.0 &&
+                                   (nowSec - self.bezelLiveActivityAmbientStartSec) >= 4.0);
+    CGFloat targetCompact = wantsFullscreenCompact ? 1.0 : 0.0;
+    if (fabs(self.bezelFullscreenCompactAmount - targetCompact) > 0.004) {
+        if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            self.bezelFullscreenCompactAmount = targetCompact;
+        } else {
+            CGFloat blend = (CGFloat)(1.0 - exp(-10.0 * dt));
+            self.bezelFullscreenCompactAmount += (targetCompact - self.bezelFullscreenCompactAmount) * blend;
+            if (fabs(self.bezelFullscreenCompactAmount - targetCompact) < 0.006) {
+                self.bezelFullscreenCompactAmount = targetCompact;
+            } else {
                 anyAnimating = YES;
             }
         }
@@ -641,9 +569,12 @@
         : dark;
 
     CGFloat earProgress = (CGFloat)fmin(1.0, fmax(0.0, self.bezelHUDSpringPos));
+    BOOL floorSupportsFusedEar = [self.floorView supportsUnifiedBezelEar];
     BOOL useFusedFloorEar = (earProgress > 0.004 &&
+                             floorSupportsFusedEar &&
                              prefs.orientation == DKOrientationBottom &&
                              self.autoHideAnim.now < 0.35f);
+    NSRect dockBaseFloorScreenRect = NSOffsetRect(localFloor, winRect.origin.x, winRect.origin.y);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -686,7 +617,8 @@
                                         screen:screen
                                 darkAppearance:floorDark
                                          scale:scale
-                                     useFused:useFusedFloorEar];
+                                      useFused:useFusedFloorEar
+                       dockBaseFloorScreenRect:dockBaseFloorScreenRect];
     self.widgetGlassHostView.frame = self.hostView.bounds;
     self.hostView.tilesOverlayView.frame = self.hostView.bounds;
 
@@ -1130,8 +1062,15 @@
         DKUnreadMessageThread *th = self.messagesPillLayer.threads[(NSUInteger)self.hoveredMessagesAvatarIndex];
         CGRect avLocal = [self.messagesPillLayer avatarFrameInSuperlayerForIndex:self.hoveredMessagesAvatarIndex];
         NSRect screenAv = NSOffsetRect(NSRectFromCGRect(avLocal), winRect.origin.x, winRect.origin.y);
-        [self.labelWindow showLabel:th.displayName
-                     secondaryLabel:th.previewText
+        BOOL optionUnmask = (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0;
+        NSString *tipName = (self.messagesPillLayer.privacyShieldActive && !optionUnmask)
+            ? [self.messagesPillLayer displayedNameForThreadAtIndex:(NSUInteger)self.hoveredMessagesAvatarIndex]
+            : th.displayName;
+        NSString *tipPreview = (self.messagesPillLayer.privacyShieldActive && !optionUnmask)
+            ? [self.messagesPillLayer displayedPreviewTextForThreadAtIndex:(NSUInteger)self.hoveredMessagesAvatarIndex]
+            : th.previewText;
+        [self.labelWindow showLabel:tipName
+                     secondaryLabel:tipPreview
                         forTileRect:screenAv
                         orientation:prefs.orientation
                              screen:screen];
