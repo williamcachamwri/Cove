@@ -16,9 +16,13 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import <signal.h>
+#import <spawn.h>
 #import <stdatomic.h>
 #import <sys/proc_info.h>
+#import <sys/wait.h>
 #import <unistd.h>
+
+extern char **environ;
 
 static const uint32_t kDKNXSysDefinedEventType = 14;
 static const int32_t kDKNXKeySoundUp = 0;
@@ -36,11 +40,27 @@ static const AudioObjectPropertySelector kDKVirtualMainVolumeSelector = 0x766D76
 
 static _Atomic BOOL gDKOSDSuppressionEverActive = NO;
 static _Atomic BOOL gDKOSDSuppressionActive = NO;
+static os_unfair_lock gDKOSDWatchdogLock = OS_UNFAIR_LOCK_INIT;
+static int gDKOSDWatchdogWriteFD = -1;
+static pid_t gDKOSDWatchdogPID = -1;
 
 typedef int32_t (*DKDisplayServicesGetBrightnessFn)(uint32_t displayID, float *outBrightness);
 typedef int32_t (*DKDisplayServicesSetBrightnessFn)(uint32_t displayID, float brightness);
+typedef BOOL (*DKDisplayServicesCanChangeBrightnessFn)(uint32_t displayID);
 typedef float (*DKCBGetBrightnessFn)(id, SEL, uint64_t);
 typedef BOOL (*DKCBSetBrightnessFn)(id, SEL, float, uint64_t);
+
+// Apple Silicon external display DDC/CI over IOAVService (dynamically resolved via dlsym)
+typedef CFTypeRef (*DKIOAVServiceCreateFn)(CFAllocatorRef allocator);
+typedef CFTypeRef (*DKIOAVServiceCreateWithServiceFn)(CFAllocatorRef allocator, io_service_t service);
+typedef IOReturn (*DKIOAVServiceWriteI2CFn)(CFTypeRef service, uint32_t chipAddress, uint32_t dataAddress, void *inputBuffer, uint32_t inputBufferSize);
+typedef IOReturn (*DKIOAVServiceReadI2CFn)(CFTypeRef service, uint32_t chipAddress, uint32_t dataAddress, void *outputBuffer, uint32_t outputBufferSize);
+
+static const uint32_t kDKDDCChipAddress = 0x37;
+static const uint32_t kDKDDCDataAddress = 0x51;
+static const uint8_t  kDKDDCVCPLuminance = 0x10;
+static const uint8_t  kDKDDCVCPVolume    = 0x62;
+static const double   kDKDDCMinWriteIntervalSec = 0.035;
 
 static float DKClamp01(float v) {
     if (isnan(v) || isinf(v)) return 0.0f;
@@ -259,9 +279,28 @@ static void DKPlayNativeVolumeFeedbackSound(void) {
 @property (nonatomic, assign) void *displayServicesHandle;
 @property (nonatomic, assign) DKDisplayServicesGetBrightnessFn dsGetBrightness;
 @property (nonatomic, assign) DKDisplayServicesSetBrightnessFn dsSetBrightness;
+@property (nonatomic, assign) DKDisplayServicesCanChangeBrightnessFn dsCanChangeBrightness;
 @property (nonatomic, assign) CGDirectDisplayID mainDisplayID;
 @property (nonatomic, assign) BOOL hasConfirmedBrightness;
 @property (nonatomic, assign) float confirmedBrightness;
+
+// Tier-3 Apple Silicon external display DDC/CI state (serial queue, >= 35ms rate-limited)
+@property (nonatomic, strong) dispatch_queue_t ddcQueue;
+@property (nonatomic, assign) void *ioMobileFBHandle;
+@property (nonatomic, assign) DKIOAVServiceCreateFn ioavCreate;
+@property (nonatomic, assign) DKIOAVServiceCreateWithServiceFn ioavCreateWithService;
+@property (nonatomic, assign) DKIOAVServiceWriteI2CFn ioavWriteI2C;
+@property (nonatomic, assign) DKIOAVServiceReadI2CFn ioavReadI2C;
+@property (nonatomic, assign) BOOL ddcSymbolsLoaded;
+@property (nonatomic, assign) BOOL hasDDCBrightnessCache;
+@property (nonatomic, assign) float ddcBrightnessCached;
+@property (nonatomic, assign) BOOL ddcBrightnessWritePending;
+@property (nonatomic, assign) float pendingDDCBrightness;
+@property (nonatomic, assign) BOOL hasDDCVolumeCache;
+@property (nonatomic, assign) float ddcVolumeCached;
+@property (nonatomic, assign) BOOL ddcVolumeWritePending;
+@property (nonatomic, assign) float pendingDDCVolume;
+@property (nonatomic, assign) CFAbsoluteTime lastDDCWriteTimeSec;
 @property (nonatomic, assign) float brightnessAnimStart;
 @property (nonatomic, assign) float brightnessAnimTarget;
 @property (nonatomic, assign) CFAbsoluteTime brightnessAnimStartTime;
@@ -309,6 +348,7 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
         dispatch_queue_set_specific(_audioQueue, _audioQueueKey, _audioQueueKey, NULL);
         _osdQueue = dispatch_queue_create("com.william.cove.system-hud.osd", DISPATCH_QUEUE_SERIAL);
         _downloadsQueue = dispatch_queue_create("com.william.cove.system-hud.downloads", DISPATCH_QUEUE_SERIAL);
+        _ddcQueue = dispatch_queue_create("com.william.cove.system-hud.ddc", DISPATCH_QUEUE_SERIAL);
         _deviceListeners = [NSMutableArray array];
         _inputDeviceListeners = [NSMutableArray array];
         _volumeByDevice = [NSMutableDictionary dictionary];
@@ -320,6 +360,9 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
         _monitorBluetoothAndBattery = YES;
         _monitorLiveMic = YES;
         _monitorDownloadsActivity = YES;
+        _externalDisplayDDCEnabled = YES;
+        _ddcBrightnessCached = 0.75f;
+        _ddcVolumeCached = 0.50f;
         if (observeSystem) {
             [self loadBrightnessBackends];
         }
@@ -332,6 +375,10 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
     if (_displayServicesHandle) {
         dlclose(_displayServicesHandle);
         _displayServicesHandle = NULL;
+    }
+    if (_ioMobileFBHandle) {
+        dlclose(_ioMobileFBHandle);
+        _ioMobileFBHandle = NULL;
     }
 }
 
@@ -806,7 +853,29 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
         *outVol = fallback;
         return YES;
     }
+    if (self.externalDisplayDDCEnabled && [self isFixedVolumeDisplayAudioDevice:devID]) {
+        os_unfair_lock_lock(&_stateLock);
+        float ddcV = self.ddcVolumeCached;
+        os_unfair_lock_unlock(&_stateLock);
+        if (outVol) *outVol = ddcV;
+        return YES;
+    }
     return NO;
+}
+
+- (BOOL)isFixedVolumeDisplayAudioDevice:(AudioDeviceID)devID {
+    if (devID == kAudioObjectUnknown) return NO;
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyTransportType,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    UInt32 transport = 0;
+    UInt32 sz = sizeof(transport);
+    if (AudioObjectGetPropertyData(devID, &addr, 0, NULL, &sz, &transport) != noErr) return NO;
+    return (transport == kAudioDeviceTransportTypeHDMI ||
+            transport == kAudioDeviceTransportTypeDisplayPort ||
+            transport == kAudioDeviceTransportTypeThunderbolt);
 }
 
 - (BOOL)readMuteStateOnDevice:(AudioDeviceID)devID {
@@ -875,6 +944,17 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
                 wrote = YES;
             }
         }
+    }
+    if (!wrote && self.externalDisplayDDCEnabled && [self isFixedVolumeDisplayAudioDevice:devID]) {
+        os_unfair_lock_lock(&_stateLock);
+        self.ddcVolumeCached = clamped;
+        self.hasDDCVolumeCache = YES;
+        self.volumeByDevice[@(devID)] = @(clamped);
+        self.mostRecentVolume = clamped;
+        self.hasMostRecentVolume = YES;
+        os_unfair_lock_unlock(&_stateLock);
+        [self enqueueDDCWriteForVCP:kDKDDCVCPVolume normalizedValue:clamped];
+        return YES;
     }
     if (wrote) {
         os_unfair_lock_lock(&_stateLock);
@@ -1315,7 +1395,11 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
         self.displayServicesHandle = ds;
         self.dsGetBrightness = (DKDisplayServicesGetBrightnessFn)dlsym(ds, "DisplayServicesGetBrightness");
         self.dsSetBrightness = (DKDisplayServicesSetBrightnessFn)dlsym(ds, "DisplayServicesSetBrightness");
+        self.dsCanChangeBrightness = (DKDisplayServicesCanChangeBrightnessFn)dlsym(ds, "DisplayServicesCanChangeBrightness");
     }
+
+    // Tier 3: Apple Silicon IOAVService DDC/CI (dynamically resolved, zero private link dependency)
+    [self loadExternalDDCBackends];
 
     float initialB = 0.0f;
     if ([self readSystemBrightness:&initialB]) {
@@ -1324,9 +1408,197 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
     }
 }
 
++ (size_t)buildDDCWritePacketForVCP:(uint8_t)vcpCode
+                              value:(uint16_t)value
+                          outBuffer:(uint8_t[_Nonnull 6])outBuffer {
+    outBuffer[0] = 0x84; // length (4) | 0x80
+    outBuffer[1] = 0x03; // VCP Set Feature opcode
+    outBuffer[2] = vcpCode;
+    outBuffer[3] = (uint8_t)((value >> 8) & 0xFF);
+    outBuffer[4] = (uint8_t)(value & 0xFF);
+    outBuffer[5] = (uint8_t)(((kDKDDCChipAddress << 1) ^ kDKDDCDataAddress) ^
+                             outBuffer[0] ^ outBuffer[1] ^ outBuffer[2] ^ outBuffer[3] ^ outBuffer[4]);
+    return 6;
+}
+
+- (void)loadExternalDDCBackends {
+    if (self.ddcSymbolsLoaded) return;
+    self.ddcSymbolsLoaded = YES;
+    void *fb = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_LAZY);
+    if (fb) self.ioMobileFBHandle = fb;
+
+    void *lookup = fb ?: RTLD_DEFAULT;
+    self.ioavCreate = (DKIOAVServiceCreateFn)(dlsym(RTLD_DEFAULT, "IOAVServiceCreate") ?: dlsym(lookup, "IOAVServiceCreate"));
+    self.ioavCreateWithService = (DKIOAVServiceCreateWithServiceFn)(dlsym(RTLD_DEFAULT, "IOAVServiceCreateWithService") ?: dlsym(lookup, "IOAVServiceCreateWithService"));
+    self.ioavWriteI2C = (DKIOAVServiceWriteI2CFn)(dlsym(RTLD_DEFAULT, "IOAVServiceWriteI2C") ?: dlsym(lookup, "IOAVServiceWriteI2C"));
+    self.ioavReadI2C = (DKIOAVServiceReadI2CFn)(dlsym(RTLD_DEFAULT, "IOAVServiceReadI2C") ?: dlsym(lookup, "IOAVServiceReadI2C"));
+}
+
+- (nullable CFTypeRef)copyExternalDCPAVService CF_RETURNS_RETAINED {
+    if (!self.ioavWriteI2C) return NULL;
+    if (self.ioavCreateWithService) {
+        io_iterator_t it = IO_OBJECT_NULL;
+        if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("DCPAVServiceProxy"), &it) == KERN_SUCCESS) {
+            io_service_t svc = IO_OBJECT_NULL;
+            CFTypeRef found = NULL;
+            while ((svc = IOIteratorNext(it)) != IO_OBJECT_NULL) {
+                BOOL isEmbedded = NO;
+                CFTypeRef loc = IORegistryEntryCreateCFProperty(svc, CFSTR("Location"), kCFAllocatorDefault, 0);
+                if (loc) {
+                    if (CFGetTypeID(loc) == CFStringGetTypeID() &&
+                        CFStringCompare((CFStringRef)loc, CFSTR("Embedded"), kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+                        isEmbedded = YES;
+                    }
+                    CFRelease(loc);
+                }
+                if (!isEmbedded) {
+                    found = self.ioavCreateWithService(kCFAllocatorDefault, svc);
+                    if (found) {
+                        IOObjectRelease(svc);
+                        break;
+                    }
+                }
+                IOObjectRelease(svc);
+            }
+            IOObjectRelease(it);
+            if (found) return found;
+        }
+    }
+    if (self.ioavCreate && !CGDisplayIsBuiltin(self.mainDisplayID)) {
+        return self.ioavCreate(kCFAllocatorDefault);
+    }
+    return NULL;
+}
+
+- (BOOL)hasExternalDDCDisplayCandidate {
+    if (!self.externalDisplayDDCEnabled || !self.ioavWriteI2C) return NO;
+    CGDirectDisplayID activeDisplay = CGMainDisplayID();
+    if (!CGDisplayIsBuiltin(activeDisplay)) {
+        if (!self.dsCanChangeBrightness || !self.dsCanChangeBrightness(activeDisplay)) {
+            return YES;
+        }
+    }
+    io_iterator_t it = IO_OBJECT_NULL;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("DCPAVServiceProxy"), &it) != KERN_SUCCESS) {
+        return NO;
+    }
+    BOOL foundExternal = NO;
+    io_service_t svc = IO_OBJECT_NULL;
+    while ((svc = IOIteratorNext(it)) != IO_OBJECT_NULL) {
+        BOOL isEmbedded = NO;
+        CFTypeRef loc = IORegistryEntryCreateCFProperty(svc, CFSTR("Location"), kCFAllocatorDefault, 0);
+        if (loc) {
+            if (CFGetTypeID(loc) == CFStringGetTypeID() &&
+                CFStringCompare((CFStringRef)loc, CFSTR("Embedded"), kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+                isEmbedded = YES;
+            }
+            CFRelease(loc);
+        }
+        IOObjectRelease(svc);
+        if (!isEmbedded) {
+            foundExternal = YES;
+            break;
+        }
+    }
+    IOObjectRelease(it);
+    return foundExternal;
+}
+
+- (void)enqueueDDCWriteForVCP:(uint8_t)vcpCode normalizedValue:(float)normalized {
+    if (!self.externalDisplayDDCEnabled || !self.ioavWriteI2C) return;
+    float clamped = DKClamp01(normalized);
+    os_unfair_lock_lock(&_stateLock);
+    BOOL shouldSchedule = NO;
+    if (vcpCode == kDKDDCVCPLuminance) {
+        self.ddcBrightnessCached = clamped;
+        self.hasDDCBrightnessCache = YES;
+        self.pendingDDCBrightness = clamped;
+        if (!self.ddcBrightnessWritePending) {
+            self.ddcBrightnessWritePending = YES;
+            shouldSchedule = YES;
+        }
+    } else if (vcpCode == kDKDDCVCPVolume) {
+        self.ddcVolumeCached = clamped;
+        self.hasDDCVolumeCache = YES;
+        self.pendingDDCVolume = clamped;
+        if (!self.ddcVolumeWritePending) {
+            self.ddcVolumeWritePending = YES;
+            shouldSchedule = YES;
+        }
+    }
+    os_unfair_lock_unlock(&_stateLock);
+    if (!shouldSchedule) return;
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.ddcQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.externalDisplayDDCEnabled || !s.ioavWriteI2C) return;
+
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        double elapsed = now - s.lastDDCWriteTimeSec;
+        if (s.lastDDCWriteTimeSec > 0.0 && elapsed < kDKDDCMinWriteIntervalSec) {
+            double waitSec = kDKDDCMinWriteIntervalSec - elapsed;
+            usleep((useconds_t)(waitSec * 1000000.0));
+        }
+
+        os_unfair_lock_lock(&s->_stateLock);
+        float valueToWrite = clamped;
+        if (vcpCode == kDKDDCVCPLuminance) {
+            valueToWrite = s.pendingDDCBrightness;
+            s.ddcBrightnessWritePending = NO;
+        } else if (vcpCode == kDKDDCVCPVolume) {
+            valueToWrite = s.pendingDDCVolume;
+            s.ddcVolumeWritePending = NO;
+        }
+        os_unfair_lock_unlock(&s->_stateLock);
+
+        CFTypeRef avSvc = [s copyExternalDCPAVService];
+        if (!avSvc) return;
+        uint16_t vcpVal = (uint16_t)lroundf(DKClamp01(valueToWrite) * 100.0f);
+        uint8_t packet[6] = {0};
+        [DKSystemHUDMonitor buildDDCWritePacketForVCP:vcpCode value:vcpVal outBuffer:packet];
+        (void)s.ioavWriteI2C(avSvc, kDKDDCChipAddress, kDKDDCDataAddress, packet, (uint32_t)sizeof(packet));
+        s.lastDDCWriteTimeSec = CFAbsoluteTimeGetCurrent();
+        CFRelease(avSvc);
+    });
+}
+
+- (void)refreshDDCCacheAsyncIfNeeded {
+    if (!self.externalDisplayDDCEnabled || !self.ioavWriteI2C || !self.ioavReadI2C) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.ddcQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.externalDisplayDDCEnabled) return;
+        CFTypeRef avSvc = [s copyExternalDCPAVService];
+        if (!avSvc) return;
+        uint8_t req[4];
+        req[0] = 0x82;
+        req[1] = 0x01;
+        req[2] = kDKDDCVCPLuminance;
+        req[3] = (uint8_t)(((kDKDDCChipAddress << 1) ^ kDKDDCDataAddress) ^ req[0] ^ req[1] ^ req[2]);
+        if (s.ioavWriteI2C(avSvc, kDKDDCChipAddress, kDKDDCDataAddress, req, (uint32_t)sizeof(req)) == kIOReturnSuccess) {
+            usleep(40000);
+            uint8_t reply[12] = {0};
+            if (s.ioavReadI2C(avSvc, kDKDDCChipAddress, 0x00, reply, (uint32_t)sizeof(reply)) == kIOReturnSuccess) {
+                uint16_t maxVal = (uint16_t)((reply[6] << 8) | reply[7]);
+                uint16_t curVal = (uint16_t)((reply[8] << 8) | reply[9]);
+                if (reply[2] == 0x02 && reply[4] == kDKDDCVCPLuminance && maxVal > 0 && curVal <= maxVal) {
+                    float norm = DKClamp01((float)curVal / (float)maxVal);
+                    os_unfair_lock_lock(&s->_stateLock);
+                    s.ddcBrightnessCached = norm;
+                    s.hasDDCBrightnessCache = YES;
+                    os_unfair_lock_unlock(&s->_stateLock);
+                }
+            }
+        }
+        CFRelease(avSvc);
+    });
+}
+
 - (BOOL)hasDisplayBrightnessBackend {
     if (self.cbDisplayClient && self.cbDisplayGetter && self.cbDisplaySetter) return YES;
     if (self.dsGetBrightness && self.dsSetBrightness) return YES;
+    if ([self hasExternalDDCDisplayCandidate]) return YES;
     float tmp = 0.0f;
     return [self readSystemBrightness:&tmp];
 }
@@ -1392,6 +1664,20 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
             }
         }
     }
+    // Tier 3b: Apple Silicon external display DDC/CI cache (zero main-thread I/O)
+    if (self.externalDisplayDDCEnabled && [self hasExternalDDCDisplayCandidate]) {
+        os_unfair_lock_lock(&_stateLock);
+        BOOL hadCache = self.hasDDCBrightnessCache;
+        float cached = self.ddcBrightnessCached;
+        os_unfair_lock_unlock(&_stateLock);
+        if (!hadCache) {
+            [self refreshDDCCacheAsyncIfNeeded];
+        }
+        self.confirmedBrightness = cached;
+        self.hasConfirmedBrightness = YES;
+        *outValue = cached;
+        return YES;
+    }
     if (self.hasConfirmedBrightness) {
         *outValue = self.confirmedBrightness;
         return YES;
@@ -1401,7 +1687,11 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
 
 - (BOOL)writeSystemBrightness:(float)value {
     float c = DKClamp01(value);
-    if (self.cbDisplayClient && self.cbDisplaySetter) {
+    CGDirectDisplayID targetDisplay = CGMainDisplayID();
+    BOOL targetSupportsNative = CGDisplayIsBuiltin(targetDisplay) ||
+        (self.dsCanChangeBrightness != NULL && self.dsCanChangeBrightness(targetDisplay));
+
+    if (targetSupportsNative && self.cbDisplayClient && self.cbDisplaySetter) {
         SEL sel = sel_registerName("setBrightness:forDisplay:");
         if (self.cbDisplaySetter(self.cbDisplayClient, sel, c, 0ULL)) {
             self.confirmedBrightness = c;
@@ -1409,32 +1699,41 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
             return YES;
         }
     }
-    if (self.dsSetBrightness) {
+    if (targetSupportsNative && self.dsSetBrightness) {
         if (self.dsSetBrightness(self.mainDisplayID, c) == kIOReturnSuccess) {
             self.confirmedBrightness = c;
             self.hasConfirmedBrightness = YES;
             return YES;
         }
-        self.mainDisplayID = CGMainDisplayID();
+        self.mainDisplayID = targetDisplay;
         if (self.dsSetBrightness(self.mainDisplayID, c) == kIOReturnSuccess) {
             self.confirmedBrightness = c;
             self.hasConfirmedBrightness = YES;
             return YES;
         }
     }
-    io_iterator_t it = IO_OBJECT_NULL;
-    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IODisplayConnect"), &it) == KERN_SUCCESS) {
-        io_service_t svc = IOIteratorNext(it);
-        IOObjectRelease(it);
-        if (svc != IO_OBJECT_NULL) {
-            IOReturn r = IODisplaySetFloatParameter(svc, kNilOptions, CFSTR(kIODisplayBrightnessKey), c);
-            IOObjectRelease(svc);
-            if (r == kIOReturnSuccess) {
-                self.confirmedBrightness = c;
-                self.hasConfirmedBrightness = YES;
-                return YES;
+    if (targetSupportsNative) {
+        io_iterator_t it = IO_OBJECT_NULL;
+        if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IODisplayConnect"), &it) == KERN_SUCCESS) {
+            io_service_t svc = IOIteratorNext(it);
+            IOObjectRelease(it);
+            if (svc != IO_OBJECT_NULL) {
+                IOReturn r = IODisplaySetFloatParameter(svc, kNilOptions, CFSTR(kIODisplayBrightnessKey), c);
+                IOObjectRelease(svc);
+                if (r == kIOReturnSuccess) {
+                    self.confirmedBrightness = c;
+                    self.hasConfirmedBrightness = YES;
+                    return YES;
+                }
             }
         }
+    }
+    // Tier 3b: Apple Silicon IOAVService DDC/CI fallback for external HDMI/DP/USB-C monitors
+    if (self.externalDisplayDDCEnabled && [self hasExternalDDCDisplayCandidate]) {
+        [self enqueueDDCWriteForVCP:kDKDDCVCPLuminance normalizedValue:c];
+        self.confirmedBrightness = c;
+        self.hasConfirmedBrightness = YES;
+        return YES;
     }
     return NO;
 }
@@ -1642,7 +1941,119 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
     [self emitEvent:ev];
 }
 
-#pragma mark - Crash-Safe OSDUIHelper Suppression
+#pragma mark - Crash-Safe OSDUIHelper Suppression & Kernel-Guaranteed Pipe Watchdog
+
++ (BOOL)startPipeWatchdogWithCommand:(NSString *)shellCommand
+                          outWriteFD:(int *)outWriteFD
+                              outPID:(pid_t *)outPID {
+    if (shellCommand.length == 0 || !outWriteFD || !outPID) return NO;
+    int fds[2] = { -1, -1 };
+    if (pipe(fds) != 0) return NO;
+
+    // Set FD_CLOEXEC on both ends in parent so no other child process inherits our write end
+    // (if another child inherited fds[1], a SIGKILL on Cove wouldn't produce EOF!).
+    (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) != 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return NO;
+    }
+    posix_spawn_file_actions_adddup2(&actions, fds[0], STDIN_FILENO);
+    posix_spawn_file_actions_addclose(&actions, fds[0]);
+    posix_spawn_file_actions_addclose(&actions, fds[1]);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+    const char *cmdC = shellCommand.UTF8String;
+    char *argv[] = { (char *)"/bin/sh", (char *)"-c", (char *)cmdC, NULL };
+    pid_t childPID = -1;
+    int rc = posix_spawn(&childPID, "/bin/sh", &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(fds[0]);
+
+    if (rc != 0 || childPID <= 0) {
+        close(fds[1]);
+        return NO;
+    }
+    *outWriteFD = fds[1];
+    *outPID = childPID;
+    return YES;
+}
+
++ (BOOL)teardownPipeWatchdogWriteFD:(int *)ioWriteFD
+                                pid:(pid_t *)ioPID
+                             disarm:(BOOL)disarm
+                          timeoutMs:(int)timeoutMs {
+    int fd = ioWriteFD ? *ioWriteFD : -1;
+    pid_t pid = ioPID ? *ioPID : -1;
+    if (ioWriteFD) *ioWriteFD = -1;
+    if (ioPID) *ioPID = -1;
+
+    if (fd >= 0) {
+        if (disarm) {
+            const char msg[] = "disarm\n";
+            ssize_t ignored = write(fd, msg, sizeof(msg) - 1);
+            (void)ignored;
+        }
+        close(fd);
+    }
+    if (pid <= 0) return YES;
+
+    int status = 0;
+    int waitedMs = 0;
+    int maxWait = MAX(50, timeoutMs);
+    while (waitedMs < maxWait) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid || (r < 0 && errno == ECHILD)) {
+            return YES;
+        }
+        usleep(5000);
+        waitedMs += 5;
+    }
+    kill(pid, SIGKILL);
+    (void)waitpid(pid, &status, 0);
+    return YES;
+}
+
++ (void)ensureOSDUIHelperWatchdogRunning {
+    os_unfair_lock_lock(&gDKOSDWatchdogLock);
+    BOOL alive = (gDKOSDWatchdogWriteFD >= 0 && gDKOSDWatchdogPID > 0 && kill(gDKOSDWatchdogPID, 0) == 0);
+    if (!alive) {
+        if (gDKOSDWatchdogWriteFD >= 0) {
+            close(gDKOSDWatchdogWriteFD);
+            gDKOSDWatchdogWriteFD = -1;
+        }
+        if (gDKOSDWatchdogPID > 0) {
+            int st = 0;
+            (void)waitpid(gDKOSDWatchdogPID, &st, WNOHANG);
+            gDKOSDWatchdogPID = -1;
+        }
+        int wfd = -1;
+        pid_t wpid = -1;
+        NSString *cmd = @"IFS= read -r c || true; [ \"$c\" = \"disarm\" ] && exit 0; /usr/bin/killall -CONT OSDUIHelper 2>/dev/null; /usr/bin/killall -KILL OSDUIHelper 2>/dev/null";
+        if ([self startPipeWatchdogWithCommand:cmd outWriteFD:&wfd outPID:&wpid]) {
+            gDKOSDWatchdogWriteFD = wfd;
+            gDKOSDWatchdogPID = wpid;
+        }
+    }
+    os_unfair_lock_unlock(&gDKOSDWatchdogLock);
+}
+
++ (void)teardownOSDUIHelperWatchdogDisarm:(BOOL)disarm {
+    os_unfair_lock_lock(&gDKOSDWatchdogLock);
+    int fd = gDKOSDWatchdogWriteFD;
+    pid_t pid = gDKOSDWatchdogPID;
+    gDKOSDWatchdogWriteFD = -1;
+    gDKOSDWatchdogPID = -1;
+    os_unfair_lock_unlock(&gDKOSDWatchdogLock);
+
+    if (fd >= 0 || pid > 0) {
+        [self teardownPipeWatchdogWriteFD:&fd pid:&pid disarm:disarm timeoutMs:1000];
+    }
+}
 
 - (void)freezeOSDUIHelperOnQueueIfRunning {
     if (!atomic_load(&gDKOSDSuppressionActive)) return;
@@ -1665,6 +2076,9 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
         return;
     }
 
+    // Lazily spawn the kernel-guaranteed pipe watchdog BEFORE sending SIGSTOP so even
+    // a sudden SIGKILL on Cove immediately sends SIGCONT + SIGKILL to OSDUIHelper.
+    [DKSystemHUDMonitor ensureOSDUIHelperWatchdogRunning];
     if (kill(pid, SIGSTOP) == 0) {
         self.lastSuspendedOSDPID = pid;
         self.osdStableChecks = 0;
@@ -1715,7 +2129,12 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
         dispatch_source_cancel(self.osdWatcherTimer);
         self.osdWatcherTimer = nil;
     }
-    if (!restoreHelper) return;
+    if (!restoreHelper) {
+        dispatch_async(self.osdQueue, ^{
+            [DKSystemHUDMonitor teardownOSDUIHelperWatchdogDisarm:YES];
+        });
+        return;
+    }
 
     dispatch_async(self.osdQueue, ^{
         pid_t pid = DKFindNewestOSDUIHelperPID();
@@ -1725,18 +2144,20 @@ static CGEventRef DKMediaKeyTapCallback(CGEventTapProxy proxy,
             kill(pid, SIGKILL);
         }
         self.lastSuspendedOSDPID = -1;
+        [DKSystemHUDMonitor teardownOSDUIHelperWatchdogDisarm:YES];
     });
 }
 
 + (void)restoreSystemOSDOnTermination {
     BOOL wasActive = atomic_exchange(&gDKOSDSuppressionActive, NO);
     BOOL everActive = atomic_load(&gDKOSDSuppressionEverActive);
-    if (!wasActive && !everActive) return;
-
-    pid_t pid = DKFindNewestOSDUIHelperPID();
-    if (pid > 0) {
-        kill(pid, wasActive ? SIGKILL : SIGCONT);
+    if (wasActive || everActive) {
+        pid_t pid = DKFindNewestOSDUIHelperPID();
+        if (pid > 0) {
+            kill(pid, wasActive ? SIGKILL : SIGCONT);
+        }
     }
+    [self teardownOSDUIHelperWatchdogDisarm:YES];
 }
 
 #pragma mark - Bluetooth Device Name, Battery, Live Mic Privacy & Quick Mute

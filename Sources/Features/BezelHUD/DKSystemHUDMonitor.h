@@ -12,6 +12,7 @@ typedef NS_ENUM(NSInteger, DKSystemHUDKind) {
     DKSystemHUDKindBattery           = 6, // Transient: MagSafe/AC charging, unplugged, low battery
     DKSystemHUDKindMicActivity       = 7, // Layer 2 Live Activity: live mic indicator + quick Mute/Unmute
     DKSystemHUDKindDownloadActivity  = 8, // Layer 2 Live Activity: ~/Downloads & Finder copy progress -> Drop Shelf
+    DKSystemHUDKindCustomActivity    = 9, // Layer 2 Live Activity: scriptable cove://notch/activity pill
 };
 
 @interface DKSystemHUDEvent : NSObject <NSCopying>
@@ -54,6 +55,7 @@ typedef NS_ENUM(NSInteger, DKSystemHUDKind) {
 @property (nonatomic, assign) BOOL monitorBluetoothAndBattery;
 @property (nonatomic, assign) BOOL monitorLiveMic;
 @property (nonatomic, assign) BOOL monitorDownloadsActivity;
+@property (nonatomic, assign) BOOL externalDisplayDDCEnabled;
 
 - (instancetype)initWithObserveSystem:(BOOL)observeSystem;
 - (void)start;
@@ -94,6 +96,18 @@ typedef NS_ENUM(NSInteger, DKSystemHUDKind) {
 // Synchronously restores OSDUIHelper during applicationWillTerminate: so stock macOS
 // HUD is never left frozen after Cove quits.
 + (void)restoreSystemOSDOnTermination;
+
+// Testable pipe-watchdog & DDC/CI packet helpers
++ (BOOL)startPipeWatchdogWithCommand:(NSString *)shellCommand
+                          outWriteFD:(int *)outWriteFD
+                              outPID:(pid_t *)outPID;
++ (BOOL)teardownPipeWatchdogWriteFD:(int *)ioWriteFD
+                                pid:(pid_t *)ioPID
+                             disarm:(BOOL)disarm
+                          timeoutMs:(int)timeoutMs;
++ (size_t)buildDDCWritePacketForVCP:(uint8_t)vcpCode
+                              value:(uint16_t)value
+                          outBuffer:(uint8_t[_Nonnull 6])outBuffer;
 
 @end
 
