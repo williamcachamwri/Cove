@@ -2,6 +2,7 @@
 #import "DKGeometry.h"
 #import "DKActions.h"
 #import "DKGlassFloorView.h"
+#import <Quartz/Quartz.h>
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -498,6 +499,8 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
 @property (nonatomic, strong) NSTextField *nameField;
 @property (nonatomic, assign) NSPoint mouseDownPt;
 @property (nonatomic, assign) BOOL dragStarted;
+@property (nonatomic, assign) BOOL selected;
+@property (nonatomic, copy, nullable) void (^onHover)(NSURL * _Nullable url, BOOL entering);
 @property (nonatomic, copy, nullable) void (^onSelect)(NSURL *url, BOOL isDir);
 @property (nonatomic, copy, nullable) void (^onDragOutStarted)(void);
 @end
@@ -564,6 +567,24 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     return self;
 }
 
+- (void)refreshHighlightVisual {
+    if (self.selected) {
+        self.hoverBg.layer.backgroundColor = self.dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.16].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
+        self.hoverBg.layer.borderColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.75].CGColor;
+    } else {
+        self.hoverBg.layer.backgroundColor = NSColor.clearColor.CGColor;
+        self.hoverBg.layer.borderColor = NSColor.clearColor.CGColor;
+    }
+}
+
+- (void)setSelected:(BOOL)selected {
+    if (_selected == selected) return;
+    _selected = selected;
+    [self refreshHighlightVisual];
+}
+
 - (void)mouseEntered:(NSEvent *)event {
     (void)event;
     [NSCursor.pointingHandCursor set];
@@ -573,13 +594,14 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     self.hoverBg.layer.borderColor = self.dark
         ? [NSColor colorWithWhite:1.0 alpha:0.16].CGColor
         : [NSColor colorWithWhite:0.0 alpha:0.09].CGColor;
+    if (self.onHover) self.onHover(self.fileURL, YES);
 }
 
 - (void)mouseExited:(NSEvent *)event {
     (void)event;
     [NSCursor.arrowCursor set];
-    self.hoverBg.layer.backgroundColor = NSColor.clearColor.CGColor;
-    self.hoverBg.layer.borderColor = NSColor.clearColor.CGColor;
+    [self refreshHighlightVisual];
+    if (self.onHover) self.onHover(self.fileURL, NO);
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -658,7 +680,7 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
 
 #pragma mark - DKStackController
 
-@interface DKStackController ()
+@interface DKStackController () <QLPreviewPanelDataSource, QLPreviewPanelDelegate>
 @property (nonatomic, assign, readwrite) BOOL expanded;
 @property (nonatomic, assign, readwrite) BOOL openedByHover;
 @property (nonatomic, assign, readwrite) BOOL pointerInsideStack;
@@ -679,6 +701,25 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
 @property (nonatomic, assign) NSRect anchorRect;
 @property (nonatomic, assign) DKOrientation orientation;
 @property (nonatomic, strong, nullable) NSScreen *screen;
+// Grid type-to-filter & QuickLook state
+@property (nonatomic, copy) NSArray<NSURL *> *gridAllItems;
+@property (nonatomic, copy) NSArray<NSURL *> *gridFilteredItems;
+@property (nonatomic, copy, readwrite) NSString *gridFilterQuery;
+@property (nonatomic, assign) NSInteger selectedGridIndex;
+@property (nonatomic, strong, nullable) NSURL *hoveredGridURL;
+@property (nonatomic, weak, nullable) NSScrollView *gridScrollView;
+@property (nonatomic, weak, nullable) NSTextField *gridCountField;
+@property (nonatomic, weak, nullable) NSView *gridSearchPillView;
+@property (nonatomic, weak, nullable) NSTextField *gridSearchLabel;
+@property (nonatomic, strong) NSMutableArray<DKGridCellView *> *gridCellViews;
+@property (nonatomic, assign) int gridCols;
+@property (nonatomic, assign) CGFloat gridCellSize;
+@property (nonatomic, assign) CGFloat gridIconSize;
+@property (nonatomic, assign) CGFloat gridContentW;
+@property (nonatomic, assign) CGFloat gridVisibleH;
+@property (nonatomic, assign) BOOL gridDark;
+@property (nonatomic, assign) BOOL ownsQuickLookPanel;
+@property (nonatomic, strong, nullable) NSURL *quickLookURL;
 @end
 
 @implementation DKStackController
@@ -688,9 +729,129 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     if (self) {
         _drillStack = [NSMutableArray array];
         _fanLayers = [NSMutableArray array];
+        _gridCellViews = [NSMutableArray array];
+        _gridAllItems = @[];
+        _gridFilteredItems = @[];
+        _gridFilterQuery = @"";
         _selectedFanIndex = -1;
+        _selectedGridIndex = -1;
     }
     return self;
+}
+
+- (NSArray<NSURL *> *)displayedGridURLs {
+    return self.gridFilteredItems ?: @[];
+}
+
++ (NSArray<NSURL *> *)filterURLs:(NSArray<NSURL *> *)urls matchingQuery:(nullable NSString *)query {
+    if (urls.count == 0) return @[];
+    NSString *trimmed = [query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) return [urls copy];
+
+    NSMutableArray<NSURL *> *prefixMatches = [NSMutableArray array];
+    NSMutableArray<NSURL *> *substringMatches = [NSMutableArray array];
+    NSStringCompareOptions opts = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch;
+    for (NSURL *u in urls) {
+        NSString *name = DKStackLabelForURL(u);
+        NSRange r = [name rangeOfString:trimmed options:opts range:NSMakeRange(0, name.length) locale:NSLocale.currentLocale];
+        if (r.location == NSNotFound) continue;
+        if (r.location == 0) {
+            [prefixMatches addObject:u];
+        } else {
+            [substringMatches addObject:u];
+        }
+    }
+    [prefixMatches addObjectsFromArray:substringMatches];
+    return prefixMatches;
+}
+
+#pragma mark - QuickLook (Space) Preview Integration
+
+- (nullable NSURL *)activeQuickLookCandidateURL {
+    if (self.activeModeIsFan) {
+        if (self.selectedFanIndex >= 0 && (NSUInteger)self.selectedFanIndex < self.fanLayers.count) {
+            DKFanItemLayer *item = self.fanLayers[(NSUInteger)self.selectedFanIndex];
+            if (!item.isOpenInFinder && item.fileURL.isFileURL) return item.fileURL;
+        }
+        if (self.fanCanvasView.hoveredItem && !self.fanCanvasView.hoveredItem.isOpenInFinder) {
+            return self.fanCanvasView.hoveredItem.fileURL;
+        }
+        return nil;
+    }
+    if (self.hoveredGridURL && self.hoveredGridURL.isFileURL) {
+        return self.hoveredGridURL;
+    }
+    if (self.selectedGridIndex >= 0 && (NSUInteger)self.selectedGridIndex < self.gridFilteredItems.count) {
+        NSURL *u = self.gridFilteredItems[(NSUInteger)self.selectedGridIndex];
+        return u.isFileURL ? u : nil;
+    }
+    return self.gridFilteredItems.firstObject.isFileURL ? self.gridFilteredItems.firstObject : nil;
+}
+
+- (void)closeQuickLookIfOwned {
+    if (!self.ownsQuickLookPanel) return;
+    self.ownsQuickLookPanel = NO;
+    self.quickLookURL = nil;
+    if ([QLPreviewPanel sharedPreviewPanelExists]) {
+        QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+        if (ql.dataSource == self) ql.dataSource = nil;
+        if (ql.delegate == self) ql.delegate = nil;
+        if (ql.isVisible) {
+            [ql orderOut:nil];
+        }
+    }
+}
+
+- (void)updateQuickLookIfVisible {
+    if (!self.ownsQuickLookPanel || ![QLPreviewPanel sharedPreviewPanelExists]) return;
+    QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+    if (!ql.isVisible) {
+        self.ownsQuickLookPanel = NO;
+        return;
+    }
+    NSURL *next = [self activeQuickLookCandidateURL];
+    if (next && ![next isEqual:self.quickLookURL]) {
+        self.quickLookURL = next;
+        [ql reloadData];
+    }
+}
+
+- (BOOL)toggleQuickLookForCurrentItem {
+    if (self.ownsQuickLookPanel && [QLPreviewPanel sharedPreviewPanelExists] && [QLPreviewPanel sharedPreviewPanel].isVisible) {
+        [self closeQuickLookIfOwned];
+        return YES;
+    }
+    NSURL *u = [self activeQuickLookCandidateURL];
+    if (!u || !u.isFileURL) return NO;
+    self.quickLookURL = u;
+    self.ownsQuickLookPanel = YES;
+    QLPreviewPanel *ql = [QLPreviewPanel sharedPreviewPanel];
+    ql.dataSource = self;
+    ql.delegate = self;
+    [ql reloadData];
+    [ql makeKeyAndOrderFront:nil];
+    return YES;
+}
+
+- (NSInteger)numberOfPreviewItemsInPreviewPanel:(QLPreviewPanel *)panel {
+    (void)panel;
+    return self.quickLookURL ? 1 : 0;
+}
+
+- (id<QLPreviewItem>)previewPanel:(QLPreviewPanel *)panel previewItemAtIndex:(NSInteger)index {
+    (void)panel; (void)index;
+    return self.quickLookURL;
+}
+
+- (BOOL)previewPanel:(QLPreviewPanel *)panel handleEvent:(NSEvent *)event {
+    (void)panel;
+    if (event.type == NSEventTypeKeyDown) {
+        if (event.keyCode == 49 || event.keyCode == 53) { // Space or Escape closes QuickLook
+            [self closeQuickLookIfOwned];
+            return YES;
+        }
+    }
+    return NO;
 }
 
 - (void)dealloc {
@@ -790,10 +951,17 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     BOOL curveRight = self.fanCurveRight;
     CGFloat collapsedSz = MAX(32.0, self.fanCollapsedTileSize);
 
+    [self closeQuickLookIfOwned];
     [self removeMonitors];
     [self.drillStack removeAllObjects];
     [self.fanLayers removeAllObjects];
+    [self.gridCellViews removeAllObjects];
+    self.gridAllItems = @[];
+    self.gridFilteredItems = @[];
+    self.gridFilterQuery = @"";
     self.selectedFanIndex = -1;
+    self.selectedGridIndex = -1;
+    self.hoveredGridURL = nil;
     self.activeTile = nil;
     self.expanded = NO;
     self.openedByHover = NO;
@@ -940,8 +1108,55 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
                                                                  handler:^NSEvent * _Nullable(NSEvent *event) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || !s.expanded) return event;
+        NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+        BOOL hasCmdOrCtrl = ((mods & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0);
+
+        // Space (keyCode 49) toggles macOS QuickLook preview for hovered/selected item
+        if (event.keyCode == 49 && !hasCmdOrCtrl && (s.activeModeIsFan || s.gridFilterQuery.length == 0)) {
+            if ([s toggleQuickLookForCurrentItem]) {
+                return nil;
+            }
+        }
+
+        if (!s.activeModeIsFan) {
+            // Grid keyboard navigation + live type-to-filter + 2-stage Escape
+            if (event.keyCode == 123 || event.keyCode == 124 || event.keyCode == 125 || event.keyCode == 126) {
+                if (s.gridFilteredItems.count > 0) {
+                    NSInteger cols = MAX(1, s.gridCols);
+                    NSInteger maxIdx = (NSInteger)s.gridFilteredItems.count - 1;
+                    NSInteger cur = (s.selectedGridIndex < 0) ? 0 : s.selectedGridIndex;
+                    if (event.keyCode == 123) cur = MAX(0, cur - 1);
+                    else if (event.keyCode == 124) cur = MIN(maxIdx, cur + 1);
+                    else if (event.keyCode == 126) cur = MAX(0, cur - cols);
+                    else if (event.keyCode == 125) cur = MIN(maxIdx, cur + cols);
+                    [s selectGridItemAtIndex:cur];
+                }
+                return nil;
+            }
+            if (event.keyCode == 36 && s.selectedGridIndex >= 0 && (NSUInteger)s.selectedGridIndex < s.gridFilteredItems.count) {
+                NSURL *u = s.gridFilteredItems[(NSUInteger)s.selectedGridIndex];
+                NSNumber *isDirNum = nil;
+                if (u.isFileURL) [u getResourceValue:&isDirNum forKey:NSURLIsDirectoryKey error:NULL];
+                BOOL isDir = isDirNum.boolValue && ![u.pathExtension.lowercaseString isEqualToString:@"app"];
+                if (isDir) {
+                    [s drillIntoFolderPath:u.path];
+                } else {
+                    [s dismissAnimated:YES];
+                    [NSWorkspace.sharedWorkspace openURL:u];
+                }
+                return nil;
+            }
+            if (!hasCmdOrCtrl && [s handleGridFilterKeyDownCharacter:event.charactersIgnoringModifiers keyCode:event.keyCode]) {
+                return nil;
+            }
+        }
+
         if (event.keyCode == 53) { // Escape
-            [s dismissAnimated:YES];
+            if (s.ownsQuickLookPanel) {
+                [s closeQuickLookIfOwned];
+            } else {
+                [s dismissAnimated:YES];
+            }
             return nil;
         }
         if (s.activeModeIsFan && s.fanLayers.count > 0) {
@@ -970,6 +1185,152 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     for (NSUInteger i = 0; i < self.fanLayers.count; ++i) {
         self.fanLayers[i].highlighted = ((NSInteger)i == idx);
     }
+    [self updateQuickLookIfVisible];
+}
+
+- (void)selectGridItemAtIndex:(NSInteger)idx {
+    self.selectedGridIndex = idx;
+    for (NSUInteger i = 0; i < self.gridCellViews.count; ++i) {
+        self.gridCellViews[i].selected = ((NSInteger)i == idx);
+    }
+    [self updateQuickLookIfVisible];
+}
+
+- (BOOL)handleGridFilterKeyDownCharacter:(nullable NSString *)chars keyCode:(unsigned short)keyCode {
+    if (!self.expanded || self.activeModeIsFan) return NO;
+    // Two-stage Escape: 1st clears active filter query; 2nd dismisses Stack cleanly.
+    if (keyCode == 53) {
+        if (self.ownsQuickLookPanel) {
+            [self closeQuickLookIfOwned];
+            return YES;
+        }
+        if (self.gridFilterQuery.length > 0) {
+            self.gridFilterQuery = @"";
+            [self applyGridFilterAndRefresh];
+            return YES;
+        }
+        [self dismissAnimated:YES];
+        return YES;
+    }
+    // Backspace (keyCode 51) edits active filter query
+    if (keyCode == 51) {
+        if (self.gridFilterQuery.length > 0) {
+            NSRange lastChar = [self.gridFilterQuery rangeOfComposedCharacterSequenceAtIndex:self.gridFilterQuery.length - 1];
+            self.gridFilterQuery = [self.gridFilterQuery substringToIndex:lastChar.location];
+            [self applyGridFilterAndRefresh];
+            return YES;
+        }
+        return NO;
+    }
+    // Printable character appends to live filter query
+    if (chars.length > 0) {
+        unichar ch = [chars characterAtIndex:0];
+        if (ch >= 0x20 && ch != 0x7F && !(ch >= 0xF700 && ch <= 0xF8FF)) {
+            if (ch == ' ' && self.gridFilterQuery.length == 0) {
+                return NO; // leading Space triggers QuickLook instead of filtering by space
+            }
+            self.gridFilterQuery = [self.gridFilterQuery stringByAppendingString:chars];
+            [self applyGridFilterAndRefresh];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)applyGridFilterAndRefresh {
+    self.gridFilteredItems = [DKStackController filterURLs:self.gridAllItems matchingQuery:self.gridFilterQuery];
+    self.selectedGridIndex = (self.gridFilteredItems.count > 0 && self.gridFilterQuery.length > 0) ? 0 : -1;
+    self.hoveredGridURL = nil;
+
+    BOOL hasQuery = (self.gridFilterQuery.length > 0);
+    self.gridSearchPillView.hidden = !hasQuery;
+    if (hasQuery) {
+        self.gridSearchLabel.stringValue = [NSString stringWithFormat:@"%@", self.gridFilterQuery];
+    }
+    if (self.gridCountField) {
+        NSUInteger n = self.gridFilteredItems.count;
+        self.gridCountField.stringValue = (n == 1) ? @"1 item" : [NSString stringWithFormat:@"%lu items", (unsigned long)n];
+    }
+    [self rebuildGridDocumentView];
+    [self updateQuickLookIfVisible];
+}
+
+- (void)clearGridFilterClicked:(id)sender {
+    (void)sender;
+    if (self.gridFilterQuery.length > 0) {
+        self.gridFilterQuery = @"";
+        [self applyGridFilterAndRefresh];
+    }
+}
+
+- (void)rebuildGridDocumentView {
+    NSScrollView *scroll = self.gridScrollView;
+    if (!scroll) return;
+    [self.gridCellViews removeAllObjects];
+
+    NSArray<NSURL *> *items = self.gridFilteredItems ?: @[];
+    int cols = MAX(1, self.gridCols);
+    CGFloat cellSz = MAX(40.0, self.gridCellSize);
+    CGFloat contentW = MAX(200.0, self.gridContentW);
+    CGFloat visibleGridH = MAX(100.0, self.gridVisibleH);
+    int totalRows = (int)ceil((double)MAX((size_t)1, items.count) / (double)cols);
+    CGFloat docH = MAX(visibleGridH, totalRows * cellSz);
+    scroll.hasVerticalScroller = (docH > visibleGridH + 1.0);
+
+    NSView *doc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, contentW, docH)];
+    if (items.count == 0) {
+        NSString *msg = (self.gridFilterQuery.length > 0)
+            ? [NSString stringWithFormat:@"No matches for “%@”", self.gridFilterQuery]
+            : NSLocalizedString(@"Empty Folder", nil);
+        NSTextField *empty = [NSTextField labelWithString:msg];
+        empty.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+        empty.textColor = NSColor.secondaryLabelColor;
+        empty.alignment = NSTextAlignmentCenter;
+        empty.frame = NSMakeRect(0, (docH - 20.0) * 0.5, contentW, 20.0);
+        [doc addSubview:empty];
+    } else {
+        __weak typeof(self) weakSelf = self;
+        for (NSUInteger i = 0; i < items.count; ++i) {
+            int col = (int)(i % (NSUInteger)cols);
+            int row = (int)(i / (NSUInteger)cols);
+            CGFloat cx = col * cellSz;
+            CGFloat cy = docH - (row + 1) * cellSz;
+            DKGridCellView *cell = [[DKGridCellView alloc] initWithFrame:NSMakeRect(cx, cy, cellSz, cellSz)
+                                                                     url:items[i]
+                                                                iconSize:self.gridIconSize
+                                                                    dark:self.gridDark];
+            cell.selected = ((NSInteger)i == self.selectedGridIndex);
+            cell.onHover = ^(NSURL * _Nullable u, BOOL entering) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                if (entering) {
+                    s.hoveredGridURL = u;
+                    [s updateQuickLookIfVisible];
+                } else if (u && [s.hoveredGridURL isEqual:u]) {
+                    s.hoveredGridURL = nil;
+                }
+            };
+            cell.onSelect = ^(NSURL *url, BOOL isDir) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                if (isDir) {
+                    [s drillIntoFolderPath:url.path];
+                } else {
+                    [s dismissAnimated:YES];
+                    [NSWorkspace.sharedWorkspace openURL:url];
+                }
+            };
+            cell.onDragOutStarted = ^{
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                    [weakSelf dismissAnimated:YES];
+                });
+            };
+            [doc addSubview:cell];
+            [self.gridCellViews addObject:cell];
+        }
+    }
+    scroll.documentView = doc;
+    [doc scrollPoint:NSMakePoint(0, docH)];
 }
 
 - (void)toggleStackForTile:(DKTile *)tile
@@ -1221,7 +1582,10 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     };
     canvas.onHoverIndex = ^(NSInteger idx) {
         __strong typeof(weakSelf) s = weakSelf;
-        if (s) s.selectedFanIndex = idx;
+        if (s) {
+            s.selectedFanIndex = idx;
+            [s updateQuickLookIfVisible];
+        }
     };
     canvas.onClickItem = ^(DKFanItemLayer *item) {
         NSURL *clickedURL = item.fileURL;
@@ -1522,55 +1886,63 @@ static const CGFloat kDKFanPillGap  = 6.0; // Tight native Dock.app spacing betw
     cntFld.alignment = NSTextAlignmentRight;
     cntFld.frame = NSMakeRect(panelW - pad - 72.0, panelH - headerH + 2.0, 72.0, 18.0);
     [root addSubview:cntFld];
+    self.gridCountField = cntFld;
+
+    // Compact translucent search pill displayed at top of Grid popover while typing to filter
+    CGFloat pillW = MIN(220.0, panelW - 2.0 * (pad + 44.0));
+    NSView *searchPill = [[NSView alloc] initWithFrame:NSMakeRect((panelW - pillW) * 0.5, panelH - headerH - 2.0, pillW, 24.0)];
+    searchPill.wantsLayer = YES;
+    searchPill.layer.cornerRadius = 12.0;
+    searchPill.layer.backgroundColor = dark
+        ? [NSColor colorWithWhite:0.14 alpha:0.88].CGColor
+        : [NSColor colorWithWhite:0.96 alpha:0.92].CGColor;
+    searchPill.layer.borderWidth = 0.5;
+    searchPill.layer.borderColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.55].CGColor;
+    searchPill.hidden = YES;
+
+    NSImageSymbolConfiguration *scfg = [NSImageSymbolConfiguration configurationWithPointSize:10.5 weight:NSFontWeightMedium];
+    NSImageView *magView = [[NSImageView alloc] initWithFrame:NSMakeRect(8.0, 5.0, 14.0, 14.0)];
+    magView.image = [[NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:@"Filter"] imageWithSymbolConfiguration:scfg];
+    magView.contentTintColor = dark ? [NSColor colorWithWhite:0.90 alpha:0.75] : [NSColor colorWithWhite:0.20 alpha:0.75];
+    [searchPill addSubview:magView];
+
+    NSTextField *searchLbl = [NSTextField labelWithString:@""];
+    searchLbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    searchLbl.textColor = dark ? [NSColor colorWithWhite:0.98 alpha:0.95] : [NSColor colorWithWhite:0.08 alpha:0.95];
+    searchLbl.lineBreakMode = NSLineBreakByTruncatingHead;
+    searchLbl.frame = NSMakeRect(26.0, 4.0, MAX(40.0, pillW - 50.0), 16.0);
+    [searchPill addSubview:searchLbl];
+
+    NSButton *clrBtn = [NSButton buttonWithImage:[[NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:@"Clear Filter"] imageWithSymbolConfiguration:scfg]
+                                          target:self
+                                          action:@selector(clearGridFilterClicked:)];
+    clrBtn.bordered = NO;
+    clrBtn.contentTintColor = dark ? [NSColor colorWithWhite:0.85 alpha:0.65] : [NSColor colorWithWhite:0.25 alpha:0.65];
+    clrBtn.frame = NSMakeRect(pillW - 22.0, 4.0, 16.0, 16.0);
+    [searchPill addSubview:clrBtn];
+    [root addSubview:searchPill];
+    self.gridSearchPillView = searchPill;
+    self.gridSearchLabel = searchLbl;
 
     int cols = MAX(1, gm.columns);
-    int totalRows = (int)ceil((double)MAX((size_t)1, contents.count) / (double)cols);
-    CGFloat docH = MAX(visibleGridH, totalRows * gm.cellSize);
-
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(pad, footerH + pad * 0.5, contentW, visibleGridH)];
     scroll.drawsBackground = NO;
-    scroll.hasVerticalScroller = (docH > visibleGridH + 1.0);
     scroll.autohidesScrollers = YES;
-
-    NSView *doc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, contentW, docH)];
-    if (contents.count == 0) {
-        NSTextField *empty = [NSTextField labelWithString:NSLocalizedString(@"Empty Folder", nil)];
-        empty.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
-        empty.textColor = NSColor.secondaryLabelColor;
-        empty.alignment = NSTextAlignmentCenter;
-        empty.frame = NSMakeRect(0, (docH - 20.0) * 0.5, contentW, 20.0);
-        [doc addSubview:empty];
-    } else {
-        for (NSUInteger i = 0; i < contents.count; ++i) {
-            int col = (int)(i % (NSUInteger)cols);
-            int row = (int)(i / (NSUInteger)cols);
-            CGFloat cx = col * gm.cellSize;
-            CGFloat cy = docH - (row + 1) * gm.cellSize;
-            DKGridCellView *cell = [[DKGridCellView alloc] initWithFrame:NSMakeRect(cx, cy, gm.cellSize, gm.cellSize)
-                                                                     url:contents[i]
-                                                                iconSize:gm.iconSize
-                                                                    dark:dark];
-            cell.onSelect = ^(NSURL *url, BOOL isDir) {
-                __strong typeof(weakSelf) s = weakSelf;
-                if (!s) return;
-                if (isDir) {
-                    [s drillIntoFolderPath:url.path];
-                } else {
-                    [s dismissAnimated:YES];
-                    [NSWorkspace.sharedWorkspace openURL:url];
-                }
-            };
-            cell.onDragOutStarted = ^{
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-                    [weakSelf dismissAnimated:YES];
-                });
-            };
-            [doc addSubview:cell];
-        }
-    }
-    scroll.documentView = doc;
-    [doc scrollPoint:NSMakePoint(0, docH)];
     [root addSubview:scroll];
+
+    self.gridAllItems = [contents copy];
+    self.gridFilteredItems = [contents copy];
+    self.gridFilterQuery = @"";
+    self.selectedGridIndex = -1;
+    self.hoveredGridURL = nil;
+    self.gridScrollView = scroll;
+    self.gridCols = cols;
+    self.gridCellSize = gm.cellSize;
+    self.gridIconSize = gm.iconSize;
+    self.gridContentW = contentW;
+    self.gridVisibleH = visibleGridH;
+    self.gridDark = dark;
+    [self rebuildGridDocumentView];
 
     NSButton *openBtn = [NSButton buttonWithTitle:NSLocalizedString(@"Open in Finder", nil)
                                            target:self

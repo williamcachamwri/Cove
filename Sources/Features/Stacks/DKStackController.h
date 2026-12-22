@@ -41,6 +41,12 @@ NS_ASSUME_NONNULL_BEGIN
 // Syncs Fan panel click-through for empty transparent canvas space around the curved arc.
 - (void)updateFanMousePassthroughAtScreenPoint:(NSPoint)screenPt;
 
+// Grid instant type-to-filter state & pure testable helpers
+@property (nonatomic, readonly, copy) NSString *gridFilterQuery;
+@property (nonatomic, readonly, copy) NSArray<NSURL *> *displayedGridURLs;
++ (NSArray<NSURL *> *)filterURLs:(NSArray<NSURL *> *)urls matchingQuery:(nullable NSString *)query;
+- (BOOL)handleGridFilterKeyDownCharacter:(nullable NSString *)chars keyCode:(unsigned short)keyCode;
+
 // Dismiss (animated reverse-arc collapse for Fan, smooth fade for Grid).
 - (void)dismissAnimated:(BOOL)animated;
 - (void)dismiss;
