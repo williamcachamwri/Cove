@@ -26,6 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)actions:(DKActions *)actions didRequestReloadMenuWithHiddenActionsForTile:(DKTile *)tile;
 - (BOOL)actionsDidRequestToggleMissionControl:(DKActions *)actions;
 - (BOOL)actions:(DKActions *)actions didRequestAppExposeForTile:(DKTile *)tile;
+- (NSSet<NSNumber *> *)actionsParkedWindowIDs:(DKActions *)actions;
 @end
 
 // Mirrors DockMenus.plist (ev_89cc609d...) command IDs 1000..10000 and all tile click/drop/menu actions.
@@ -51,6 +52,12 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)applicationAtURL:(NSURL *)appURL canOpenFileURLs:(NSArray<NSURL *> *)fileURLs;
 + (BOOL)systemAutoSwooshSpacesEnabled;
 + (int32_t)symbolicHotKeyIDForDesktopIndex:(NSInteger)desktopIndex;
+
+// Multi-monitor Space-switch planning & parked-window filtering (pure, unit-testable)
++ (nullable NSDictionary<NSString *, id> *)spaceSwitchPlanForDisplays:(NSArray<NSDictionary *> *)displays
+                                                        targetSpaceID:(uint64_t)targetSpaceID;
++ (BOOL)shouldSkipCandidateWindowID:(CGWindowID)windowID
+                    parkedWindowIDs:(nullable NSSet<NSNumber *> *)parkedWindowIDs;
 
 // Execute any DKMenuCommand tag directly (also used by unit tests)
 - (BOOL)executeCommand:(DKMenuCommand)command forTile:(nullable DKTile *)tile;

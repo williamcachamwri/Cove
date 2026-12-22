@@ -582,6 +582,29 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     stackHoverIt.state = p.stackHoverToOpen ? NSControlStateValueOn : NSControlStateValueOff;
     [menu addItem:stackHoverIt];
 
+    NSMenuItem *privacyIt = [self itemWithTitle:NSLocalizedString(@"Privacy Shield (Redact Messages & Calendar)", nil) tag:DKMenuCommandTogglePrivacyShield keyEquivalent:@"" alternate:NO];
+    privacyIt.state = (p.privacyShieldMode != DKPrivacyShieldModeOff) ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:privacyIt];
+
+    NSMenuItem *profileItem = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Dock Profile", nil) action:nil keyEquivalent:@""];
+    profileItem.tag = DKMenuCommandSelectProfile;
+    NSMenu *profileSub = [[NSMenu alloc] initWithTitle:profileItem.title];
+    profileSub.autoenablesItems = NO;
+    NSString *activeProf = p.activeProfileName.length > 0 ? p.activeProfileName : @"Default";
+    for (NSString *profName in [p availableProfileNames]) {
+        NSMenuItem *pi = [[NSMenuItem alloc] initWithTitle:profName
+                                                    action:@selector(menuSelectDockProfile:)
+                                             keyEquivalent:@""];
+        pi.target = self;
+        pi.representedObject = profName;
+        pi.state = ([profName caseInsensitiveCompare:activeProf] == NSOrderedSame)
+            ? NSControlStateValueOn
+            : NSControlStateValueOff;
+        [profileSub addItem:pi];
+    }
+    profileItem.submenu = profileSub;
+    [menu addItem:profileItem];
+
     [menu addItem:NSMenuItem.separatorItem];
     if (!AXIsProcessTrusted()) {
         [menu addItem:[self itemWithTitle:NSLocalizedString(@"Enable Accessibility for Genie Minimize…", nil)
@@ -672,6 +695,22 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
         dispatch_async(dispatch_get_main_queue(), ^{
             [self.delegate actions:self didRequestReloadMenuWithHiddenActionsForTile:tile];
         });
+    }
+}
+
+- (void)menuSelectDockProfile:(NSMenuItem *)sender {
+    NSString *profName = [sender.representedObject isKindOfClass:[NSString class]] ? sender.representedObject : sender.title;
+    if (profName.length == 0) return;
+    DKPreferences *p = self.model.preferences;
+    if ([p switchToProfileNamed:profName]) {
+        [self.model rebuildFromPreferences];
+        if (self.model.observeSystem) {
+            [self.model syncRunningApplications];
+        }
+        [self.model refreshAllIcons];
+        if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) {
+            [self.delegate actionsDidChangeDockPreferences:self];
+        }
     }
 }
 
@@ -1265,7 +1304,7 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     return nil;
 }
 
-static BOOL DKHasVisibleStandardWindowForPID(pid_t pid) {
+static BOOL DKHasVisibleStandardWindowForPID(pid_t pid, NSSet<NSNumber *> * _Nullable parkedWindowIDs) {
     if (pid <= 0) return NO;
     CFArrayRef list = CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
@@ -1278,6 +1317,8 @@ static BOOL DKHasVisibleStandardWindowForPID(pid_t pid) {
         if ([w[(id)kCGWindowOwnerPID] intValue] != pid) continue;
         if ([w[(id)kCGWindowLayer] integerValue] != 0) continue;
         if ([w[(id)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        CGWindowID wid = (CGWindowID)[w[(id)kCGWindowNumber] unsignedIntValue];
+        if ([DKActions shouldSkipCandidateWindowID:wid parkedWindowIDs:parkedWindowIDs]) continue;
         CGRect b = CGRectZero;
         if (w[(id)kCGWindowBounds] &&
             CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b) &&
@@ -1377,10 +1418,103 @@ static BOOL DKActionsPostSymbolicHotKey(int32_t hotKeyID) {
     return YES;
 }
 
+static CGDirectDisplayID DKDisplayIDForManagedDisplayIdentifier(NSString * _Nullable displayIdentifier) {
+    if (displayIdentifier.length == 0 || [displayIdentifier isEqualToString:@"Main"]) {
+        return CGMainDisplayID();
+    }
+    CGDirectDisplayID displays[16];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(16, displays, &count) == kCGErrorSuccess && count > 0) {
+        for (uint32_t i = 0; i < count; ++i) {
+            CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(displays[i]);
+            if (!uuid) continue;
+            CFStringRef strRef = CFUUIDCreateString(kCFAllocatorDefault, uuid);
+            CFRelease(uuid);
+            if (!strRef) continue;
+            NSString *uuidStr = CFBridgingRelease(strRef);
+            if ([uuidStr caseInsensitiveCompare:displayIdentifier] == NSOrderedSame) {
+                return displays[i];
+            }
+        }
+    }
+    return CGMainDisplayID();
+}
+
+static uint64_t DKCurrentSpaceIDForDisplayIdentifier(const DKActionsSLSSyms *sls,
+                                                     DKActionsSLSConnID cid,
+                                                     NSString * _Nullable displayIdentifier) {
+    if (!sls || !sls->copyDisplaySpaces || !cid) return 0;
+    CFArrayRef displaysRef = sls->copyDisplaySpaces(cid);
+    if (!displaysRef) return 0;
+    NSArray<NSDictionary *> *displays = (__bridge NSArray<NSDictionary *> *)displaysRef;
+    uint64_t found = 0;
+    for (NSDictionary *d in displays) {
+        NSString *ident = [d[@"Display Identifier"] isKindOfClass:[NSString class]] ? d[@"Display Identifier"] : @"Main";
+        BOOL match = (displayIdentifier.length == 0 || [ident caseInsensitiveCompare:displayIdentifier] == NSOrderedSame);
+        if (!match) continue;
+        NSDictionary *curD = d[@"Current Space"];
+        found = [curD[@"ManagedSpaceID"] unsignedLongLongValue] ?: [curD[@"id64"] unsignedLongLongValue];
+        break;
+    }
+    CFRelease(displaysRef);
+    return found;
+}
+
+static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleWindow);
+
+static void DKFocusSpecificWindow(pid_t pid, CGWindowID targetWID) {
+    if (pid <= 0) return;
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app || app.isTerminated) return;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [app activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)];
+#pragma clang diagnostic pop
+
+    if (targetWID != kCGNullWindowID && AXIsProcessTrusted()) {
+        typedef AXError (*DKActionsAXGetWinFn)(AXUIElementRef, CGWindowID *);
+        static DKActionsAXGetWinFn sAXGetWin = NULL;
+        static dispatch_once_t axOnce;
+        dispatch_once(&axOnce, ^{
+            sAXGetWin = (DKActionsAXGetWinFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+        });
+        if (sAXGetWin) {
+            AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+            if (appEl) {
+                AXUIElementSetMessagingTimeout(appEl, 0.12f);
+                CFTypeRef winsRef = NULL;
+                BOOL raisedSpecific = NO;
+                if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
+                    if (CFGetTypeID(winsRef) == CFArrayGetTypeID()) {
+                        for (id obj in (__bridge NSArray *)winsRef) {
+                            AXUIElementRef axWin = (__bridge AXUIElementRef)obj;
+                            CGWindowID wid = kCGNullWindowID;
+                            if (sAXGetWin(axWin, &wid) == kAXErrorSuccess && wid == targetWID) {
+                                AXUIElementSetAttributeValue(axWin, kAXMainAttribute, kCFBooleanTrue);
+                                AXUIElementPerformAction(axWin, kAXRaiseAction);
+                                raisedSpecific = YES;
+                                break;
+                            }
+                        }
+                    }
+                    CFRelease(winsRef);
+                }
+                CFRelease(appEl);
+                if (raisedSpecific) return;
+            }
+        }
+    }
+    BOOL dummy = NO;
+    DKAXRaiseOrUnminimizeWindowForPID(pid, &dummy);
+}
+
 // Finds if `pid` has a visible window (or fullscreen Space) on a NON-current Space and transitions
-// cleanly via macOS's native Space switcher (1:1 Dock.app `workspaces-auto-swoosh`).
-// Returns YES if a Space switch was initiated.
-static BOOL DKAutoSwooshToSpaceWithWindowForPID(pid_t pid, BOOL isFinder) {
+// cleanly via macOS's native Space switcher (1:1 Dock.app `workspaces-auto-swoosh`), strictly scoped
+// per display dictionary with parked-window exclusion, display cursor targeting, modifier guard,
+// and closed-loop Space transition polling.
+static BOOL DKAutoSwooshToSpaceWithWindowForPID(pid_t pid,
+                                                BOOL isFinder,
+                                                NSSet<NSNumber *> * _Nullable parkedWindowIDs) {
     if (pid <= 0 || ![DKActions systemAutoSwooshSpacesEnabled]) return NO;
     const DKActionsSLSSyms *sls = DKGetActionsSLSSyms();
     if (!sls->mainConn || !sls->copyDisplaySpaces || !sls->copySpacesForWindows) return NO;
@@ -1389,10 +1523,11 @@ static BOOL DKAutoSwooshToSpaceWithWindowForPID(pid_t pid, BOOL isFinder) {
 
     CFArrayRef displaysRef = sls->copyDisplaySpaces(cid);
     if (!displaysRef) return NO;
-    NSArray<NSDictionary *> *displays = (__bridge NSArray<NSDictionary *> *)displaysRef;
+    NSArray<NSDictionary *> *displays = [(__bridge NSArray<NSDictionary *> *)displaysRef copy];
+    CFRelease(displaysRef);
 
     NSMutableSet<NSNumber *> *currentSpaceIDs = [NSMutableSet set];
-    NSMutableDictionary<NSNumber *, NSDictionary *> *spaceMetaByID = [NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *knownSpaceIDs = [NSMutableSet set];
     uint64_t fullscreenTargetSID = 0;
 
     for (NSDictionary *d in displays) {
@@ -1401,34 +1536,20 @@ static BOOL DKAutoSwooshToSpaceWithWindowForPID(pid_t pid, BOOL isFinder) {
         if (curSID != 0) [currentSpaceIDs addObject:@(curSID)];
 
         NSArray<NSDictionary *> *rawSpaces = d[@"Spaces"];
-        NSInteger curSlot = -1;
-        for (NSUInteger i = 0; i < rawSpaces.count; ++i) {
-            uint64_t sid = [rawSpaces[i][@"ManagedSpaceID"] unsignedLongLongValue] ?: [rawSpaces[i][@"id64"] unsignedLongLongValue];
-            if (sid == curSID) { curSlot = (NSInteger)i; break; }
-        }
-        NSInteger desktopCounter = 0;
-        for (NSUInteger i = 0; i < rawSpaces.count; ++i) {
-            NSDictionary *sd = rawSpaces[i];
+        for (NSDictionary *sd in rawSpaces) {
             uint64_t sid = [sd[@"ManagedSpaceID"] unsignedLongLongValue] ?: [sd[@"id64"] unsignedLongLongValue];
             if (sid == 0) continue;
+            [knownSpaceIDs addObject:@(sid)];
             BOOL isFS = ([sd[@"type"] integerValue] == 4);
             pid_t fsPID = (pid_t)[sd[@"pid"] intValue];
-            if (!isFS) desktopCounter++;
-            spaceMetaByID[@(sid)] = @{
-                @"desktopIndex": @(isFS ? 0 : desktopCounter),
-                @"slotIndex": @((NSInteger)i),
-                @"currentSlot": @(curSlot),
-                @"isFS": @(isFS),
-                @"fsPID": @(fsPID),
-            };
             if (isFS && fsPID == pid && sid != curSID && fullscreenTargetSID == 0) {
                 fullscreenTargetSID = sid;
             }
         }
     }
-    CFRelease(displaysRef);
 
     uint64_t targetSID = 0;
+    CGWindowID bestWID = kCGNullWindowID;
     NSScreen *primary = NSScreen.screens.firstObject ?: NSScreen.mainScreen;
     CGSize screenSz = primary ? primary.frame.size : CGSizeMake(1440.0, 900.0);
 
@@ -1439,6 +1560,12 @@ static BOOL DKAutoSwooshToSpaceWithWindowForPID(pid_t pid, BOOL isFinder) {
             if ([w[(id)kCGWindowOwnerPID] intValue] != pid) continue;
             if ([w[(id)kCGWindowLayer] integerValue] != 0) continue;
             if ([w[(id)kCGWindowAlpha] doubleValue] < 0.05) continue;
+
+            NSNumber *widNum = w[(id)kCGWindowNumber];
+            if (!widNum) continue;
+            CGWindowID wid = (CGWindowID)widNum.unsignedIntValue;
+            if ([DKActions shouldSkipCandidateWindowID:wid parkedWindowIDs:parkedWindowIDs]) continue;
+
             CGRect b = CGRectZero;
             if (!w[(id)kCGWindowBounds] ||
                 !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b) ||
@@ -1462,8 +1589,6 @@ static BOOL DKAutoSwooshToSpaceWithWindowForPID(pid_t pid, BOOL isFinder) {
             }
             if (!onScreenBounds) continue;
 
-            NSNumber *widNum = w[(id)kCGWindowNumber];
-            if (!widNum) continue;
             CFArrayRef winSpacesRef = sls->copySpacesForWindows(cid, 0x7u, (__bridge CFArrayRef)@[widNum]);
             if (!winSpacesRef) continue;
             NSArray<NSNumber *> *winSpaces = (__bridge NSArray<NSNumber *> *)winSpacesRef;
@@ -1477,8 +1602,9 @@ static BOOL DKAutoSwooshToSpaceWithWindowForPID(pid_t pid, BOOL isFinder) {
                 return NO;
             }
             for (NSNumber *s in winSpaces) {
-                if (spaceMetaByID[s] != nil) {
+                if ([knownSpaceIDs containsObject:s]) {
                     targetSID = s.unsignedLongLongValue;
+                    bestWID = wid;
                     break;
                 }
             }
@@ -1491,32 +1617,73 @@ static BOOL DKAutoSwooshToSpaceWithWindowForPID(pid_t pid, BOOL isFinder) {
     if (targetSID == 0) targetSID = fullscreenTargetSID;
     if (targetSID == 0) return NO;
 
-    NSDictionary *meta = spaceMetaByID[@(targetSID)];
-    if (!meta) return NO;
-    BOOL isFS = [meta[@"isFS"] boolValue];
-    NSInteger desktopIdx = [meta[@"desktopIndex"] integerValue];
-    NSInteger slotIdx = [meta[@"slotIndex"] integerValue];
-    NSInteger curSlot = [meta[@"currentSlot"] integerValue];
+    NSDictionary<NSString *, id> *plan = [DKActions spaceSwitchPlanForDisplays:displays targetSpaceID:targetSID];
+    if (!plan) return NO;
 
-    if (!isFS && desktopIdx >= 1 && desktopIdx <= 16) {
+    // Never synthesize HID Space-switch events if the user is actively holding conflicting modifiers
+    CGEventFlags liveMods = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
+    CGEventFlags conflictMask = (kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate |
+                                 kCGEventFlagMaskShift | kCGEventFlagMaskControl);
+    if ((liveMods & conflictMask) != 0) {
+        return NO;
+    }
+
+    BOOL isFS = [plan[@"isFS"] boolValue];
+    NSInteger desktopIdx = [plan[@"desktopIndex"] integerValue];
+    NSInteger delta = [plan[@"delta"] integerValue];
+    NSString *displayIdent = plan[@"displayIdentifier"];
+    if (delta == 0) return NO;
+
+    // Warp cursor to owning display center if cursor currently rests on another monitor
+    CGDirectDisplayID targetDisplay = DKDisplayIDForManagedDisplayIdentifier(displayIdent);
+    CGRect targetBounds = CGDisplayBounds(targetDisplay);
+    CGPoint savedCursorPt = CGPointZero;
+    BOOL warpedCursor = NO;
+    CGEventRef curEv = CGEventCreate(NULL);
+    if (curEv) {
+        savedCursorPt = CGEventGetLocation(curEv);
+        CFRelease(curEv);
+        if (!CGRectIsEmpty(targetBounds) && !CGRectContainsPoint(targetBounds, savedCursorPt)) {
+            CGPoint center = CGPointMake(CGRectGetMidX(targetBounds), CGRectGetMidY(targetBounds));
+            CGWarpMouseCursorPosition(center);
+            warpedCursor = YES;
+        }
+    }
+
+    if (!isFS && desktopIdx >= 1 && desktopIdx <= 16 && displays.count <= 1) {
         int32_t hk = [DKActions symbolicHotKeyIDForDesktopIndex:desktopIdx];
         if (hk > 0 && DKActionsPostSymbolicHotKey(hk)) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(220 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                DKFocusSpecificWindow(pid, bestWID);
+            });
             return YES;
         }
     }
-    if (curSlot >= 0 && slotIdx >= 0 && slotIdx != curSlot) {
-        NSInteger delta = slotIdx - curSlot;
-        int32_t stepHK = (delta > 0) ? 81 : 79;
-        NSInteger steps = MIN((NSInteger)16, labs(delta));
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-            for (NSInteger i = 0; i < steps; ++i) {
-                DKActionsPostSymbolicHotKey(stepHK);
-                if (i + 1 < steps) usleep(140000);
+
+    int32_t stepHK = (delta > 0) ? 81 : 79;
+    NSInteger steps = MIN((NSInteger)16, labs(delta));
+    NSString *identCopy = [displayIdent copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        for (NSInteger i = 0; i < steps; ++i) {
+            uint64_t beforeSID = DKCurrentSpaceIDForDisplayIdentifier(sls, cid, identCopy);
+            if (beforeSID == targetSID) break;
+            if (!DKActionsPostSymbolicHotKey(stepHK)) break;
+
+            // Closed-loop Space-transition poll (40ms intervals, up to 480ms timeout per swipe)
+            for (int poll = 0; poll < 12; ++poll) {
+                usleep(40000);
+                uint64_t curSID = DKCurrentSpaceIDForDisplayIdentifier(sls, cid, identCopy);
+                if (curSID != 0 && curSID != beforeSID) {
+                    break;
+                }
             }
+        }
+        (void)warpedCursor;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKFocusSpecificWindow(pid, bestWID);
         });
-        return YES;
-    }
-    return NO;
+    });
+    return YES;
 }
 
 static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleWindow) {
@@ -1607,6 +1774,65 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
     return (int32_t)(118 + (desktopIndex - 1));
 }
 
++ (BOOL)shouldSkipCandidateWindowID:(CGWindowID)windowID
+                    parkedWindowIDs:(nullable NSSet<NSNumber *> *)parkedWindowIDs {
+    if (windowID == kCGNullWindowID) return YES;
+    if (parkedWindowIDs.count == 0) return NO;
+    return [parkedWindowIDs containsObject:@(windowID)];
+}
+
++ (nullable NSDictionary<NSString *, id> *)spaceSwitchPlanForDisplays:(NSArray<NSDictionary *> *)displays
+                                                        targetSpaceID:(uint64_t)targetSpaceID {
+    if (targetSpaceID == 0 || displays.count == 0) return nil;
+    for (NSDictionary *d in displays) {
+        if (![d isKindOfClass:[NSDictionary class]]) continue;
+        NSString *displayIdent = [d[@"Display Identifier"] isKindOfClass:[NSString class]]
+            ? d[@"Display Identifier"]
+            : @"Main";
+        NSDictionary *curD = [d[@"Current Space"] isKindOfClass:[NSDictionary class]] ? d[@"Current Space"] : nil;
+        uint64_t curSID = [curD[@"ManagedSpaceID"] unsignedLongLongValue] ?: [curD[@"id64"] unsignedLongLongValue];
+        NSArray<NSDictionary *> *rawSpaces = [d[@"Spaces"] isKindOfClass:[NSArray class]] ? d[@"Spaces"] : @[];
+
+        NSInteger curSlot = -1;
+        NSInteger targetSlot = -1;
+        NSInteger targetDesktopIdx = 0;
+        BOOL targetIsFS = NO;
+        NSInteger desktopCounter = 0;
+
+        for (NSUInteger i = 0; i < rawSpaces.count; ++i) {
+            NSDictionary *sd = rawSpaces[i];
+            if (![sd isKindOfClass:[NSDictionary class]]) continue;
+            uint64_t sid = [sd[@"ManagedSpaceID"] unsignedLongLongValue] ?: [sd[@"id64"] unsignedLongLongValue];
+            if (sid == 0) continue;
+            BOOL isFS = ([sd[@"type"] integerValue] == 4);
+            if (!isFS) desktopCounter++;
+            if (sid == curSID) {
+                curSlot = (NSInteger)i;
+            }
+            if (sid == targetSpaceID) {
+                targetSlot = (NSInteger)i;
+                targetIsFS = isFS;
+                targetDesktopIdx = isFS ? 0 : desktopCounter;
+            }
+        }
+
+        if (targetSlot >= 0) {
+            NSInteger delta = (curSlot >= 0) ? (targetSlot - curSlot) : 0;
+            return @{
+                @"displayIdentifier": displayIdent,
+                @"currentSpaceID": @(curSID),
+                @"targetSpaceID": @(targetSpaceID),
+                @"currentSlot": @(curSlot),
+                @"targetSlot": @(targetSlot),
+                @"delta": @(delta),
+                @"desktopIndex": @(targetDesktopIdx),
+                @"isFS": @(targetIsFS),
+            };
+        }
+    }
+    return nil;
+}
+
 - (void)openOrActivateApplicationTile:(DKTile *)tile {
     NSRunningApplication *running = [self runningAppForTile:tile];
     if (running) {
@@ -1620,14 +1846,17 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
         }
 
         BOOL isFinder = tile.isFinder || [running.bundleIdentifier isEqualToString:@"com.apple.finder"];
-        BOOL hasVisibleOnCurrentSpace = DKHasVisibleStandardWindowForPID(running.processIdentifier);
+        NSSet<NSNumber *> *parkedIDs = [self.delegate respondsToSelector:@selector(actionsParkedWindowIDs:)]
+            ? [self.delegate actionsParkedWindowIDs:self]
+            : nil;
+        BOOL hasVisibleOnCurrentSpace = DKHasVisibleStandardWindowForPID(running.processIdentifier, parkedIDs);
 
         // 1:1 macOS Dock `workspaces-auto-swoosh`:
         // If this running app has NO visible window on the current Space, check if it owns an open
         // window or Fullscreen Space on another Desktop Space and swoosh back to that Space cleanly!
         BOOL swooshedSpace = NO;
         if (!hasVisibleOnCurrentSpace) {
-            swooshedSpace = DKAutoSwooshToSpaceWithWindowForPID(running.processIdentifier, isFinder);
+            swooshedSpace = DKAutoSwooshToSpaceWithWindowForPID(running.processIdentifier, isFinder, parkedIDs);
         }
 
         // Cove's Dock is a non-activating accessory panel, so macOS 14+ cooperative activation
@@ -2261,6 +2490,14 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
 
         case DKMenuCommandToggleStackHover:
             p.stackHoverToOpen = !p.stackHoverToOpen;
+            [p save];
+            if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
+            return YES;
+
+        case DKMenuCommandTogglePrivacyShield:
+            p.privacyShieldMode = (p.privacyShieldMode == DKPrivacyShieldModeOff)
+                ? DKPrivacyShieldModeAlwaysOn
+                : DKPrivacyShieldModeOff;
             [p save];
             if ([self.delegate respondsToSelector:@selector(actionsDidChangeDockPreferences:)]) [self.delegate actionsDidChangeDockPreferences:self];
             return YES;
