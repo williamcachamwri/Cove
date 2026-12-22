@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, assign) CGRect quartzBounds;
 @property (nonatomic, assign) BOOL minimized;
+@property (nonatomic, copy, nullable) NSString *spaceBadge;
 @property (nonatomic, strong, nullable) NSImage *thumbnail;
 @property (nonatomic, strong, nullable) NSImage *appIcon;
 @end
@@ -31,6 +32,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onPointerEntered)(void);
 @property (nonatomic, copy, nullable) void (^onPointerExited)(void);
 @property (nonatomic, copy, nullable) BOOL (^onRestoreMinimizedWindow)(CGWindowID windowID);
+@property (nonatomic, copy, nullable) void (^onCloseMinimizedWindow)(CGWindowID windowID);
 
 // Show live window previews for a running app tile (enumerates CG/AX + Cove minimized windows).
 - (void)showPreviewForTile:(DKTile *)tile

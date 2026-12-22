@@ -45,6 +45,123 @@ static BOOL DKPreviewAXBool(AXUIElementRef el, CFStringRef attr) {
     return b;
 }
 
+typedef uint32_t DKPreviewSLSConnID;
+typedef DKPreviewSLSConnID (*DKPreviewSLSMainConnFn)(void);
+typedef CFArrayRef (*DKPreviewSLSCopyManagedDisplaySpacesFn)(DKPreviewSLSConnID cid);
+typedef CFArrayRef (*DKPreviewSLSCopySpacesForWindowsFn)(DKPreviewSLSConnID cid, uint32_t mask, CFArrayRef wids);
+
+static NSDictionary<NSNumber *, NSString *> *DKPreviewSpaceBadgesForWindowIDs(NSArray<NSNumber *> *windowIDs) {
+    if (windowIDs.count == 0) return @{};
+    static DKPreviewSLSMainConnFn sMainConn = NULL;
+    static DKPreviewSLSCopyManagedDisplaySpacesFn sCopyDisplaySpaces = NULL;
+    static DKPreviewSLSCopySpacesForWindowsFn sCopySpacesForWins = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *sl = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+        if (sl) {
+            sMainConn = (DKPreviewSLSMainConnFn)(dlsym(sl, "SLSMainConnectionID") ?: dlsym(sl, "CGSMainConnectionID"));
+            sCopyDisplaySpaces = (DKPreviewSLSCopyManagedDisplaySpacesFn)(dlsym(sl, "SLSCopyManagedDisplaySpaces") ?: dlsym(sl, "CGSCopyManagedDisplaySpaces"));
+            sCopySpacesForWins = (DKPreviewSLSCopySpacesForWindowsFn)(dlsym(sl, "SLSCopySpacesForWindows") ?: dlsym(sl, "CGSCopySpacesForWindows"));
+        }
+    });
+    if (!sMainConn || !sCopyDisplaySpaces || !sCopySpacesForWins) return @{};
+    DKPreviewSLSConnID cid = sMainConn();
+    if (!cid) return @{};
+
+    CFArrayRef displaysRef = sCopyDisplaySpaces(cid);
+    if (!displaysRef) return @{};
+    NSArray<NSDictionary *> *displays = (__bridge NSArray<NSDictionary *> *)displaysRef;
+
+    NSMutableSet<NSNumber *> *currentSpaceIDs = [NSMutableSet set];
+    NSMutableDictionary<NSNumber *, NSString *> *labelBySpaceID = [NSMutableDictionary dictionary];
+    for (NSDictionary *d in displays) {
+        NSDictionary *curD = d[@"Current Space"];
+        uint64_t curSID = [curD[@"ManagedSpaceID"] unsignedLongLongValue] ?: [curD[@"id64"] unsignedLongLongValue];
+        if (curSID != 0) [currentSpaceIDs addObject:@(curSID)];
+
+        NSArray<NSDictionary *> *rawSpaces = d[@"Spaces"];
+        NSInteger desktopNum = 0;
+        for (NSDictionary *sd in rawSpaces) {
+            uint64_t sid = [sd[@"ManagedSpaceID"] unsignedLongLongValue] ?: [sd[@"id64"] unsignedLongLongValue];
+            if (sid == 0) continue;
+            BOOL isFS = ([sd[@"type"] integerValue] == 4);
+            if (!isFS) {
+                desktopNum++;
+                labelBySpaceID[@(sid)] = [NSString stringWithFormat:@"Desktop %ld", (long)desktopNum];
+            } else {
+                labelBySpaceID[@(sid)] = NSLocalizedString(@"Full Screen", nil);
+            }
+        }
+    }
+    CFRelease(displaysRef);
+
+    NSMutableDictionary<NSNumber *, NSString *> *badges = [NSMutableDictionary dictionary];
+    for (NSNumber *wn in windowIDs) {
+        CFArrayRef spacesRef = sCopySpacesForWins(cid, 0x7u, (__bridge CFArrayRef)@[wn]);
+        if (!spacesRef) continue;
+        NSArray<NSNumber *> *wSpaces = (__bridge NSArray<NSNumber *> *)spacesRef;
+        BOOL onCurrent = NO;
+        NSString *otherLabel = nil;
+        for (NSNumber *sid in wSpaces) {
+            if ([currentSpaceIDs containsObject:sid]) {
+                onCurrent = YES;
+                break;
+            }
+            if (!otherLabel && labelBySpaceID[sid]) {
+                otherLabel = labelBySpaceID[sid];
+            }
+        }
+        CFRelease(spacesRef);
+        if (!onCurrent && otherLabel.length > 0) {
+            badges[wn] = otherLabel;
+        }
+    }
+    return badges;
+}
+
+#pragma mark - Horizontal ScrollView (Hidden Scrollers + Vertical-to-Horizontal Wheel)
+
+@interface DKPreviewHorizontalScrollView : NSScrollView
+@end
+
+@implementation DKPreviewHorizontalScrollView
+
+- (void)scrollWheel:(NSEvent *)event {
+    if (event.hasPreciseScrollingDeltas) {
+        if (fabs(event.scrollingDeltaX) >= fabs(event.scrollingDeltaY)) {
+            [super scrollWheel:event];
+            return;
+        }
+        CGFloat dy = event.scrollingDeltaY;
+        if (fabs(dy) > 0.01) {
+            NSClipView *clip = self.contentView;
+            NSView *doc = self.documentView;
+            if (clip && doc) {
+                CGFloat maxX = MAX(0.0, doc.frame.size.width - clip.bounds.size.width);
+                NSPoint pt = clip.bounds.origin;
+                pt.x = MAX(0.0, MIN(maxX, pt.x - dy));
+                [clip scrollToPoint:pt];
+                [self reflectScrolledClipView:clip];
+                return;
+            }
+        }
+    } else if (fabs(event.deltaY) > 0.01 && fabs(event.deltaX) < 0.01) {
+        NSClipView *clip = self.contentView;
+        NSView *doc = self.documentView;
+        if (clip && doc) {
+            CGFloat maxX = MAX(0.0, doc.frame.size.width - clip.bounds.size.width);
+            NSPoint pt = clip.bounds.origin;
+            pt.x = MAX(0.0, MIN(maxX, pt.x - event.deltaY * 24.0));
+            [clip scrollToPoint:pt];
+            [self reflectScrolledClipView:clip];
+            return;
+        }
+    }
+    [super scrollWheel:event];
+}
+
+@end
+
 static NSImage *DKPreviewDownscaleCGImage(CGImageRef src, CGFloat maxPxW, CGFloat maxPxH) {
     if (!src) return nil;
     size_t w = CGImageGetWidth(src);
@@ -285,6 +402,30 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
         _thumbImageView.image = info.thumbnail ?: DKPreviewFallbackWindowCardImage(info.appIcon, thumbSize, dark);
         [_thumbClipView addSubview:_thumbImageView];
 
+        NSString *badgeText = info.spaceBadge.length > 0
+            ? info.spaceBadge
+            : (info.minimized ? NSLocalizedString(@"Minimized", nil) : nil);
+        if (badgeText.length > 0) {
+            NSFont *bf = [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold];
+            NSSize bsz = [badgeText sizeWithAttributes:@{ NSFontAttributeName: bf }];
+            CGFloat bw = MIN(thumbSize.width - 16.0, ceil(bsz.width) + 12.0);
+            CGFloat bh = 16.0;
+            NSView *pill = [[NSView alloc] initWithFrame:NSMakeRect(7.0, 7.0, bw, bh)];
+            pill.wantsLayer = YES;
+            pill.layer.cornerRadius = bh * 0.5;
+            pill.layer.backgroundColor = [NSColor colorWithWhite:0.06 alpha:0.74].CGColor;
+            pill.layer.borderWidth = 0.5;
+            pill.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
+            NSTextField *bl = [NSTextField labelWithString:badgeText];
+            bl.font = bf;
+            bl.textColor = [NSColor colorWithWhite:0.97 alpha:0.95];
+            bl.alignment = NSTextAlignmentCenter;
+            bl.lineBreakMode = NSLineBreakByTruncatingTail;
+            bl.frame = NSMakeRect(4.0, 1.5, MAX(8.0, bw - 8.0), 13.0);
+            [pill addSubview:bl];
+            [_thumbClipView addSubview:pill];
+        }
+
         // Hover-only compact corner close pill tucked cleanly inside top-right of thumbnail
         __weak typeof(self) weakSelf = self;
         _closeButton = [[DKPreviewCloseButton alloc] initWithFrame:NSMakeRect(thumbSize.width - 27.0, thumbSize.height - 27.0, 20.0, 20.0)];
@@ -357,6 +498,14 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
     if (self.onSelect) {
         self.onSelect(self.info);
     }
+}
+
+- (void)otherMouseUp:(NSEvent *)event {
+    if (event.buttonNumber == 2 && self.onClose) {
+        self.onClose(self.info);
+        return;
+    }
+    [super otherMouseUp:event];
 }
 
 @end
@@ -551,18 +700,36 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
             info.appName = e.appName ?: appName ?: @"";
             info.quartzBounds = e.originalQuartzRect;
             info.minimized = YES;
+            info.spaceBadge = NSLocalizedString(@"Minimized", nil);
             info.thumbnail = e.thumbnailImage;
             info.appIcon = e.appIcon ?: appIcon;
             [result addObject:info];
-            if (result.count >= 8) break;
+            if (result.count >= 16) break;
         }
     }
 
     for (DKPreviewWindowInfo *axInfo in axOnlyWindows) {
-        if (result.count >= 8) break;
+        if (result.count >= 16) break;
         if ([seenWIDs containsObject:@(axInfo.windowID)]) continue;
         [seenWIDs addObject:@(axInfo.windowID)];
+        if (axInfo.minimized) axInfo.spaceBadge = NSLocalizedString(@"Minimized", nil);
         [result addObject:axInfo];
+    }
+
+    // Populate non-current Space pill badges ("Desktop 2", "Full Screen") via SkyLight
+    NSMutableArray<NSNumber *> *nonMinWIDs = [NSMutableArray array];
+    for (DKPreviewWindowInfo *info in result) {
+        if (!info.minimized && info.windowID != kCGNullWindowID) {
+            [nonMinWIDs addObject:@(info.windowID)];
+        }
+    }
+    NSDictionary<NSNumber *, NSString *> *spaceBadges = DKPreviewSpaceBadgesForWindowIDs(nonMinWIDs);
+    for (DKPreviewWindowInfo *info in result) {
+        if (info.minimized) {
+            info.spaceBadge = NSLocalizedString(@"Minimized", nil);
+        } else if (spaceBadges[@(info.windowID)]) {
+            info.spaceBadge = spaceBadges[@(info.windowID)];
+        }
     }
 
     return result;
@@ -649,11 +816,11 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
         if (i + 1 < count) totalContentW += gap;
     }
 
-    CGFloat maxAllowedW = MAX(240.0, MIN(980.0, vf.size.width - 36.0));
+    CGFloat maxAllowedW = MAX(240.0, floor(vf.size.width * 0.90));
     CGFloat visibleW = MIN(maxAllowedW - 2.0 * pad, totalContentW);
     BOOL scrollable = (totalContentW > visibleW + 1.0);
     CGFloat panelW = ceil(visibleW + 2.0 * pad);
-    CGFloat panelH = ceil(cardH + 2.0 * pad + (scrollable ? 8.0 : 0.0));
+    CGFloat panelH = ceil(cardH + 2.0 * pad);
 
     CGFloat x = 0.0, y = 0.0;
     CGFloat dockGap = 10.0;
@@ -730,11 +897,12 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
 
     NSView *cardsHost = nil;
     if (scrollable) {
-        NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(pad, pad, visibleW, cardH + 8.0)];
+        DKPreviewHorizontalScrollView *sv = [[DKPreviewHorizontalScrollView alloc] initWithFrame:NSMakeRect(pad, pad, visibleW, cardH)];
         sv.drawsBackground = NO;
-        sv.hasHorizontalScroller = YES;
+        sv.hasHorizontalScroller = NO;
         sv.hasVerticalScroller = NO;
-        sv.autohidesScrollers = YES;
+        sv.horizontalScrollElasticity = NSScrollElasticityAllowed;
+        sv.verticalScrollElasticity = NSScrollElasticityNone;
         NSView *doc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, totalContentW, cardH)];
         sv.documentView = doc;
         [root addSubview:sv positioned:NSWindowAbove relativeTo:bg];
@@ -898,6 +1066,10 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
             CFRelease(winsVal);
         }
         CFRelease(appEl);
+    }
+
+    if (info.minimized && self.onCloseMinimizedWindow) {
+        self.onCloseMinimizedWindow(targetWID);
     }
 
     NSUInteger idx = [self.windows indexOfObjectPassingTest:^BOOL(DKPreviewWindowInfo *obj, NSUInteger i, BOOL *stop) {
