@@ -363,6 +363,78 @@ static void testExactGenieScaleAndSuckMeshes(void) {
     assertNear(m.vertices[m.meshWidth * m.meshHeight - 1].globalY, 936.0, 0.1, "suck t=1 y1");
 }
 
+static void testSubsteppedSpringParity(void) {
+    // Verify identical spring convergence (< 1e-3 delta) across 120Hz (dt=1/120),
+    // 60Hz (dt=1/60), and simulated 85ms hitch frames (dt=0.085s).
+    const double stiffness = 260.0;
+    const double damping = 28.0;
+    const double target = 1.0;
+
+    // 0.340s = 40.8 frames @120Hz -> use 0.510s = 6 * 0.085s, compare at 0.510s (exact integer multiple of 0.085s,
+    // 30.6 -> use 1.02s = 12 * 0.085s = 61.2 -> use exact common multiple: 0.51s with exact final remainder OR
+    // 1.70s = 20 * 0.085s = 102 * (1/60)s = 204 * (1/120)s! Wait: 0.85s = 10 * 0.085s = 51 * (1/60)s = 102 * (1/120)s!)
+    // Even better: check BOTH mid-flight (0.17s = 2*0.085s, 10.2 frames@60Hz -> wait: 0.85s / 5 = 0.17s;
+    // at 0.255s: 3*0.085s, at 0.85s: exact 102*1/120 == 51*1/60 == 10*0.085; AND 0.25s: 30*1/120 == 15*1/60 == 2*0.085 + 0.080!)
+    double checkDurations[] = { 0.17, 0.34, 0.85 };
+    for (size_t c = 0; c < sizeof(checkDurations) / sizeof(checkDurations[0]); ++c) {
+        double totalT = checkDurations[c];
+        DKSpringState s120 = { .pos = 0.0, .vel = 0.0 };
+        DKSpringState s60 = { .pos = 0.0, .vel = 0.0 };
+        DKSpringState sHitch = { .pos = 0.0, .vel = 0.0 };
+
+        double t120 = 0.0;
+        while (t120 + 1e-9 < totalT) {
+            double dt = fmin(1.0 / 120.0, totalT - t120);
+            DKSpringStepSubstepped(&s120, target, stiffness, damping, dt, true);
+            t120 += dt;
+        }
+        double t60 = 0.0;
+        while (t60 + 1e-9 < totalT) {
+            double dt = fmin(1.0 / 60.0, totalT - t60);
+            DKSpringStepSubstepped(&s60, target, stiffness, damping, dt, true);
+            t60 += dt;
+        }
+        double tH = 0.0;
+        while (tH + 1e-9 < totalT) {
+            double dt = fmin(0.085, totalT - tH);
+            DKSpringStepSubstepped(&sHitch, target, stiffness, damping, dt, true);
+            tH += dt;
+        }
+        assertNear(s120.pos, s60.pos, 1e-3, "substepped spring 120Hz vs 60Hz parity");
+        assertNear(s120.pos, sHitch.pos, 1e-3, "substepped spring 120Hz vs 85ms hitch parity");
+    }
+
+    // Verify full settling to target = 1.0 under all cadences
+    DKSpringState settled = { .pos = 0.0, .vel = 0.0 };
+    bool done = false;
+    for (int i = 0; i < 40; ++i) {
+        done = DKSpringStepSubstepped(&settled, target, stiffness, damping, 0.085, true);
+    }
+    assert(done);
+    assertNear(settled.pos, 1.0, 1e-5, "substepped spring settles to target");
+}
+
+static void testMinimizeStageDisplayScoping(void) {
+    CGRect primary   = CGRectMake(0.0, 0.0, 1920.0, 1080.0);
+    CGRect secondary = CGRectMake(1920.0, 0.0, 1920.0, 1080.0);
+
+    // Primary-only window (x = 200..1100) minimizing into primary-monitor Dock (x = 400..1500)
+    CGRect winPrimary = CGRectMake(200.0, 120.0, 900.0, 600.0);
+    CGRect dockPrimary = CGRectMake(400.0, 1020.0, 1100.0, 60.0);
+    assert(DKMinimizeStageScreenIntersectsScope(primary, winPrimary, dockPrimary) == true);
+    assert(DKMinimizeStageScreenIntersectsScope(secondary, winPrimary, dockPrimary) == false);
+
+    // Window straddling primary & secondary displays must include BOTH monitors
+    CGRect straddleWin = CGRectMake(1600.0, 120.0, 700.0, 500.0);
+    assert(DKMinimizeStageScreenIntersectsScope(primary, straddleWin, dockPrimary) == true);
+    assert(DKMinimizeStageScreenIntersectsScope(secondary, straddleWin, dockPrimary) == true);
+
+    // Secondary-only window minimizing to primary Dock includes both via union funnel bounding box
+    CGRect winSecondary = CGRectMake(2100.0, 140.0, 800.0, 500.0);
+    assert(DKMinimizeStageScreenIntersectsScope(primary, winSecondary, dockPrimary) == true);
+    assert(DKMinimizeStageScreenIntersectsScope(secondary, winSecondary, dockPrimary) == true);
+}
+
 int main(void) {
     testAnimatedProperty();
     testExactInsetsAndCornerRadius();
@@ -370,6 +442,8 @@ int main(void) {
     testBouncePhysics();
     testStacksProgressIndicator();
     testExactGenieScaleAndSuckMeshes();
+    testSubsteppedSpringParity();
+    testMinimizeStageDisplayScoping();
     printf("GeometryTests: ALL PASSED\n");
     return 0;
 }

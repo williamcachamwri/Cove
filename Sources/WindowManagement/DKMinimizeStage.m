@@ -1,4 +1,6 @@
 #import "DKMinimizeStage.h"
+#import "DKGenieEffect.h"
+#import "DKWindowCapture.h"
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 
@@ -23,8 +25,10 @@ static const double kDKStageCaptureTimeoutSec = 0.35;
 #pragma mark - Per-display capture record
 
 @interface DKStageScreen : NSObject
-@property (nonatomic, assign) NSRect screenFrame;       // AppKit coordinates
-@property (nonatomic, assign) CGRect screenQuartz;      // Quartz coordinates
+@property (nonatomic, assign) CGDirectDisplayID displayID;
+@property (nonatomic, assign) NSRect screenFrame;       // AppKit coordinates (excluding menu bar)
+@property (nonatomic, assign) CGRect screenQuartz;      // Quartz coordinates (excluding menu bar)
+@property (nonatomic, assign) CGRect fullDisplayQuartz; // Full display Quartz bounds for SCK sourceRect
 @property (nonatomic, assign) CGFloat scale;
 @property (nonatomic, strong, nullable) id belowImage;  // CGImageRef held by ARC
 @property (nonatomic, strong, nullable) id aboveImage;
@@ -48,19 +52,11 @@ static const double kDKStageCaptureTimeoutSec = 0.35;
 @implementation DKMinimizeStage
 
 + (BOOL)isAvailable {
-    return DKResolveCreateImage() != NULL && CGPreflightScreenCaptureAccess();
+    return [DKWindowCapture isAnyCaptureAvailable];
 }
 
 + (void)prewarm {
-    DKCGWindowListCreateImageFn ci = DKResolveCreateImage();
-    if (!ci || !CGPreflightScreenCaptureAccess()) return;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        CGImageRef img = ci(CGRectMake(0.0, 0.0, 16.0, 16.0),
-                            kCGWindowListOptionOnScreenOnly,
-                            kCGNullWindowID,
-                            kCGWindowImageDefault);
-        if (img) CGImageRelease(img);
-    });
+    [DKWindowCapture prewarm];
 }
 
 + (CGRect)quartzRectForScreenFrame:(NSRect)screenFrame primaryScreenHeight:(CGFloat)primaryHeight {
@@ -77,13 +73,21 @@ static const double kDKStageCaptureTimeoutSec = 0.35;
                       rectQuartz.size.height);
 }
 
-+ (NSArray<DKStageScreen *> *)currentScreenRecords {
++ (NSArray<DKStageScreen *> *)currentScreenRecordsForExcludedRect:(CGRect)excludedRect
+                                                    dockPatchRect:(CGRect)dockPatchRect {
     NSArray<NSScreen *> *screens = NSScreen.screens;
     if (screens.count == 0) return @[];
     CGFloat primaryH = screens.firstObject.frame.size.height;
     NSMutableArray<DKStageScreen *> *out = [NSMutableArray arrayWithCapacity:screens.count];
     for (NSScreen *s in screens) {
-        NSRect frame = s.frame;
+        NSRect fullFrame = s.frame;
+        CGRect fullQuartz = [self quartzRectForScreenFrame:fullFrame primaryScreenHeight:primaryH];
+        // Scope DKMinimizeStage strictly to displays intersecting union(excludedRect, dockPatchRect)
+        // so uninvolved secondary/external monitors experience ZERO capture and ZERO frame freeze.
+        if (!DKMinimizeStageScreenIntersectsScope(fullQuartz, excludedRect, dockPatchRect)) {
+            continue;
+        }
+        NSRect frame = fullFrame;
         // Leave the live menu bar uncovered so activating/restoring an app never double-exposes
         // the translucent macOS menu bar over a frozen snapshot of the previous app's menu bar.
         CGFloat menuBarH = floor(MAX(0.0, NSMaxY(frame) - NSMaxY(s.visibleFrame)));
@@ -91,8 +95,11 @@ static const double kDKStageCaptureTimeoutSec = 0.35;
             frame.size.height -= menuBarH;
         }
         DKStageScreen *rec = [[DKStageScreen alloc] init];
+        NSNumber *num = s.deviceDescription[@"NSScreenNumber"];
+        rec.displayID = num ? (CGDirectDisplayID)num.unsignedIntValue : CGMainDisplayID();
         rec.screenFrame = frame;
         rec.screenQuartz = [self quartzRectForScreenFrame:frame primaryScreenHeight:primaryH];
+        rec.fullDisplayQuartz = fullQuartz;
         rec.scale = s.backingScaleFactor > 0.0 ? s.backingScaleFactor : 2.0;
         [out addObject:rec];
     }
@@ -103,19 +110,42 @@ static const double kDKStageCaptureTimeoutSec = 0.35;
                                      excludedRect:(CGRect)excludedRect
                                      dockWindowID:(CGWindowID)dockWindowID
                                     dockPatchRect:(CGRect)dockPatchRect {
+    NSArray<NSNumber *> *excluded = (excludedWID != kCGNullWindowID) ? @[ @(excludedWID) ] : @[];
+    return [self captureExcludingWindowIDs:excluded
+                              excludedRect:excludedRect
+                              dockWindowID:dockWindowID
+                             dockPatchRect:dockPatchRect];
+}
+
++ (nullable instancetype)captureExcludingWindowIDs:(nullable NSArray<NSNumber *> *)excludedWIDs
+                                      excludedRect:(CGRect)excludedRect
+                                      dockWindowID:(CGWindowID)dockWindowID
+                                     dockPatchRect:(CGRect)dockPatchRect {
+    BOOL hasSCK = [DKWindowCapture isScreenCaptureKitAvailable];
     DKCGWindowListCreateImageFn ci = DKResolveCreateImage();
-    if (!ci || !CGPreflightScreenCaptureAccess()) return nil;
+    if ((!hasSCK && !ci) || !CGPreflightScreenCaptureAccess()) return nil;
 
     // NSScreen is read on the main thread (cheap); the captures themselves run on the caller's queue.
     __block NSArray<DKStageScreen *> *records = nil;
     if ([NSThread isMainThread]) {
-        records = [self currentScreenRecords];
+        records = [self currentScreenRecordsForExcludedRect:excludedRect dockPatchRect:dockPatchRect];
     } else {
         dispatch_sync(dispatch_get_main_queue(), ^{
-            records = [self currentScreenRecords];
+            records = [self currentScreenRecordsForExcludedRect:excludedRect dockPatchRect:dockPatchRect];
         });
     }
     if (records.count == 0) return nil;
+
+    CGWindowID primaryExcludedWID = (excludedWIDs.count == 1)
+        ? (CGWindowID)excludedWIDs.firstObject.unsignedIntValue
+        : kCGNullWindowID;
+    NSMutableArray<NSNumber *> *sckExcludes = [NSMutableArray array];
+    for (NSNumber *n in excludedWIDs) {
+        if ((CGWindowID)n.unsignedIntValue != kCGNullWindowID) [sckExcludes addObject:n];
+    }
+    if (dockWindowID != kCGNullWindowID) {
+        [sckExcludes addObject:@(dockWindowID)];
+    }
 
     const CGWindowImageOption imgOpt = kCGWindowImageBestResolution;
     dispatch_group_t group = dispatch_group_create();
@@ -123,32 +153,43 @@ static const double kDKStageCaptureTimeoutSec = 0.35;
 
     for (DKStageScreen *rec in records) {
         CGRect sq = rec.screenQuartz;
-        BOOL excluding = (excludedWID != kCGNullWindowID);
 
         dispatch_group_async(group, q, ^{
-            CGImageRef img = excluding
-                ? ci(sq, kCGWindowListOptionOnScreenBelowWindow, excludedWID, imgOpt)
+            // Primary path (macOS 14+): single-pass native ScreenCaptureKit excluding target window(s) + Dock!
+            if (hasSCK) {
+                CGImageRef sckImg = [DKWindowCapture copyDisplayImageForDisplayID:rec.displayID
+                                                                   cropRectQuartz:sq
+                                                              displayQuartzBounds:rec.fullDisplayQuartz
+                                                                            scale:rec.scale
+                                                               excludingWindowIDs:sckExcludes];
+                if (sckImg) {
+                    rec.belowImage = CFBridgingRelease(sckImg);
+                    return;
+                }
+            }
+            if (!ci) return;
+
+            // Zero-regression fallback via CGWindowListCreateImage when SCK is unavailable or times out (>90ms)
+            BOOL excluding = (primaryExcludedWID != kCGNullWindowID);
+            CGImageRef belowImg = excluding
+                ? ci(sq, kCGWindowListOptionOnScreenBelowWindow, primaryExcludedWID, imgOpt)
                 : ci(sq, kCGWindowListOptionOnScreenOnly, kCGNullWindowID, imgOpt);
-            if (img) rec.belowImage = CFBridgingRelease(img);
+            if (belowImg) rec.belowImage = CFBridgingRelease(belowImg);
+
+            if (excluding) {
+                CGImageRef aboveImg = ci(sq, kCGWindowListOptionOnScreenAboveWindow, primaryExcludedWID, imgOpt);
+                if (aboveImg) rec.aboveImage = CFBridgingRelease(aboveImg);
+            }
+
+            CGRect patch = CGRectIntersection(CGRectIntegral(dockPatchRect), sq);
+            if (dockWindowID != kCGNullWindowID && !CGRectIsNull(patch) && !CGRectIsEmpty(patch)) {
+                rec.patchRectQuartz = patch;
+                CGRect hole = excluding ? CGRectIntersection(patch, CGRectIntegral(excludedRect)) : CGRectNull;
+                rec.holeRectQuartz = (CGRectIsNull(hole) || CGRectIsEmpty(hole)) ? CGRectZero : hole;
+                CGImageRef patchImg = ci(patch, kCGWindowListOptionOnScreenBelowWindow, dockWindowID, imgOpt);
+                if (patchImg) rec.patchImage = CFBridgingRelease(patchImg);
+            }
         });
-
-        if (excluding) {
-            dispatch_group_async(group, q, ^{
-                CGImageRef img = ci(sq, kCGWindowListOptionOnScreenAboveWindow, excludedWID, imgOpt);
-                if (img) rec.aboveImage = CFBridgingRelease(img);
-            });
-        }
-
-        CGRect patch = CGRectIntersection(CGRectIntegral(dockPatchRect), sq);
-        if (dockWindowID != kCGNullWindowID && !CGRectIsNull(patch) && !CGRectIsEmpty(patch)) {
-            rec.patchRectQuartz = patch;
-            CGRect hole = excluding ? CGRectIntersection(patch, CGRectIntegral(excludedRect)) : CGRectNull;
-            rec.holeRectQuartz = (CGRectIsNull(hole) || CGRectIsEmpty(hole)) ? CGRectZero : hole;
-            dispatch_group_async(group, q, ^{
-                CGImageRef img = ci(patch, kCGWindowListOptionOnScreenBelowWindow, dockWindowID, imgOpt);
-                if (img) rec.patchImage = CFBridgingRelease(img);
-            });
-        }
     }
 
     long timedOut = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW,

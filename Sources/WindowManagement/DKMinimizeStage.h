@@ -40,6 +40,13 @@ NS_ASSUME_NONNULL_BEGIN
                                      dockWindowID:(CGWindowID)dockWindowID
                                     dockPatchRect:(CGRect)dockPatchRect;
 
+// Multi-window batch capture (for Option+Click / Opt+Cmd+M synchronized batch minimize):
+// captures ONLY displays intersecting union(excludedRect, dockPatchRect) excluding every listed window ID.
++ (nullable instancetype)captureExcludingWindowIDs:(nullable NSArray<NSNumber *> *)excludedWIDs
+                                      excludedRect:(CGRect)excludedRect
+                                      dockWindowID:(CGWindowID)dockWindowID
+                                     dockPatchRect:(CGRect)dockPatchRect;
+
 @property (nonatomic, readonly, getter=isPresented) BOOL presented;
 
 // Main thread. Orders the click-through panels in front. Idempotent.

@@ -134,3 +134,50 @@ bool DKFloatRectAnimUpdate(DKFloatRectAnim *anim, double nowMs) {
     }
     return done;
 }
+
+bool DKSpringStepSubstepped(DKSpringState *state,
+                            double target,
+                            double stiffness,
+                            double damping,
+                            double rawDt,
+                            bool clampUnitRange) {
+    if (!state) return true;
+    if (fabs(state->pos - target) <= 0.0008 && fabs(state->vel) <= 0.002) {
+        state->pos = target;
+        state->vel = 0.0;
+        return true;
+    }
+    double dt = rawDt;
+    if (isnan(dt) || isinf(dt) || dt < 0.0005) dt = 0.0005;
+    if (dt > 0.12) dt = 0.12;
+
+    int steps = (int)ceil(dt / (1.0 / 120.0));
+    if (steps < 1) steps = 1;
+    double subDt = dt / (double)steps;
+
+    for (int i = 0; i < steps; ++i) {
+        double a1 = -stiffness * (state->pos - target) - damping * state->vel;
+        double midPos = state->pos + state->vel * (0.5 * subDt);
+        double midVel = state->vel + a1 * (0.5 * subDt);
+        double a2 = -stiffness * (midPos - target) - damping * midVel;
+        state->pos += midVel * subDt;
+        state->vel += a2 * subDt;
+    }
+
+    if (clampUnitRange) {
+        if (state->pos < 0.0) {
+            state->pos = 0.0;
+            if (target <= 0.001) state->vel = 0.0;
+        } else if (state->pos > 1.0) {
+            state->pos = 1.0;
+            if (target >= 0.999) state->vel = 0.0;
+        }
+    }
+
+    if (fabs(state->pos - target) < 0.0012 && fabs(state->vel) < 0.003) {
+        state->pos = target;
+        state->vel = 0.0;
+        return true;
+    }
+    return false;
+}

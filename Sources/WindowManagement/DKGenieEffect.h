@@ -86,6 +86,13 @@ bool DKComputeSuckMesh(CGRect srcRectQuartz,
                        float progress,
                        DKWarpMesh *outMesh);
 
+// Display-scoping geometry helper for DKMinimizeStage: returns true ONLY when `screenQuartz`
+// intersects the union of `excludedRect` (minimizing/restoring window) and `targetRect` (Dock/tile).
+// Uninvolved secondary monitors return false so they experience zero capture and zero frame freeze.
+bool DKMinimizeStageScreenIntersectsScope(CGRect screenQuartz,
+                                          CGRect excludedRect,
+                                          CGRect targetRect);
+
 #ifdef __cplusplus
 }
 #endif

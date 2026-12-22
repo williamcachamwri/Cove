@@ -475,3 +475,26 @@ bool DKComputeSuckMesh(CGRect srcRectQuartz,
     }
     return true;
 }
+
+bool DKMinimizeStageScreenIntersectsScope(CGRect screenQuartz,
+                                          CGRect excludedRect,
+                                          CGRect targetRect) {
+    if (CGRectIsNull(screenQuartz) || CGRectIsEmpty(screenQuartz)) {
+        return false;
+    }
+    bool hasExcluded = (!CGRectIsNull(excludedRect) && !CGRectIsEmpty(excludedRect));
+    bool hasTarget = (!CGRectIsNull(targetRect) && !CGRectIsEmpty(targetRect));
+    if (!hasExcluded && !hasTarget) {
+        return true;
+    }
+    CGRect scope = CGRectNull;
+    if (hasExcluded && hasTarget) {
+        scope = CGRectUnion(excludedRect, targetRect);
+    } else if (hasExcluded) {
+        scope = excludedRect;
+    } else {
+        scope = targetRect;
+    }
+    CGRect inter = CGRectIntersection(screenQuartz, scope);
+    return (!CGRectIsNull(inter) && !CGRectIsEmpty(inter));
+}

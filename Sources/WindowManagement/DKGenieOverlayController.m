@@ -1,4 +1,5 @@
 #import "DKGenieOverlayController.h"
+#import "DKWindowCapture.h"
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
@@ -142,53 +143,7 @@ static NSString *const kDKGenieMetalShaderSource =
 }
 
 + (nullable CGImageRef)copyWindowSnapshotForWindowID:(CGWindowID)windowID {
-    if (windowID == kCGNullWindowID) return NULL;
-
-    static DKSLSMainConnectionIDFn sMainConn = NULL;
-    static DKSLSHWCaptureWindowListFn sHWCapture = NULL;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        void *sl = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
-        if (sl) {
-            sMainConn = (DKSLSMainConnectionIDFn)dlsym(sl, "SLSMainConnectionID");
-            sHWCapture = (DKSLSHWCaptureWindowListFn)dlsym(sl, "SLSHWCaptureWindowList");
-        }
-    });
-
-    // Frameless 2x Retina hardware capture (~16ms, 0px offset drift against kCGWindowBounds)
-    if (sMainConn && sHWCapture) {
-        uint32_t wids[1] = { (uint32_t)windowID };
-        CFArrayRef imgs = sHWCapture(sMainConn(), wids, 1, 0x008);
-        if (imgs) {
-            CGImageRef out = NULL;
-            if (CFArrayGetCount(imgs) > 0) {
-                CGImageRef first = (CGImageRef)CFArrayGetValueAtIndex(imgs, 0);
-                if (first && CGImageGetWidth(first) > 0 && CGImageGetHeight(first) > 0) {
-                    out = CGImageRetain(first);
-                }
-            }
-            CFRelease(imgs);
-            if (out) return out;
-        }
-    }
-
-    typedef CGImageRef (*CGWinCreateImgFn)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
-    static CGWinCreateImgFn sCGCreateImg = NULL;
-    static dispatch_once_t cgOnce;
-    dispatch_once(&cgOnce, ^{
-        sCGCreateImg = (CGWinCreateImgFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
-    });
-    if (sCGCreateImg) {
-        CGImageRef img = sCGCreateImg(CGRectNull,
-                                      kCGWindowListOptionIncludingWindow,
-                                      windowID,
-                                      kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
-        if (img && CGImageGetWidth(img) > 0 && CGImageGetHeight(img) > 0) {
-            return img;
-        }
-        if (img) CGImageRelease(img);
-    }
-    return NULL;
+    return [DKWindowCapture copyWindowImageForWindowID:windowID];
 }
 
 - (instancetype)init {

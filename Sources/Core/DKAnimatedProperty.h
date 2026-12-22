@@ -53,6 +53,21 @@ bool DKFloatRectAnimUpdate(DKFloatRectAnim *anim, double nowMs);
 // Pure easing helper matching 0x10004ea54..0x10004ea7c
 double DKEaseProgress(double elapsedMs, double durationMs, DKAnimCurve curve);
 
+// Frame-rate-independent sub-stepped 2nd-order spring integrator (clamped [0.0005, 0.12]s,
+// subdivided at >= 120Hz via ceil(dt / (1/120)) with midpoint integration so 60Hz, 120Hz,
+// and occasional hitch frames produce identical physical settling trajectories).
+typedef struct DKSpringState {
+    double pos;
+    double vel;
+} DKSpringState;
+
+bool DKSpringStepSubstepped(DKSpringState *state,
+                            double target,
+                            double stiffness,
+                            double damping,
+                            double rawDt,
+                            bool clampUnitRange);
+
 #ifdef __cplusplus
 }
 #endif
