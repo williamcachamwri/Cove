@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-12-22
+
+### Features
+- integrate native WeatherKit and remove third-party IP geolocation (ce6303a)
+- add display placement, DDC/CI, privacy shield, and dock profiles to Settings (9fd97f2)
+- wire multi-display roaming, standalone notch, privacy shield, and CLI automation (e3ce32a)
+- add privacy shield redaction to Messages and Calendar widgets (271596e)
+- add offline Drop Shelf file actions and QuickLook preview (d54442d)
+- add QuickLook preview and instant grid type-to-filter to folder stacks (41232ab)
+- add hover close, middle-click close, space badges, and scrolling to window previews (fba22fd)
+- support Option+Click and Opt+Cmd+M batch minimize-all with focus auto-restore (2ab62cf)
+- add crash-proof OSDUIHelper pipe watchdog and external display DDC/CI (00b99a3)
+- add substepped spring physics and ScreenCaptureKit display-scoped minimize stage (7efb9a8)
+- add multi-display, privacy shield, dock profiles, and cove URL types (4593703)
+
+### Bug Fixes
+- widen cold minimize stage capture timeout (70ed89c)
+- guard glass ear path selector and add standalone bezel notch view (c58c4e0)
+- scope multi-monitor auto-swoosh space switching and exclude parked windows (66c8fc0)
+
+### Other Changes
+- add regression tests for bezel guard, multi-monitor spaces, watchdog, and automation (5e1144c)
+- redesign readme with fresh concept gallery and demo gifs (76dcbb1)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.11] - 2026-12-21
 
 ### Bug Fixes

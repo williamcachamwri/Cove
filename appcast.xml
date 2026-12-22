@@ -6,6 +6,22 @@
     <description>Cove native macOS Liquid Glass Dock updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.12</title>
+      <sparkle:version>358</sparkle:version>
+      <sparkle:shortVersionString>1.0.12</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <pubDate>Tue, 22 Dec 2026 07:56:23 +0000</pubDate>
+      <description><![CDATA[
+        <style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h3 { font-size: 14px; margin: 12px 0 6px; } ul { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; }</style>
+        <h3>✨ Features</h3><ul><li>integrate native WeatherKit and remove third-party IP geolocation (ce6303a)</li><li>add display placement, DDC/CI, privacy shield, and dock profiles to Settings (9fd97f2)</li><li>wire multi-display roaming, standalone notch, privacy shield, and CLI automation (e3ce32a)</li><li>add privacy shield redaction to Messages and Calendar widgets (271596e)</li><li>add offline Drop Shelf file actions and QuickLook preview (d54442d)</li><li>add QuickLook preview and instant grid type-to-filter to folder stacks (41232ab)</li><li>add hover close, middle-click close, space badges, and scrolling to window previews (fba22fd)</li><li>support Option+Click and Opt+Cmd+M batch minimize-all with focus auto-restore (2ab62cf)</li><li>add crash-proof OSDUIHelper pipe watchdog and external display DDC/CI (00b99a3)</li><li>add substepped spring physics and ScreenCaptureKit display-scoped minimize stage (7efb9a8)</li><li>add multi-display, privacy shield, dock profiles, and cove URL types (4593703)</li></ul><h3>🐛 Bug Fixes</h3><ul><li>widen cold minimize stage capture timeout (70ed89c)</li><li>guard glass ear path selector and add standalone bezel notch view (c58c4e0)</li><li>scope multi-monitor auto-swoosh space switching and exclude parked windows (66c8fc0)</li></ul><h3>🔧 Other Changes</h3><ul><li>add regression tests for bezel guard, multi-monitor spaces, watchdog, and automation (5e1144c)</li><li>redesign readme with fresh concept gallery and demo gifs (76dcbb1)</li></ul><h3>Contributors</h3><ul><li>@williamcachamwri</li></ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/williamcachamwri/Cove/releases/download/v1.0.12/Cove-v1.0.12-arm64.dmg"
+        sparkle:edSignature="tnt0hxU4FSd7LsPi40uKvraiu8EfDaTr45cDEsjxb+FjuNfeGtBrF5Q8bMlWuoFhZimXLGw4O6UZvFrDDCveBg=="
+        length="6927556"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.0.11</title>
       <sparkle:version>340</sparkle:version>
       <sparkle:shortVersionString>1.0.11</sparkle:shortVersionString>
