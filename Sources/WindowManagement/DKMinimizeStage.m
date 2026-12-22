@@ -20,7 +20,7 @@ static DKCGWindowListCreateImageFn DKResolveCreateImage(void) {
     return sFn;
 }
 
-static const double kDKStageCaptureTimeoutSec = 0.35;
+static const double kDKStageCaptureTimeoutSec = 0.55;
 
 #pragma mark - Per-display capture record
 
