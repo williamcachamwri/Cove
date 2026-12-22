@@ -607,6 +607,38 @@ typedef NS_ENUM(NSInteger, DKMinimizeMode) {
 @implementation DKBatchRestoreState
 @end
 
+// One window participating in a synchronized batch minimize-all (Option+Click yellow / Opt+Cmd+M).
+@interface DKBatchMinimizeItem : NSObject
+@property (nonatomic, assign) CGWindowID wid;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, assign) CGRect srcRectQ;
+@property (nonatomic, strong, nullable) id axWindow; // AXUIElementRef held via ARC
+@property (nonatomic, assign, nullable) CGImageRef snapshotCG; // +1 retained
+@property (nonatomic, strong, nullable) id<MTLTexture> preparedTexture;
+@property (nonatomic, strong, nullable) DKMinimizedWindowEntry *entry;
+@property (nonatomic, assign) BOOL overlayDone;
+@end
+
+@implementation DKBatchMinimizeItem
+- (void)dealloc {
+    if (_snapshotCG) {
+        CGImageRelease(_snapshotCG);
+        _snapshotCG = NULL;
+    }
+}
+@end
+
+@interface DKBatchMinimizeState : NSObject
+@property (nonatomic, copy) NSArray<DKBatchMinimizeItem *> *items;
+@property (nonatomic, strong, nullable) DKMinimizeStage *stage;
+@property (nonatomic, strong, nullable) dispatch_semaphore_t stageDoneSignal;
+@property (nonatomic, assign) BOOL stockDone;
+@property (nonatomic, assign) BOOL finished;
+@end
+
+@implementation DKBatchMinimizeState
+@end
+
 @implementation DKMinimizedWindowEntry
 @end
 
@@ -661,8 +693,25 @@ typedef struct {
 @property (nonatomic, strong) dispatch_queue_t minimizeQueue; // serial: heavy AX + stage capture NEVER run on the main thread
 @property (nonatomic, strong) NSMutableSet<DKMinimizeStage *> *liveStages; // main thread only
 @property (nonatomic, strong, nullable) dispatch_source_t syncTimer;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, id> *parkedFocusObserversByPID; // main thread: pid -> AXObserverRef
 - (void)clearArmedMinimizePress;
 @end
+
+static void DKParkedWindowAXFocusCallback(AXObserverRef observer,
+                                          AXUIElementRef element,
+                                          CFStringRef notification,
+                                          void *refcon) {
+    (void)observer;
+    (void)notification;
+    if (!element || !refcon) return;
+    DKWindowMinimizeManager *mgr = (__bridge DKWindowMinimizeManager *)refcon;
+    if (!mgr || !mgr.running) return;
+    pid_t pid = 0;
+    (void)AXUIElementGetPid(element, &pid);
+    CGWindowID wid = DKWindowIDFromAXWindow(element);
+    if (wid == kCGNullWindowID) return;
+    [mgr handleFocusedWindowChangedForPID:pid focusedWindowID:wid];
+}
 
 static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                                                        CGEventType type,
@@ -695,6 +744,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         dispatch_queue_attr_t minAttr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
         _minimizeQueue = dispatch_queue_create("com.william.cove.minimize-run", minAttr);
         _liveStages = [NSMutableSet set];
+        _parkedFocusObserversByPID = [NSMutableDictionary dictionary];
         _tapLock = OS_UNFAIR_LOCK_INIT;
         _cacheLock = OS_UNFAIR_LOCK_INIT;
         _recoveryLock = OS_UNFAIR_LOCK_INIT;
@@ -877,7 +927,80 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         }
     }
     [self.entries removeAllObjects];
+    [self removeAllParkedFocusObserversOnMain];
     [self persistParkedWindowsRecovery];
+}
+
+- (void)removeAllParkedFocusObserversOnMain {
+    for (NSNumber *pidNum in [self.parkedFocusObserversByPID.allKeys copy]) {
+        AXObserverRef obs = (__bridge AXObserverRef)self.parkedFocusObserversByPID[pidNum];
+        if (obs) {
+            CFRunLoopSourceRef src = AXObserverGetRunLoopSource(obs);
+            if (src) CFRunLoopRemoveSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+        }
+    }
+    [self.parkedFocusObserversByPID removeAllObjects];
+}
+
+- (void)syncParkedFocusObserversOnMain {
+    if (!self.running || !AXIsProcessTrusted()) {
+        if (self.parkedFocusObserversByPID.count > 0) {
+            [self removeAllParkedFocusObserversOnMain];
+        }
+        return;
+    }
+    NSMutableSet<NSNumber *> *wantedPIDs = [NSMutableSet set];
+    for (DKMinimizedWindowEntry *e in self.entries) {
+        if (e.hiddenByOffscreenPark && e.ownerPID > 0) {
+            [wantedPIDs addObject:@(e.ownerPID)];
+        }
+    }
+    for (NSNumber *existingPID in [self.parkedFocusObserversByPID.allKeys copy]) {
+        if (![wantedPIDs containsObject:existingPID]) {
+            AXObserverRef obs = (__bridge AXObserverRef)self.parkedFocusObserversByPID[existingPID];
+            if (obs) {
+                CFRunLoopSourceRef src = AXObserverGetRunLoopSource(obs);
+                if (src) CFRunLoopRemoveSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+            }
+            [self.parkedFocusObserversByPID removeObjectForKey:existingPID];
+        }
+    }
+    for (NSNumber *pidNum in wantedPIDs) {
+        if (self.parkedFocusObserversByPID[pidNum]) continue;
+        pid_t pid = (pid_t)pidNum.intValue;
+        AXObserverRef obs = NULL;
+        if (AXObserverCreate(pid, DKParkedWindowAXFocusCallback, &obs) == kAXErrorSuccess && obs) {
+            AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+            if (appEl) {
+                AXError err = AXObserverAddNotification(obs, appEl, kAXFocusedWindowChangedNotification, (__bridge void *)self);
+                CFRelease(appEl);
+                if (err == kAXErrorSuccess || err == kAXErrorNotificationAlreadyRegistered) {
+                    CFRunLoopSourceRef src = AXObserverGetRunLoopSource(obs);
+                    if (src) CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+                    self.parkedFocusObserversByPID[pidNum] = CFBridgingRelease(obs);
+                    continue;
+                }
+            }
+            CFRelease(obs);
+        }
+    }
+}
+
+- (void)handleFocusedWindowChangedForPID:(pid_t)pid focusedWindowID:(CGWindowID)focusedWID {
+    if (focusedWID == kCGNullWindowID) return;
+    void (^checkAndRestore)(void) = ^{
+        DKMinimizedWindowEntry *entry = [self entryForWindowID:focusedWID];
+        if (!entry || !entry.hiddenByOffscreenPark || entry.animating) return;
+        if (pid > 0 && entry.ownerPID > 0 && entry.ownerPID != pid) return;
+        if ([self isWindowIDInFlight:focusedWID]) return;
+        if ((CACurrentMediaTime() - entry.parkedAt) < 0.45) return;
+        [self restoreMinimizedWindowWithID:entry.windowID shiftHeld:NO controlHeld:NO];
+    };
+    if (NSThread.isMainThread) {
+        checkAndRestore();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), checkAndRestore);
+    }
 }
 
 - (void)recoverAfterSystemWake {
@@ -1005,8 +1128,10 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     BOOL opt = (flags & kCGEventFlagMaskAlternate) != 0;
     BOOL ctrl = (flags & kCGEventFlagMaskControl) != 0;
     BOOL shift = (flags & kCGEventFlagMaskShift) != 0;
-    // Only intercept standard Cmd+M; reserve modified shortcuts for the foreground app.
-    if (!cmd || shift || opt || ctrl) return NO;
+    // Intercept standard Cmd+M (single window) AND Opt+Cmd+M (synchronized batch minimize all;
+    // Shift+Opt+Cmd+M optional slow-mo). Reserve other modified shortcuts for the foreground app.
+    if (!cmd || ctrl) return NO;
+    if (!opt && shift) return NO;
 
     // Resolve the actual AX-focused application first so Cmd+M also catches Accessory (menu-bar)
     // apps whose Settings window holds keyboard focus without becoming NSWorkspace.frontmostApplication.
@@ -1109,14 +1234,21 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
 
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [weakSelf minimizeWindowWithID:wid
-                                   pid:pid
-                                 title:title
-                           fallbackRect:axRect
-                             shiftHeld:NO
-                           controlHeld:NO
-                            optionHeld:NO
-                           commandHeld:NO];
+        if (opt) {
+            [weakSelf minimizeAllWindowsForPID:pid
+                               primaryWindowID:wid
+                                     shiftHeld:shift
+                                   controlHeld:NO];
+        } else {
+            [weakSelf minimizeWindowWithID:wid
+                                       pid:pid
+                                     title:title
+                               fallbackRect:axRect
+                                 shiftHeld:NO
+                               controlHeld:NO
+                                optionHeld:NO
+                               commandHeld:NO];
+        }
     });
     return YES;
 }
@@ -1757,16 +1889,27 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
 
     if (!CGRectIsEmpty(press.buttonBounds) &&
         CGRectContainsPoint(CGRectInset(press.buttonBounds, -6.0, -6.0), CGEventGetLocation(event))) {
+        BOOL optHeld = (press.flags & kCGEventFlagMaskAlternate) != 0;
+        BOOL cmdHeld = (press.flags & kCGEventFlagMaskCommand) != 0;
+        BOOL shiftHeld = (press.flags & kCGEventFlagMaskShift) != 0;
+        BOOL ctrlHeld = (press.flags & kCGEventFlagMaskControl) != 0;
         __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf minimizeWindowWithID:press.windowID
-                                       pid:press.pid
-                                     title:title
-                               fallbackRect:press.windowBounds
-                                 shiftHeld:(press.flags & kCGEventFlagMaskShift) != 0
-                               controlHeld:(press.flags & kCGEventFlagMaskControl) != 0
-                                optionHeld:(press.flags & kCGEventFlagMaskAlternate) != 0
-                               commandHeld:(press.flags & kCGEventFlagMaskCommand) != 0];
+            if (optHeld && !cmdHeld) {
+                [weakSelf minimizeAllWindowsForPID:press.pid
+                                   primaryWindowID:press.windowID
+                                         shiftHeld:shiftHeld
+                                       controlHeld:ctrlHeld];
+            } else {
+                [weakSelf minimizeWindowWithID:press.windowID
+                                           pid:press.pid
+                                         title:title
+                                   fallbackRect:press.windowBounds
+                                     shiftHeld:shiftHeld
+                                   controlHeld:ctrlHeld
+                                    optionHeld:optHeld
+                                   commandHeld:cmdHeld];
+            }
         });
     }
     // Even on cancellation or a long hold, the application never sees an orphan mouse-up.
@@ -2242,6 +2385,368 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
     return YES;
 }
 
+#pragma mark - Synchronized Batch Minimize All (Option+Click Yellow / Opt+Cmd+M)
+
+- (void)maybeFinishBatchMinimize:(DKBatchMinimizeState *)state {
+    if (!state || state.finished) return;
+    BOOL allOverlaysDone = YES;
+    for (DKBatchMinimizeItem *item in state.items) {
+        if (!item.overlayDone) {
+            allOverlaysDone = NO;
+            break;
+        }
+    }
+    if (!allOverlaysDone || !state.stockDone) return;
+    state.finished = YES;
+
+    [self releaseStage:state.stage];
+    state.stage = nil;
+
+    for (DKBatchMinimizeItem *item in state.items) {
+        DKMinimizedWindowEntry *e = item.entry;
+        [self markWindowID:item.wid inFlight:NO];
+        if (!e) continue;
+        e.pendingAXMinimize = NO;
+        e.animating = NO;
+        if ([self.delegate respondsToSelector:@selector(windowMinimizeManager:didUpdateEntry:)]) {
+            [self.delegate windowMinimizeManager:self didUpdateEntry:e];
+        }
+    }
+    [self syncParkedFocusObserversOnMain];
+    if (state.stageDoneSignal) {
+        dispatch_semaphore_signal(state.stageDoneSignal);
+    }
+}
+
+- (BOOL)minimizeAllWindowsForPID:(pid_t)pid
+                 primaryWindowID:(CGWindowID)primaryWID
+                       shiftHeld:(BOOL)shiftHeld
+                     controlHeld:(BOOL)controlHeld {
+    if (pid <= 0) return NO;
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app || app.isTerminated || DKIsProtectedSystemProcess(app)) return NO;
+
+    NSScreen *scr = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    CGFloat screenScale = (scr && scr.backingScaleFactor > 0.0) ? scr.backingScaleFactor : 2.0;
+
+    DKMinimizeRequest *dockInfo = [[DKMinimizeRequest alloc] init];
+    [self fillDockInfoForRequest:dockInfo];
+    CGWindowID dockWID = dockInfo.dockWindowID;
+    CGRect dockRectQ = dockInfo.dockRectQ;
+
+    NSSet<NSNumber *> *parked = [self snapshotParkedWindowIDs];
+    NSSet<NSNumber *> *inFlight = [self snapshotInFlightWindowIDs];
+    NSMutableSet<NSNumber *> *existingEntries = [NSMutableSet set];
+    for (DKMinimizedWindowEntry *e in self.entries) {
+        [existingEntries addObject:@(e.windowID)];
+    }
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.minimizeQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.running) return;
+
+        // 1. Enumerate all visible on-screen Layer-0..10 windows of `pid` on current Space
+        NSMutableDictionary<NSNumber *, NSValue *> *onScreenBounds = [NSMutableDictionary dictionary];
+        NSMutableArray<NSNumber *> *zOrderWIDs = [NSMutableArray array];
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                                                     kCGNullWindowID);
+        if (list) {
+            NSArray<NSDictionary *> *wins = (__bridge NSArray<NSDictionary *> *)list;
+            for (NSDictionary *w in wins) {
+                if ([w[(id)kCGWindowOwnerPID] intValue] != pid) continue;
+                NSInteger layer = [w[(id)kCGWindowLayer] integerValue];
+                if (!DKIsMinimizableCGWindowLayer(layer)) continue;
+                if ([w[(id)kCGWindowAlpha] doubleValue] < 0.05) continue;
+                NSNumber *wn = w[(id)kCGWindowNumber];
+                if (!wn) continue;
+                CGWindowID wid = (CGWindowID)wn.unsignedIntValue;
+                if ([parked containsObject:@(wid)] || [inFlight containsObject:@(wid)] || [existingEntries containsObject:@(wid)]) {
+                    continue;
+                }
+                CGRect b = CGRectZero;
+                if (!w[(id)kCGWindowBounds] ||
+                    !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &b) ||
+                    b.size.width < 80.0 || b.size.height < 60.0) {
+                    continue;
+                }
+                onScreenBounds[@(wid)] = [NSValue valueWithRect:NSRectFromCGRect(b)];
+                [zOrderWIDs addObject:@(wid)];
+            }
+            CFRelease(list);
+        }
+        if (onScreenBounds.count == 0) return;
+
+        // 2. Match against AXWindows to ensure each window is standard, non-fullscreen, non-sheet,
+        //    and has an enabled AXMinimizeButton.
+        NSMutableDictionary<NSNumber *, DKBatchMinimizeItem *> *itemsByWID = [NSMutableDictionary dictionary];
+        if (AXIsProcessTrusted()) {
+            AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+            if (appEl) {
+                AXUIElementSetMessagingTimeout(appEl, 0.25f);
+                CFTypeRef winsVal = NULL;
+                if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsVal) == kAXErrorSuccess && winsVal) {
+                    if (CFGetTypeID(winsVal) == CFArrayGetTypeID()) {
+                        CFArrayRef arr = (CFArrayRef)winsVal;
+                        CFIndex n = MIN(CFArrayGetCount(arr), (CFIndex)32);
+                        for (CFIndex i = 0; i < n; ++i) {
+                            AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                            CGWindowID wid = DKWindowIDFromAXWindow(w);
+                            if (wid == kCGNullWindowID || !onScreenBounds[@(wid)] || itemsByWID[@(wid)]) continue;
+                            if (DKAXCopyBool(w, kAXMinimizedAttribute) || DKAXCopyBool(w, CFSTR("AXFullScreen"))) continue;
+                            NSString *role = DKAXCopyString(w, kAXRoleAttribute);
+                            NSString *subrole = DKAXCopyString(w, kAXSubroleAttribute);
+                            if ([role isEqualToString:(__bridge NSString *)kAXSheetRole] ||
+                                !DKIsMinimizableAXSubrole(subrole) ||
+                                DKAXCopyBool(w, kAXModalAttribute) ||
+                                DKAXWindowHasAttachedSheet(w)) {
+                                continue;
+                            }
+                            AXUIElementRef minBtn = DKAXCopyMinimizeButtonForWindow(w);
+                            BOOL enabled = minBtn ? DKAXCopyBoolDefault(minBtn, kAXEnabledAttribute, YES) : NO;
+                            if (minBtn) CFRelease(minBtn);
+                            if (!enabled) continue;
+
+                            DKBatchMinimizeItem *it = [[DKBatchMinimizeItem alloc] init];
+                            it.wid = wid;
+                            it.title = DKAXCopyString(w, kAXTitleAttribute) ?: (app.localizedName ?: @"Window");
+                            it.srcRectQ = NSRectToCGRect(onScreenBounds[@(wid)].rectValue);
+                            it.axWindow = (__bridge id)w;
+                            itemsByWID[@(wid)] = it;
+                        }
+                    }
+                    CFRelease(winsVal);
+                }
+                CFRelease(appEl);
+            }
+        }
+
+        // Order: primaryWID first, then front-to-back CGWindowList z-order
+        NSMutableArray<DKBatchMinimizeItem *> *items = [NSMutableArray array];
+        if (primaryWID != kCGNullWindowID && itemsByWID[@(primaryWID)]) {
+            [items addObject:itemsByWID[@(primaryWID)]];
+        }
+        for (NSNumber *wn in zOrderWIDs) {
+            if ((CGWindowID)wn.unsignedIntValue == primaryWID) continue;
+            DKBatchMinimizeItem *it = itemsByWID[wn];
+            if (it) [items addObject:it];
+        }
+        if (items.count == 0) return;
+
+        // If only 1 eligible window exists, delegate to the standard fast single-window path!
+        if (items.count == 1) {
+            DKBatchMinimizeItem *only = items.firstObject;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [s minimizeWindowWithID:only.wid
+                                    pid:pid
+                                  title:only.title
+                           fallbackRect:only.srcRectQ
+                              shiftHeld:shiftHeld
+                            controlHeld:controlHeld
+                             optionHeld:NO
+                            commandHeld:NO];
+            });
+            return;
+        }
+
+        // 3. Mark all windows in-flight and capture snapshots + textures + ONE scoped stage in parallel
+        NSMutableArray<NSNumber *> *allWIDs = [NSMutableArray arrayWithCapacity:items.count];
+        CGRect unionRectQ = CGRectNull;
+        for (DKBatchMinimizeItem *it in items) {
+            [s markWindowID:it.wid inFlight:YES];
+            [allWIDs addObject:@(it.wid)];
+            unionRectQ = CGRectIsNull(unionRectQ) ? it.srcRectQ : CGRectUnion(unionRectQ, it.srcRectQ);
+        }
+
+        __block DKMinimizeStage *stage = nil;
+        dispatch_group_t prepGrp = dispatch_group_create();
+        dispatch_queue_t concQ = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+
+        if ([DKMinimizeStage isAvailable]) {
+            dispatch_group_async(prepGrp, concQ, ^{
+                stage = [DKMinimizeStage captureExcludingWindowIDs:allWIDs
+                                                      excludedRect:unionRectQ
+                                                      dockWindowID:dockWID
+                                                     dockPatchRect:dockRectQ];
+            });
+        }
+        for (DKBatchMinimizeItem *it in items) {
+            dispatch_group_async(prepGrp, concQ, ^{
+                CGImageRef cg = [DKGenieOverlayController copyWindowSnapshotForWindowID:it.wid];
+                if (cg) {
+                    it.snapshotCG = cg;
+                    it.srcRectQ = DKReconcileRectWithSnapshot(it.srcRectQ, cg, screenScale);
+                    it.preparedTexture = [s.genieOverlay prepareTextureFromCGImage:cg];
+                }
+            });
+        }
+        dispatch_group_wait(prepGrp, DISPATCH_TIME_FOREVER);
+
+        DKBatchMinimizeState *state = [[DKBatchMinimizeState alloc] init];
+        state.items = items;
+        state.stage = stage;
+        dispatch_semaphore_t stageDoneSignal = stage ? dispatch_semaphore_create(0) : nil;
+        state.stageDoneSignal = stageDoneSignal;
+        dispatch_semaphore_t firstFrame = dispatch_semaphore_create(0);
+
+        __block double resolvedDurMs = DK_MINIMIZE_EFFECT_DURATION_MS;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKOrientation orient = [s.delegate respondsToSelector:@selector(windowMinimizeManagerDockOrientation:)]
+                ? [s.delegate windowMinimizeManagerDockOrientation:s]
+                : DKOrientationBottom;
+            DKMinimizeEffect effect = [s.delegate respondsToSelector:@selector(windowMinimizeManagerEffect:)]
+                ? [s.delegate windowMinimizeManagerEffect:s]
+                : DKMinimizeEffectGenie;
+            // Preserve exact DKResolveMinimizeDurationForEffectMs contract (optionHeld=NO, commandHeld=NO)
+            double durMs = DKResolveMinimizeDurationForEffectMs(effect, shiftHeld, controlHeld, NO, NO);
+            resolvedDurMs = durMs;
+
+            NSMutableArray<DKGenieAnimationSpec *> *specs = [NSMutableArray arrayWithCapacity:items.count];
+            for (DKBatchMinimizeItem *it in items) {
+                DKMinimizedWindowEntry *entry = [[DKMinimizedWindowEntry alloc] init];
+                entry.windowID = it.wid;
+                entry.ownerPID = pid;
+                entry.bundleIdentifier = app.bundleIdentifier ?: @"";
+                entry.appName = app.localizedName ?: @"App";
+                entry.windowTitle = it.title ?: entry.appName;
+                entry.originalQuartzRect = it.srcRectQ;
+                if (it.snapshotCG) {
+                    entry.thumbnailImage = [[NSImage alloc] initWithCGImage:it.snapshotCG size:it.srcRectQ.size];
+                }
+                entry.appIcon = app.icon;
+                entry.hiddenByAppHide = NO;
+                entry.hiddenByOffscreenPark = (stage == nil);
+                entry.minimizedByAX = (stage != nil);
+                entry.pendingAXMinimize = (stage != nil);
+                entry.animating = YES;
+                it.entry = entry;
+                [s.entries addObject:entry];
+
+                if ([s.delegate respondsToSelector:@selector(windowMinimizeManager:didAddEntry:animated:)]) {
+                    [s.delegate windowMinimizeManager:s didAddEntry:entry animated:YES];
+                }
+
+                BOOL minToApp = [s.delegate respondsToSelector:@selector(windowMinimizeManager:minimizesIntoAppTileForEntry:)]
+                    ? [s.delegate windowMinimizeManager:s minimizesIntoAppTileForEntry:entry]
+                    : ([s.delegate respondsToSelector:@selector(windowMinimizeManagerMinimizeToApp:)]
+                       ? [s.delegate windowMinimizeManagerMinimizeToApp:s]
+                       : NO);
+
+                if (it.preparedTexture || it.snapshotCG) {
+                    DKGenieAnimationSpec *spec = [[DKGenieAnimationSpec alloc] init];
+                    spec.preparedTexture = it.preparedTexture;
+                    spec.windowImage = it.preparedTexture ? NULL : it.snapshotCG;
+                    spec.srcRectQuartz = it.srcRectQ;
+                    spec.dstRectProvider = ^CGRect{
+                        __strong typeof(weakSelf) ss = weakSelf;
+                        if (!ss || ![ss.delegate respondsToSelector:@selector(windowMinimizeManager:targetQuartzRectForEntry:)]) {
+                            return CGRectZero;
+                        }
+                        return [ss.delegate windowMinimizeManager:ss targetQuartzRectForEntry:entry];
+                    };
+                    spec.orientation = orient;
+                    spec.effect = effect;
+                    spec.minimizing = YES;
+                    spec.fadeOutAtEnd = minToApp;
+                    spec.durationMs = durMs;
+                    spec.onProgress = ^(float progress) {
+                        __strong typeof(weakSelf) ss = weakSelf;
+                        if (ss && [ss.delegate respondsToSelector:@selector(windowMinimizeManager:didUpdateAnimationProgress:forWindowID:)]) {
+                            [ss.delegate windowMinimizeManager:ss didUpdateAnimationProgress:progress forWindowID:it.wid];
+                        }
+                    };
+                    spec.completion = ^{
+                        it.overlayDone = YES;
+                        [weakSelf maybeFinishBatchMinimize:state];
+                    };
+                    [specs addObject:spec];
+                } else {
+                    it.overlayDone = YES;
+                }
+            }
+
+            if (specs.count == 0) {
+                if (stage) {
+                    [stage present];
+                    [s.liveStages addObject:stage];
+                }
+                dispatch_semaphore_signal(firstFrame);
+                [s maybeFinishBatchMinimize:state];
+                return;
+            }
+            [s.genieOverlay playBatchAnimations:specs onFirstFrame:^{
+                if (stage && !state.finished) {
+                    [stage present];
+                    [s.liveStages addObject:stage];
+                }
+                dispatch_semaphore_signal(firstFrame);
+            }];
+        });
+
+        dispatch_semaphore_wait(firstFrame, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)));
+
+        // 4. Behind the presented stage, minimize all target windows simultaneously via AXMinimized
+        //    (or park off-screen if stage capture wasn't available).
+        for (DKBatchMinimizeItem *it in items) {
+            if (stage && it.axWindow) {
+                AXUIElementRef axWin = (__bridge AXUIElementRef)it.axWindow;
+                AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute, kCFBooleanTrue);
+            } else {
+                CGPoint actualPark = CGPointZero;
+                BOOL parkedOK = [s parkWindowOffscreenWithID:it.wid pid:pid origRect:it.srcRectQ outActualParkPoint:&actualPark];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (parkedOK && it.entry) {
+                        it.entry.hiddenByOffscreenPark = YES;
+                        it.entry.minimizedByAX = NO;
+                        it.entry.parkedQuartzPoint = actualPark;
+                        it.entry.parkedAt = CACurrentMediaTime();
+                    }
+                });
+            }
+        }
+
+        if (stage) {
+            // Poll until all windows have finished leaving the on-screen CGWindowList (bounded budget)
+            CFTimeInterval waitBudget = MIN(5.0, MAX(1.2, (resolvedDurMs / 1000.0) + 0.65));
+            CFTimeInterval deadline = CACurrentMediaTime() + waitBudget;
+            while (CACurrentMediaTime() < deadline) {
+                BOOL anyOnScreen = NO;
+                CFArrayRef cur = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                                                            kCGNullWindowID);
+                if (cur) {
+                    NSMutableSet<NSNumber *> *curSet = [NSMutableSet set];
+                    for (NSDictionary *w in (__bridge NSArray<NSDictionary *> *)cur) {
+                        NSNumber *wn = w[(id)kCGWindowNumber];
+                        if (wn) [curSet addObject:wn];
+                    }
+                    CFRelease(cur);
+                    for (DKBatchMinimizeItem *it in items) {
+                        if ([curSet containsObject:@(it.wid)]) {
+                            anyOnScreen = YES;
+                            break;
+                        }
+                    }
+                }
+                if (!anyOnScreen) break;
+                usleep(25000);
+            }
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            state.stockDone = YES;
+            if (!stage) {
+                [s persistParkedWindowsRecovery];
+            }
+            [s maybeFinishBatchMinimize:state];
+        });
+
+        if (stageDoneSignal) {
+            dispatch_semaphore_wait(stageDoneSignal, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)));
+        }
+    });
+    return YES;
+}
+
 - (void)fillDockInfoForRequest:(DKMinimizeRequest *)req {
     req.dockWindowID = kCGNullWindowID;
     req.dockRectQ = CGRectZero;
@@ -2654,6 +3159,7 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
         entry.parkedQuartzPoint = parkPoint;
         entry.parkedAt = CACurrentMediaTime();
         [self persistParkedWindowsRecovery];
+        [self syncParkedFocusObserversOnMain];
         if (!entry.animating) {
             [self markWindowID:req.wid inFlight:NO];
         }
@@ -3733,6 +4239,18 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
             }
             CFRelease(winsVal);
         }
+        // Belt-and-suspenders Cmd+~ check: if AXFocusedWindow landed on a Cove off-screen parked window,
+        // auto-restore it back to its original frame so keyboard focus is never trapped off-screen.
+        if (parked.count > 0) {
+            CFTypeRef focusedVal = NULL;
+            if (AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &focusedVal) == kAXErrorSuccess && focusedVal) {
+                CGWindowID fwid = DKWindowIDFromAXWindow((AXUIElementRef)focusedVal);
+                CFRelease(focusedVal);
+                if (fwid != kCGNullWindowID && [parked containsObject:@(fwid)]) {
+                    [self handleFocusedWindowChangedForPID:pid focusedWindowID:fwid];
+                }
+            }
+        }
         CFRelease(appEl);
     }
 
@@ -3831,6 +4349,7 @@ static CGImageRef _Nullable DKCreateFallbackWindowSnapshot(CGRect srcRect, NSIma
             [self.delegate windowMinimizeManager:self didAddEntry:entry animated:YES];
         }
     }
+    [self syncParkedFocusObserversOnMain];
 }
 
 #pragma mark - Queries

@@ -81,6 +81,17 @@ NS_ASSUME_NONNULL_BEGIN
                        optionHeld:(BOOL)optionHeld
                       commandHeld:(BOOL)commandHeld;
 
+// Synchronized Batch Minimize All (Option+Click yellow button & Opt+Cmd+M):
+// captures all visible standard windows of `pid` on the current Space, presents one scoped
+// DKMinimizeStage covering their display union, and plays all Genie/Scale/Suck funnels simultaneously.
+- (BOOL)minimizeAllWindowsForPID:(pid_t)pid
+                 primaryWindowID:(CGWindowID)primaryWID
+                       shiftHeld:(BOOL)shiftHeld
+                     controlHeld:(BOOL)controlHeld;
+
+// Handles Cmd+~ / external AX focus landing on a Cove off-screen parked window by auto-restoring it.
+- (void)handleFocusedWindowChangedForPID:(pid_t)pid focusedWindowID:(CGWindowID)focusedWID;
+
 // In-process minimize for Cove's own NSWindow instances (e.g. Cove Settings) without touching stock Dock.app
 - (BOOL)minimizeInProcessWindow:(NSWindow *)window
                       shiftHeld:(BOOL)shiftHeld
@@ -105,6 +116,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (NSArray<DKMinimizedWindowEntry *> *)entriesForPID:(pid_t)pid;
 - (nullable DKMinimizedWindowEntry *)entryForWindowID:(CGWindowID)windowID;
+- (NSSet<NSNumber *> *)snapshotParkedWindowIDs;
 - (BOOL)hasVisibleUnminimizedWindowForPID:(pid_t)pid;
 
 // Pure geometry helper for safe outer-corner off-screen parking (multi-monitor aware, unit-testable)
