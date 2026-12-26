@@ -762,6 +762,7 @@
     [self syncWeatherWidgetState];
     [self syncBezelHUDMonitorState];
     [self syncPrivacyShieldState];
+    [self syncStockDockSuppressionState];
     [self retargetDisplayLinkForScreen:[self targetScreen]];
     [self.model refreshRecentsVisibilityAnimated:YES];
     [self applyLiveBadgesAndLayout:NO];

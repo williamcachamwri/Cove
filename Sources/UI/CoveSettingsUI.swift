@@ -308,6 +308,7 @@ private enum CoveSearchCatalog {
         .init(tab: .behavior, section: "Dock Tools", title: "Open Folder Stacks on Hover", keywords: ["downloads", "stack", "fan", "grid", "quicklook", "hover"]),
         .init(tab: .behavior, section: "Window Minimize", title: "Minimize Effect", keywords: ["genie", "scale", "suck", "metal", "animation"]),
         .init(tab: .behavior, section: "Window Minimize", title: "Minimize Windows into App Icon", keywords: ["fold", "collapse"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Completely Suppress macOS Dock", keywords: ["suppress", "block", "hide", "stock", "apple", "dock.app", "background", "opt+cmd+d"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Automatically Hide and Show Cove", keywords: ["autohide", "edge"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Auto-Hide in Fullscreen", keywords: ["fullscreen", "video", "game", "hide"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Launch Cove at Login", keywords: ["launchd", "login", "startup", "boot", "launch agent"]),
@@ -443,6 +444,7 @@ final class CoveSettingsStore: ObservableObject {
 
     @Published var minimizeEffect: Int = 0
     @Published var minimizeToApp: Bool = false
+    @Published var suppressStockDock: Bool = true
     @Published var autohide: Bool = false
     @Published var hideInFullscreen: Bool = true
     @Published var launchAtLogin: Bool = false
@@ -589,6 +591,7 @@ final class CoveSettingsStore: ObservableObject {
                 : Int(DKAppGroupOpenStyleGlassGrid.rawValue)
             minimizeEffect = Int(p.minimizeEffect.rawValue)
             minimizeToApp = p.minimizeToApplication
+            suppressStockDock = p.suppressStockDock
             autohide = p.autohide
             hideInFullscreen = p.hideInFullscreen
             launchAtLogin = DKPreferences.isLaunchAtLoginEnabled()
@@ -916,6 +919,7 @@ final class CoveSettingsStore: ObservableObject {
         p.appGroupStyle = DKAppGroupOpenStyle(rawValue: UInt32(appGroupStyle))
         p.minimizeEffect = DKMinimizeEffect(rawValue: UInt32(minimizeEffect))
         p.minimizeToApplication = minimizeToApp
+        p.suppressStockDock = suppressStockDock
         p.autohide = autohide
         p.hideInFullscreen = hideInFullscreen
         p.autohideDelay = Float(autohideDelay)
@@ -3967,6 +3971,15 @@ struct CovePreferencesView: View {
             }
 
             Section("Autohide & Motion") {
+                CoveSettingRow(
+                    title: "Completely Suppress macOS Dock",
+                    description: "Keeps Apple's Dock permanently hidden (blocking edge hover, fullscreen dig, drags, and ⌥⌘D) while Dock.app stays alive in the background for Spaces, Mission Control, Cmd+Tab, and badges. Restores automatically on quit or crash."
+                ) {
+                    Toggle("", isOn: $store.suppressStockDock)
+                        .labelsHidden()
+                        .onChange(of: store.suppressStockDock) { _, _ in store.applyAndSave() }
+                }
+
                 CoveSettingRow(title: "Automatically Hide and Show Cove") {
                     Toggle("", isOn: $store.autohide)
                         .labelsHidden()

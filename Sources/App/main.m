@@ -232,6 +232,9 @@ static NSArray<NSURL *> *DKAutomationURLsFromArguments(NSArray<NSString *> *args
     self.controller.onRequestOpenOnboarding = ^{
         [weakSelf showOnboardingWindow];
     };
+    if (allowSecondary) {
+        self.controller.stockDockSuppressor.applyLiveSystemActions = NO;
+    }
     [self.controller start];
     [DKSparkleUpdater.sharedUpdater startUpdaterIfNeeded];
     [NSDistributedNotificationCenter.defaultCenter addObserver:self

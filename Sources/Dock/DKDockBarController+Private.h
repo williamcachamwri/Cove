@@ -90,6 +90,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, strong, readwrite) DKSystemHUDMonitor *systemHUDMonitor;
 @property (nonatomic, strong, readwrite) DKBezelHUDLayer *bezelHUDLayer;
 @property (nonatomic, strong, readwrite) DKWindowMinimizeManager *windowMinimizeManager;
+@property (nonatomic, strong, readwrite) DKStockDockSuppressor *stockDockSuppressor;
 @property (nonatomic, strong, readwrite) NSPanel *dockWindow;
 @property (nonatomic, strong) DKDockHostView *hostView;
 @property (nonatomic, strong, readwrite) DKGlassFloorView *floorView;

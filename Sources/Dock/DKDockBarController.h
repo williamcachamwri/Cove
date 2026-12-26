@@ -20,6 +20,7 @@
 #import "DKSystemHUDMonitor.h"
 #import "DKBezelHUDLayer.h"
 #import "DKWindowMinimizeManager.h"
+#import "DKStockDockSuppressor.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -53,6 +54,7 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
 @property (nonatomic, strong, readonly) DKSystemHUDMonitor *systemHUDMonitor;
 @property (nonatomic, strong, readonly) DKBezelHUDLayer *bezelHUDLayer;
 @property (nonatomic, strong, readonly) DKWindowMinimizeManager *windowMinimizeManager;
+@property (nonatomic, strong, readonly) DKStockDockSuppressor *stockDockSuppressor;
 @property (nonatomic, strong, readonly) NSPanel *dockWindow;
 @property (nonatomic, strong, readonly) DKGlassFloorView *floorView;
 @property (nonatomic, readonly, getter=isMagnificationFrozen) BOOL magnificationFrozen;
@@ -107,6 +109,7 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop;
 @property (nonatomic, readonly, getter=isPrivacyShieldActive) BOOL privacyShieldActive;
 + (BOOL)isScreenCurrentlyBeingShared;
 - (void)syncPrivacyShieldState;
+- (void)syncStockDockSuppressionState;
 - (BOOL)switchToDockProfileNamed:(NSString *)name;
 - (BOOL)handleCoveURL:(NSURL *)url;
 

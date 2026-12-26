@@ -1,4 +1,5 @@
 #import "DKPreferences.h"
+#import "DKStockDockSuppressor.h"
 #import <unistd.h>
 
 NSString * const DKPreferencesDomain = @"com.william.cove";
@@ -183,6 +184,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
         _largeSize = 96.0f;
         _magnification = YES;
         _autohide = NO;
+        _suppressStockDock = YES;
         _hideInFullscreen = YES;
         _autohideDelay = 0.2f;
         _autohideTimeModifier = 1.0f;
@@ -283,6 +285,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     }
     if ([d objectForKey:@"magnification"]) self.magnification = [d boolForKey:@"magnification"];
     if ([d objectForKey:@"autohide"]) self.autohide = [d boolForKey:@"autohide"];
+    if ([d objectForKey:@"suppress-stock-dock"]) self.suppressStockDock = [d boolForKey:@"suppress-stock-dock"];
     if ([d objectForKey:@"hide-in-fullscreen"]) self.hideInFullscreen = [d boolForKey:@"hide-in-fullscreen"];
     if ([d objectForKey:@"autohide-delay"]) self.autohideDelay = fmaxf(0.0f, [d floatForKey:@"autohide-delay"]);
     if ([d objectForKey:@"autohide-time-modifier"]) self.autohideTimeModifier = fmaxf(0.0f, [d floatForKey:@"autohide-time-modifier"]);
@@ -431,6 +434,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     [d setFloat:self.largeSize forKey:@"largesize"];
     [d setBool:self.magnification forKey:@"magnification"];
     [d setBool:self.autohide forKey:@"autohide"];
+    [d setBool:self.suppressStockDock forKey:@"suppress-stock-dock"];
     [d setBool:self.hideInFullscreen forKey:@"hide-in-fullscreen"];
     [d setFloat:self.autohideDelay forKey:@"autohide-delay"];
     [d setFloat:self.autohideTimeModifier forKey:@"autohide-time-modifier"];
@@ -549,7 +553,21 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
 
 - (BOOL)importFromSystemDockReplacingLayout:(BOOL)replaceLayout {
     NSDictionary<NSString *, id> *sys = [NSUserDefaults.standardUserDefaults persistentDomainForName:@"com.apple.dock"];
-    return sys ? [self importDockDictionary:sys replacingLayout:replaceLayout] : NO;
+    if (!sys) return NO;
+    // If Cove is currently suppressing stock Dock.app, overlay original backed-up autohide values
+    // so "Import from macOS Dock" never imports Cove's extreme 1,000,000s suppression sentinels.
+    if ([DKStockDockSuppressor isPreferenceDictionarySuppressedByCove:sys]) {
+        NSMutableDictionary<NSString *, id> *merged = [sys mutableCopy];
+        for (NSString *k in [DKStockDockSuppressor managedDockPreferenceKeys]) {
+            [merged removeObjectForKey:k];
+        }
+        NSDictionary<NSString *, id> *orig = [DKStockDockSuppressor loadOriginalBackupValuesAtPath:[DKStockDockSuppressor defaultBackupFilePath]];
+        if (orig) {
+            [merged addEntriesFromDictionary:orig];
+        }
+        sys = merged;
+    }
+    return [self importDockDictionary:sys replacingLayout:replaceLayout];
 }
 
 + (NSString *)labelForRecentsListType:(NSInteger)type {
@@ -591,14 +609,21 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     if ([sys[@"magnification"] isKindOfClass:[NSNumber class]]) {
         self.magnification = [sys[@"magnification"] boolValue];
     }
-    if ([sys[@"autohide"] isKindOfClass:[NSNumber class]]) {
+    BOOL sysSuppressedByCove = [DKStockDockSuppressor isPreferenceDictionarySuppressedByCove:sys];
+    if (!sysSuppressedByCove && [sys[@"autohide"] isKindOfClass:[NSNumber class]]) {
         self.autohide = [sys[@"autohide"] boolValue];
     }
     if ([sys[@"autohide-delay"] isKindOfClass:[NSNumber class]]) {
-        self.autohideDelay = fmaxf(0.0f, [sys[@"autohide-delay"] floatValue]);
+        float delayVal = [sys[@"autohide-delay"] floatValue];
+        if (isfinite(delayVal) && delayVal >= 0.0f && delayVal <= 10.0f) {
+            self.autohideDelay = delayVal;
+        }
     }
     if ([sys[@"autohide-time-modifier"] isKindOfClass:[NSNumber class]]) {
-        self.autohideTimeModifier = fmaxf(0.0f, [sys[@"autohide-time-modifier"] floatValue]);
+        float modVal = [sys[@"autohide-time-modifier"] floatValue];
+        if (isfinite(modVal) && modVal >= 0.0f && modVal <= 10.0f) {
+            self.autohideTimeModifier = modVal;
+        }
     }
     if ([sys[@"mineffect"] isKindOfClass:[NSString class]]) {
         NSString *eff = sys[@"mineffect"];

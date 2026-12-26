@@ -2046,7 +2046,7 @@ struct CoveOnboardingView: View {
                     privacyPromise(
                         symbol: "hand.tap",
                         title: "SIP Stays Enabled",
-                        detail: "No code injection, no Dock process patching, and no writes to com.apple.dock."
+                        detail: "No code injection, no Dock binary patching; Dock.app stays alive in the background for Spaces & Mission Control."
                     )
                     privacyPromise(
                         symbol: "lock.shield",
@@ -2301,7 +2301,7 @@ struct CoveOnboardingView: View {
                     .font(.system(size: CoveOnboardingType.display, weight: .bold))
                     .tracking(CoveOnboardingType.displayTracking)
                     .foregroundStyle(CoveGlassInk.primary)
-                Text("Toggle macOS built-in Dock Auto-Hide once so Cove sits cleanly along your chosen edge without overlapping Apple's Dock.")
+                Text("Cove automatically suppresses Apple's Dock bar while keeping Dock.app alive in the background for Spaces, Mission Control, and Cmd+Tab — restoring everything automatically when you quit.")
                     .font(.system(size: CoveOnboardingType.lede))
                     .foregroundStyle(CoveGlassInk.body)
                     .lineSpacing(4)
@@ -2328,9 +2328,9 @@ struct CoveOnboardingView: View {
                 Divider().overlay(CoveGlassInk.hairline)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    stepBullet("1", "Open System Settings → Desktop & Dock.")
-                    stepBullet("2", "Turn on \"Automatically hide and show the Dock\".")
-                    stepBullet("3", "Cove handles apps, Genie minimize, Mini Player, and Messages.")
+                    stepBullet("1", "Apple's Dock bar is blocked automatically while Cove runs (hover, drag, fullscreen dig & ⌥⌘D).")
+                    stepBullet("2", "Dock.app stays alive in the background so Spaces, Mission Control & badges work normally.")
+                    stepBullet("3", "Quitting Cove (or even a crash) restores your original macOS Dock settings automatically.")
                 }
 
                 Button {

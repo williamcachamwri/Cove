@@ -668,6 +668,7 @@ typedef struct {
 
 @interface DKWindowMinimizeManager () {
     _Atomic(BOOL) _tapActive;
+    _Atomic(BOOL) _suppressStockDockShortcutsAtomic;
     os_unfair_lock _tapLock;
     os_unfair_lock _cacheLock;
     os_unfair_lock _recoveryLock;
@@ -749,8 +750,17 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         _cacheLock = OS_UNFAIR_LOCK_INIT;
         _recoveryLock = OS_UNFAIR_LOCK_INIT;
         atomic_init(&_tapActive, NO);
+        atomic_init(&_suppressStockDockShortcutsAtomic, NO);
     }
     return self;
+}
+
+- (BOOL)suppressStockDockShortcuts {
+    return atomic_load(&_suppressStockDockShortcutsAtomic);
+}
+
+- (void)setSuppressStockDockShortcuts:(BOOL)suppress {
+    atomic_store(&_suppressStockDockShortcutsAtomic, suppress);
 }
 
 - (id)overlayController {
@@ -1121,13 +1131,35 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
 - (BOOL)handleTappedKeyEvent:(CGEventRef)event {
     if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0) return NO;
     int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-    if (keycode != kVK_ANSI_M) return NO;
-
     CGEventFlags flags = CGEventGetFlags(event);
     BOOL cmd = (flags & kCGEventFlagMaskCommand) != 0;
     BOOL opt = (flags & kCGEventFlagMaskAlternate) != 0;
     BOOL ctrl = (flags & kCGEventFlagMaskControl) != 0;
     BOOL shift = (flags & kCGEventFlagMaskShift) != 0;
+
+    if (atomic_load(&_suppressStockDockShortcutsAtomic)) {
+        // Intercept Option+Cmd+D (Toggle macOS Dock Hiding) so stock Dock.app never unhides;
+        // redirect cleanly to toggle Cove's own Auto-Hide instead.
+        if (keycode == kVK_ANSI_D && cmd && opt && !ctrl && !shift) {
+            void (^cb)(void) = self.onInterceptToggleDockAutoHide;
+            if (cb) {
+                dispatch_async(dispatch_get_main_queue(), cb);
+            }
+            return YES;
+        }
+        // Intercept Control+F3 (Move Focus to Dock) so stock Dock.app never wakes/reveals;
+        // redirect cleanly to focus Cove via keyboard instead.
+        if (keycode == kVK_F3 && ctrl && !cmd && !opt && !shift) {
+            void (^cb)(void) = self.onInterceptFocusDockWithKeyboard;
+            if (cb) {
+                dispatch_async(dispatch_get_main_queue(), cb);
+            }
+            return YES;
+        }
+    }
+
+    if (keycode != kVK_ANSI_M) return NO;
+
     // Intercept standard Cmd+M (single window) AND Opt+Cmd+M (synchronized batch minimize all;
     // Shift+Opt+Cmd+M optional slow-mo). Reserve other modified shortcuts for the foreground app.
     if (!cmd || ctrl) return NO;

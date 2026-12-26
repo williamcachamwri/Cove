@@ -33,6 +33,7 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) float largeSize;
 @property (nonatomic, assign) BOOL magnification;
 @property (nonatomic, assign) BOOL autohide;
+@property (nonatomic, assign) BOOL suppressStockDock;       // Extreme suppression of stock macOS Dock.app bar while Cove runs (default YES)
 @property (nonatomic, assign) BOOL hideInFullscreen;        // Auto-hide Cove whenever an app/video fills the screen (default YES)
 @property (nonatomic, assign) float autohideDelay;        // default 0.2s
 @property (nonatomic, assign) float autohideTimeModifier; // default 1.0 (maps to autoHideSpeed ~60ms)

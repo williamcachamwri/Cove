@@ -329,6 +329,17 @@
         _systemHUDMonitor.delegate = self;
         _windowMinimizeManager = [[DKWindowMinimizeManager alloc] init];
         _windowMinimizeManager.delegate = self;
+        _windowMinimizeManager.onInterceptToggleDockAutoHide = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s toggleAutoHide];
+        };
+        _windowMinimizeManager.onInterceptFocusDockWithKeyboard = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s focusDockWithKeyboard];
+        };
+        _stockDockSuppressor = [[DKStockDockSuppressor alloc] initWithDockDomain:@"com.apple.dock"
+                                                                  backupFilePath:[DKStockDockSuppressor defaultBackupFilePath]
+                                                          applyLiveSystemActions:model.observeSystem];
         _miniPlayerLayer = [[DKMiniPlayerLayer alloc] init];
         _miniPlayerLayer.hidden = YES;
         _miniPlayerLayer.zPosition = 2.0;
@@ -680,6 +691,22 @@
     [self applyPrivacyShieldActive:shouldBeActive];
 }
 
+- (void)syncStockDockSuppressionState {
+    BOOL want = self.model.observeSystem &&
+                self.stockDockSuppressor.applyLiveSystemActions &&
+                self.model.preferences.suppressStockDock;
+    self.windowMinimizeManager.suppressStockDockShortcuts = want;
+    if (want) {
+        if (!self.stockDockSuppressor.isSuppressing) {
+            [self.stockDockSuppressor startSuppressing];
+        } else {
+            [self.stockDockSuppressor verifyAndReassertIfNeeded];
+        }
+    } else if (self.stockDockSuppressor.isSuppressing) {
+        [self.stockDockSuppressor stopSuppressingAndRestore];
+    }
+}
+
 - (void)applyPrivacyShieldActive:(BOOL)active {
     BOOL changed = (self.privacyShieldActive != active) ||
                    (self.messagesPillLayer.privacyShieldActive != active) ||
@@ -826,6 +853,7 @@
     [self syncWeatherWidgetState];
     [self syncBezelHUDMonitorState];
     [self syncPrivacyShieldState];
+    [self syncStockDockSuppressionState];
     [self syncTileSublayers];
     [self syncFolderProgressSubscribers];
     [self relayoutImmediate];
@@ -1045,6 +1073,7 @@
     [self.messagesMonitor stopMonitoring];
     [self.systemHUDMonitor stop];
     [self.windowMinimizeManager stop];
+    [self.stockDockSuppressor stopSuppressingAndRestore];
     [self.systemObserver stop];
     [self stopAllFolderProgressSubscribers];
     [self.model stop];
@@ -1077,6 +1106,7 @@
     [self.model setLiveClockPaused:YES];
     self.systemObserver.paused = YES;
     self.weatherMonitor.paused = YES;
+    self.stockDockSuppressor.paused = YES;
     [self.systemHUDMonitor pauseForSleepOrLock];
     [self.bezelHUDDismissTimer invalidate];
     self.bezelHUDDismissTimer = nil;
@@ -1131,6 +1161,8 @@
         }
         [s syncFolderProgressSubscribers];
         [s syncPrivacyShieldState];
+        s.stockDockSuppressor.paused = NO;
+        [s.stockDockSuppressor verifyAndReassertIfNeeded];
         [s screenOrAppearanceChanged:nil];
         [s syncMiniPlayerVisualTimer];
     });
@@ -1141,6 +1173,7 @@
     if (self.preferredScreen && ![NSScreen.screens containsObject:self.preferredScreen]) {
         self.preferredScreen = nil;
     }
+    [self.stockDockSuppressor verifyAndReassertIfNeeded];
     BOOL dark = [self isDarkAppearance];
     BOOL floorDark = self.floorView.usesNativeGlassEffectView
         ? [DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceMonitor.sharedMonitor.style darkDock:dark]

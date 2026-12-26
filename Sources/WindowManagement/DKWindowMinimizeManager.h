@@ -68,6 +68,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, weak, nullable) id<DKWindowMinimizeManagerDelegate> delegate;
 @property (nonatomic, readonly, getter=isRunning) BOOL running;
 @property (nonatomic, readonly, getter=isEventTapActive) BOOL eventTapActive;
+@property (nonatomic, assign) BOOL suppressStockDockShortcuts;
+@property (nonatomic, copy, nullable) void (^onInterceptToggleDockAutoHide)(void);
+@property (nonatomic, copy, nullable) void (^onInterceptFocusDockWithKeyboard)(void);
 
 - (void)start;
 - (void)stop;
