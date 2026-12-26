@@ -14,6 +14,8 @@
 #import "DKMessagesMonitor.h"
 #import "DKSystemHUDMonitor.h"
 #import "DKDropShelfController.h"
+#import "DKStockDockSuppressor.h"
+#import "DKPreferences.h"
 
 // Private white-box declarations for focused regression testing without changing any public headers.
 @interface DKWindowMinimizeManager (HardeningTest)
@@ -720,6 +722,172 @@ static void testDropShelfOfflineActions(void) {
     printf("  Drop Shelf 2.0 offline ZIP archive & PDFKit merge tests passed\n");
 }
 
+static void testStockDockExtremeSuppressionAndWatchdog(void) {
+    NSString *uuid = NSUUID.UUID.UUIDString;
+    NSString *domain = [NSString stringWithFormat:@"com.william.cove.test.stockdock.%@", uuid];
+    CFStringRef domainRef = (__bridge CFStringRef)domain;
+    NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                        [NSString stringWithFormat:@"cove-sd-test-%@", uuid]];
+    [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *backupPath = [tmpDir stringByAppendingPathComponent:@"stock_dock_backup.plist"];
+
+    // Seed original user Dock preferences (only autohide=NO and autohide-delay=0.25 set; other 6 absent).
+    for (NSString *k in [DKStockDockSuppressor managedDockPreferenceKeys]) {
+        CFPreferencesSetAppValue((__bridge CFStringRef)k, NULL, domainRef);
+    }
+    CFPreferencesSetAppValue(CFSTR("autohide"), kCFBooleanFalse, domainRef);
+    CFPreferencesSetAppValue(CFSTR("autohide-delay"), (__bridge CFNumberRef)@(0.25f), domainRef);
+    CFPreferencesAppSynchronize(domainRef);
+
+    // 1. Start suppression on isolated test domain (applyLiveSystemActions=NO -> never touches real Dock.app)
+    DKStockDockSuppressor *sup = [[DKStockDockSuppressor alloc] initWithDockDomain:domain
+                                                                    backupFilePath:backupPath
+                                                            applyLiveSystemActions:NO];
+    assert([sup startSuppressing] == YES);
+    assert(sup.isSuppressing == YES);
+    assert([NSFileManager.defaultManager fileExistsAtPath:backupPath] == YES);
+
+    CFPreferencesAppSynchronize(domainRef);
+    NSMutableDictionary<NSString *, id> *suppressedDict = [NSMutableDictionary dictionary];
+    for (NSString *k in [DKStockDockSuppressor managedDockPreferenceKeys]) {
+        CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)k, domainRef);
+        assert(v != NULL);
+        suppressedDict[k] = CFBridgingRelease(v);
+    }
+    assert([suppressedDict[@"autohide"] boolValue] == YES);
+    assert([suppressedDict[@"autohide-immutable"] boolValue] == YES);
+    assert([suppressedDict[@"no-bouncing"] boolValue] == YES);
+    assert(fabsf([suppressedDict[@"autohide-delay"] floatValue] - 1000000.0f) < 1.0f);
+    assert(fabsf([suppressedDict[@"autohide-time-modifier"] floatValue] - 1000000.0f) < 1.0f);
+    assert(fabsf([suppressedDict[@"digduration-duration"] floatValue] - 1000000.0f) < 1.0f);
+    assert([suppressedDict[@"digduration-perframe"] floatValue] < 0.0f);
+    assert(fabsf([suppressedDict[@"digduration-angle"] floatValue]) < 0.001f);
+    assert([DKStockDockSuppressor isPreferenceDictionarySuppressedByCove:suppressedDict] == YES);
+
+    // 2. Guard DKPreferences import against Cove's extreme suppression sentinel values
+    DKPreferences *prefs = [[DKPreferences alloc] initWithDomain:[NSString stringWithFormat:@"com.william.cove.test.prefs.%@", uuid]];
+    prefs.autohide = NO;
+    prefs.autohideDelay = 0.2f;
+    prefs.autohideTimeModifier = 1.0f;
+    assert([prefs importDockDictionary:suppressedDict replacingLayout:NO] == YES);
+    assert(prefs.autohide == NO);
+    assert(fabsf(prefs.autohideDelay - 0.2f) < 0.001f);
+    assert(fabsf(prefs.autohideTimeModifier - 1.0f) < 0.001f);
+
+    // 3. Drift detection & re-assertion
+    assert([sup verifyAndReassertIfNeeded] == NO);
+    CFPreferencesSetAppValue(CFSTR("autohide"), kCFBooleanFalse, domainRef);
+    CFPreferencesSetAppValue(CFSTR("autohide-delay"), (__bridge CFNumberRef)@(0.1f), domainRef);
+    CFPreferencesAppSynchronize(domainRef);
+    assert([sup verifyAndReassertIfNeeded] == YES);
+    CFPreferencesAppSynchronize(domainRef);
+    id reassertedDelay = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("autohide-delay"), domainRef));
+    assert([reassertedDelay floatValue] >= 100000.0f);
+
+    // 4. Idempotent backup protection: second suppressor must NEVER overwrite backup with suppressed sentinels
+    [sup disarmCrashRestoreWatchdog];
+    DKStockDockSuppressor *sup2 = [[DKStockDockSuppressor alloc] initWithDockDomain:domain
+                                                                     backupFilePath:backupPath
+                                                             applyLiveSystemActions:NO];
+    assert([sup2 startSuppressing] == YES);
+    NSDictionary *origBackedUp = [DKStockDockSuppressor loadOriginalBackupValuesAtPath:backupPath];
+    assert(origBackedUp != nil);
+    assert([origBackedUp[@"autohide"] boolValue] == NO);
+    assert(fabsf([origBackedUp[@"autohide-delay"] floatValue] - 0.25f) < 0.001f);
+
+    // 5. Clean restore deletes originally-absent keys & restores original values
+    pid_t wdPidClean = sup2.activeWatchdogPID;
+    assert(wdPidClean > 0);
+    assert([sup2 stopSuppressingAndRestore] == YES);
+    assert(sup2.isSuppressing == NO);
+    assert(kill(wdPidClean, 0) != 0);
+    assert(![NSFileManager.defaultManager fileExistsAtPath:backupPath]);
+
+    CFPreferencesAppSynchronize(domainRef);
+    id restoredAH = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("autohide"), domainRef));
+    id restoredDelay = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("autohide-delay"), domainRef));
+    assert(restoredAH != nil && [restoredAH boolValue] == NO);
+    assert(restoredDelay != nil && fabsf([restoredDelay floatValue] - 0.25f) < 0.001f);
+    assert(CFPreferencesCopyAppValue(CFSTR("autohide-immutable"), domainRef) == NULL);
+    assert(CFPreferencesCopyAppValue(CFSTR("autohide-time-modifier"), domainRef) == NULL);
+    assert(CFPreferencesCopyAppValue(CFSTR("digduration-perframe"), domainRef) == NULL);
+    assert(CFPreferencesCopyAppValue(CFSTR("no-bouncing"), domainRef) == NULL);
+
+    // 6. Simulated SIGKILL / abrupt crash EOF: watchdog restores isolated domain automatically!
+    DKStockDockSuppressor *supCrash = [[DKStockDockSuppressor alloc] initWithDockDomain:domain
+                                                                         backupFilePath:backupPath
+                                                                 applyLiveSystemActions:NO];
+    assert([supCrash startSuppressing] == YES);
+    pid_t wpid = [supCrash simulateCrashCloseWatchdogFDForTesting];
+    assert(wpid > 0);
+    int st = 0;
+    BOOL reaped = NO;
+    for (int i = 0; i < 200; ++i) {
+        if (waitpid(wpid, &st, WNOHANG) == wpid) {
+            reaped = YES;
+            break;
+        }
+        usleep(10000);
+    }
+    assert(reaped);
+    assert(kill(wpid, 0) != 0);
+    assert(![NSFileManager.defaultManager fileExistsAtPath:backupPath]);
+    CFPreferencesAppSynchronize(domainRef);
+    id crashAH = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("autohide"), domainRef));
+    id crashDelay = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("autohide-delay"), domainRef));
+    assert(crashAH != nil && [crashAH boolValue] == NO);
+    assert(crashDelay != nil && fabsf([crashDelay floatValue] - 0.25f) < 0.001f);
+    assert(CFPreferencesCopyAppValue(CFSTR("autohide-immutable"), domainRef) == NULL);
+    assert(CFPreferencesCopyAppValue(CFSTR("digduration-perframe"), domainRef) == NULL);
+    assert(CFPreferencesCopyAppValue(CFSTR("no-bouncing"), domainRef) == NULL);
+
+    // 7. CoreDockRect visibility heuristic
+    assert([DKStockDockSuppressor isCoreDockRectVisibleOnScreen:CGRectMake(1680, 55, 0, 969)] == NO);
+    assert([DKStockDockSuppressor isCoreDockRectVisibleOnScreen:CGRectMake(0, 1050, 1680, 0)] == NO);
+    assert([DKStockDockSuppressor isCoreDockRectVisibleOnScreen:CGRectMake(200, 980, 1280, 70)] == YES);
+
+    // 8. HID EventTap shortcut interception for Opt+Cmd+D and Ctrl+F3
+    DKWindowMinimizeManager *mgr = [[DKWindowMinimizeManager alloc] init];
+    __block int toggleHits = 0;
+    __block int focusHits = 0;
+    mgr.onInterceptToggleDockAutoHide = ^{ toggleHits++; };
+    mgr.onInterceptFocusDockWithKeyboard = ^{ focusHits++; };
+
+    CGEventRef optCmdD = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kVK_ANSI_D, true);
+    CGEventSetFlags(optCmdD, kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate);
+    CGEventRef plainCmdD = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kVK_ANSI_D, true);
+    CGEventSetFlags(plainCmdD, kCGEventFlagMaskCommand);
+    CGEventRef ctrlF3 = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kVK_F3, true);
+    CGEventSetFlags(ctrlF3, kCGEventFlagMaskControl);
+
+    mgr.suppressStockDockShortcuts = NO;
+    assert([mgr handleTappedKeyEvent:optCmdD] == NO);
+    assert([mgr handleTappedKeyEvent:ctrlF3] == NO);
+
+    mgr.suppressStockDockShortcuts = YES;
+    assert([mgr handleTappedKeyEvent:plainCmdD] == NO); // never breaks app Cmd+D!
+    assert([mgr handleTappedKeyEvent:optCmdD] == YES);
+    assert([mgr handleTappedKeyEvent:ctrlF3] == YES);
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(toggleHits == 1);
+    assert(focusHits == 1);
+
+    CFRelease(optCmdD);
+    CFRelease(plainCmdD);
+    CFRelease(ctrlF3);
+
+    // Clean up temp domain plist
+    for (NSString *k in [DKStockDockSuppressor managedDockPreferenceKeys]) {
+        CFPreferencesSetAppValue((__bridge CFStringRef)k, NULL, domainRef);
+    }
+    CFPreferencesAppSynchronize(domainRef);
+    NSString *plistPath = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences"]
+                           stringByAppendingPathComponent:[domain stringByAppendingString:@".plist"]];
+    [NSFileManager.defaultManager removeItemAtPath:plistPath error:NULL];
+    [NSFileManager.defaultManager removeItemAtPath:tmpDir error:NULL];
+    printf("  Extreme Stock Dock suppression (8-key matrix, drift guard, crash EOF watchdog & Opt+Cmd+D/Ctrl+F3 tap) tests passed\n");
+}
+
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
     @autoreleasepool {
@@ -731,6 +899,7 @@ int main(int argc, const char *argv[]) {
         testMessagesDatabaseAndParser();
         testOSDUIHelperWatchdogAndDDC();
         testDropShelfOfflineActions();
+        testStockDockExtremeSuppressionAndWatchdog();
         printf("HardeningRegressionTests: ALL PASSED\n");
     }
     return 0;
