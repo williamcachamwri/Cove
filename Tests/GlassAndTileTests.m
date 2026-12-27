@@ -524,10 +524,18 @@ int main(int argc, const char *argv[]) {
             assert(oWin.isMovableByWindowBackground == YES);
             assert(oWin.contentView.mouseDownCanMoveWindow == YES);
             [CoveOnboardingBridge.shared jumpToStepForTesting:-1]; // Pure B&W Welcome aurora beat
-            for (NSInteger step = 0; step < 4; ++step) {
+            for (NSInteger step = 0; step < 5; ++step) {
                 [CoveOnboardingBridge.shared jumpToStepForTesting:step];
             }
-            printf("  SwiftUI Settings (9 tabs incl. Calendar & Weather) & Onboarding (B&W Welcome + 4 draggable steps) bridge test passed\n");
+            // Verify integrated ZApps launcher tile placement beside Finder + toggle preference
+            [model ensureAppsLauncherTileBesideFinder];
+            assert(model.allTiles.count >= 2);
+            assert(model.allTiles[0].isFinder == YES);
+            NSString *besideFinderBID = model.allTiles[1].bundleIdentifier ?: @"";
+            assert([besideFinderBID isEqualToString:@"com.apple.apps.launcher"] ||
+                   [besideFinderBID isEqualToString:@"com.apple.launchpad.launcher"]);
+            assert(ctrl.zappsController != nil);
+            printf("  SwiftUI Settings (9 tabs), Onboarding (B&W Welcome + 5 draggable steps incl. ZApps) & ZApps beside Finder test passed\n");
 
             // 11. Verify Hover Window Preview (Live Exposé strip) lifecycle & pointer bridge
             NSScreen *sc = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
