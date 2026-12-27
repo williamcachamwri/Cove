@@ -7,6 +7,7 @@
 #import <os/lock.h>
 #import <signal.h>
 #import <spawn.h>
+#import <stdatomic.h>
 #import <sys/wait.h>
 #import <unistd.h>
 
@@ -14,12 +15,14 @@ extern char **environ;
 
 // Safe extreme suppression constants verified against macOS 14-27 Dock.app arm64e assembly:
 //   - 1e6 seconds (~11.5 days) * 1e9 ns = 1e15 << INT64_MAX (9.22e18): zero fcvtzs overflow!
-static const float kDKSuppressedAutoHideDelay        = 1000000.0f;
-static const float kDKSuppressedAutoHideTimeModifier = 1000000.0f;
-static const float kDKSuppressedDigDuration          = 1000000.0f;
-static const float kDKSuppressedDigPerFrame          = -1.0f;
-static const float kDKSuppressedDigAngle             = 0.0f;
-static const double kDKMinDockReloadIntervalSec      = 4.0;
+//   - Deliberately does NOT modify autohide-time-modifier: setting a huge time-modifier keeps
+//     com.apple.dock.animation active for years and deadlocks Dock.app's SIGTERM _pthread_join!
+static const float  kDKSuppressedAutoHideDelay        = 1000000.0f;
+static const float  kDKSuppressedDigDuration          = 1000000.0f;
+static const float  kDKSuppressedDigPerFrame          = -1.0f;
+static const float  kDKSuppressedDigAngle             = 0.0f;
+static const double kDKMinDockReloadIntervalSec       = 6.0;
+static const double kDKCoreDockTimeoutThresholdSec    = 0.5;
 
 typedef Boolean (*DKCoreDockGetAutoHideFn)(void);
 typedef void    (*DKCoreDockSetAutoHideFn)(Boolean flag);
@@ -48,8 +51,11 @@ static void DKResolveCoreDockSymbolsOnce(void) {
     os_unfair_lock _watchdogLock;
     int _watchdogWriteFD;
     pid_t _watchdogPID;
+    _Atomic(BOOL) _suppressingAtomic;
+    _Atomic(BOOL) _pausedAtomic;
+    _Atomic(BOOL) _verifyInFlightAtomic;
 }
-@property (nonatomic, assign, readwrite, getter=isSuppressing) BOOL suppressing;
+@property (nonatomic, strong) dispatch_queue_t workerQueue;
 @property (nonatomic, strong, nullable) NSTimer *driftGuardTimer;
 @property (nonatomic, assign) double lastDockReloadSec;
 @property (nonatomic, assign) BOOL workspaceObserverInstalled;
@@ -67,7 +73,6 @@ static void DKResolveCoreDockSymbolsOnce(void) {
     return @[
         @"autohide",
         @"autohide-delay",
-        @"autohide-time-modifier",
         @"autohide-immutable",
         @"digduration-duration",
         @"digduration-perframe",
@@ -79,12 +84,12 @@ static void DKResolveCoreDockSymbolsOnce(void) {
 + (BOOL)isPreferenceDictionarySuppressedByCove:(nullable NSDictionary<NSString *, id> *)dict {
     if (![dict isKindOfClass:[NSDictionary class]]) return NO;
     id delay = dict[@"autohide-delay"];
-    id mod   = dict[@"autohide-time-modifier"];
     id digPF = dict[@"digduration-perframe"];
+    id immut = dict[@"autohide-immutable"];
     BOOL extremeDelay = ([delay isKindOfClass:[NSNumber class]] && [delay floatValue] >= 100000.0f);
-    BOOL extremeMod   = ([mod isKindOfClass:[NSNumber class]] && [mod floatValue] >= 100000.0f);
     BOOL impossiblePF = ([digPF isKindOfClass:[NSNumber class]] && [digPF floatValue] < 0.0f);
-    return (extremeDelay && (extremeMod || impossiblePF));
+    BOOL lockedImmut  = ([immut isKindOfClass:[NSNumber class]] && [immut boolValue]);
+    return (extremeDelay && (impossiblePF || lockedImmut));
 }
 
 + (nullable NSDictionary<NSString *, id> *)loadOriginalBackupValuesAtPath:(NSString *)backupPath {
@@ -95,9 +100,17 @@ static void DKResolveCoreDockSymbolsOnce(void) {
     return [vals isKindOfClass:[NSDictionary class]] ? vals : nil;
 }
 
-+ (BOOL)liveCoreDockAutoHideEnabled {
++ (BOOL)liveCoreDockAutoHideEnabledWithTimedOut:(BOOL * _Nullable)outTimedOut {
+    if (outTimedOut) *outTimedOut = NO;
     DKResolveCoreDockSymbolsOnce();
-    return gCoreDockGetAutoHide ? (gCoreDockGetAutoHide() ? YES : NO) : YES;
+    if (!gCoreDockGetAutoHide) return YES;
+    double t0 = CACurrentMediaTime();
+    BOOL enabled = gCoreDockGetAutoHide() ? YES : NO;
+    double elapsed = CACurrentMediaTime() - t0;
+    if (elapsed >= kDKCoreDockTimeoutThresholdSec) {
+        if (outTimedOut) *outTimedOut = YES;
+    }
+    return enabled;
 }
 
 + (CGRect)liveCoreDockRect {
@@ -132,6 +145,11 @@ static void DKResolveCoreDockSymbolsOnce(void) {
         _watchdogLock = OS_UNFAIR_LOCK_INIT;
         _watchdogWriteFD = -1;
         _watchdogPID = -1;
+        atomic_init(&_suppressingAtomic, NO);
+        atomic_init(&_pausedAtomic, NO);
+        atomic_init(&_verifyInFlightAtomic, NO);
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        _workerQueue = dispatch_queue_create("com.william.cove.stock-dock-suppressor", attr);
     }
     return self;
 }
@@ -144,6 +162,18 @@ static void DKResolveCoreDockSymbolsOnce(void) {
         _workspaceObserverInstalled = NO;
     }
     [self disarmCrashRestoreWatchdog];
+}
+
+- (BOOL)isSuppressing {
+    return atomic_load(&_suppressingAtomic);
+}
+
+- (BOOL)paused {
+    return atomic_load(&_pausedAtomic);
+}
+
+- (void)setPaused:(BOOL)paused {
+    atomic_store(&_pausedAtomic, paused);
 }
 
 - (pid_t)activeWatchdogPID {
@@ -169,15 +199,12 @@ static void DKResolveCoreDockSymbolsOnce(void) {
 }
 
 - (NSDictionary<NSString *, id> *)cleanFallbackBackupRecord {
-    // Used ONLY if backup file was lost while com.apple.dock still held Cove's extreme values
-    // (e.g., manual deletion of backup file after power loss): never preserves sentinel values.
     return @{
         @"version": @1,
         @"domain": self.dockDomain,
         @"values": @{ @"autohide": @YES },
         @"absent": @[
             @"autohide-delay",
-            @"autohide-time-modifier",
             @"autohide-immutable",
             @"digduration-duration",
             @"digduration-perframe",
@@ -243,13 +270,11 @@ static void DKResolveCoreDockSymbolsOnce(void) {
     if (![cur[@"no-bouncing"] isKindOfClass:[NSNumber class]] || ![cur[@"no-bouncing"] boolValue]) return NO;
 
     NSNumber *delay = cur[@"autohide-delay"];
-    NSNumber *mod   = cur[@"autohide-time-modifier"];
     NSNumber *digD  = cur[@"digduration-duration"];
     NSNumber *digPF = cur[@"digduration-perframe"];
     NSNumber *digA  = cur[@"digduration-angle"];
 
     if (![delay isKindOfClass:[NSNumber class]] || fabsf(delay.floatValue - kDKSuppressedAutoHideDelay) > 1.0f) return NO;
-    if (![mod   isKindOfClass:[NSNumber class]] || fabsf(mod.floatValue - kDKSuppressedAutoHideTimeModifier) > 1.0f) return NO;
     if (![digD  isKindOfClass:[NSNumber class]] || fabsf(digD.floatValue - kDKSuppressedDigDuration) > 1.0f) return NO;
     if (![digPF isKindOfClass:[NSNumber class]] || digPF.floatValue >= 0.0f) return NO;
     if (![digA  isKindOfClass:[NSNumber class]] || fabsf(digA.floatValue - kDKSuppressedDigAngle) > 0.001f) return NO;
@@ -261,9 +286,19 @@ static void DKResolveCoreDockSymbolsOnce(void) {
     BOOL alreadyApplied = [self areAllSuppressionKeysAppliedInDictionary:before];
 
     CFStringRef domainRef = (__bridge CFStringRef)self.dockDomain;
+    BOOL cleanedStaleTimeMod = NO;
+    CFPropertyListRef staleMod = CFPreferencesCopyAppValue(CFSTR("autohide-time-modifier"), domainRef);
+    if (staleMod) {
+        id modObj = CFBridgingRelease(staleMod);
+        // Clean up any extreme autohide-time-modifier left behind by older builds (prevents Dock animation deadlock).
+        if ([modObj isKindOfClass:[NSNumber class]] && [modObj floatValue] >= 100000.0f) {
+            CFPreferencesSetAppValue(CFSTR("autohide-time-modifier"), NULL, domainRef);
+            cleanedStaleTimeMod = YES;
+        }
+    }
+
     CFPreferencesSetAppValue(CFSTR("autohide"), kCFBooleanTrue, domainRef);
     CFPreferencesSetAppValue(CFSTR("autohide-delay"), (__bridge CFNumberRef)@(kDKSuppressedAutoHideDelay), domainRef);
-    CFPreferencesSetAppValue(CFSTR("autohide-time-modifier"), (__bridge CFNumberRef)@(kDKSuppressedAutoHideTimeModifier), domainRef);
     CFPreferencesSetAppValue(CFSTR("autohide-immutable"), kCFBooleanTrue, domainRef);
     CFPreferencesSetAppValue(CFSTR("digduration-duration"), (__bridge CFNumberRef)@(kDKSuppressedDigDuration), domainRef);
     CFPreferencesSetAppValue(CFSTR("digduration-perframe"), (__bridge CFNumberRef)@(kDKSuppressedDigPerFrame), domainRef);
@@ -271,7 +306,7 @@ static void DKResolveCoreDockSymbolsOnce(void) {
     CFPreferencesSetAppValue(CFSTR("no-bouncing"), kCFBooleanTrue, domainRef);
     CFPreferencesAppSynchronize(domainRef);
 
-    return !alreadyApplied;
+    return (!alreadyApplied || cleanedStaleTimeMod);
 }
 
 - (BOOL)restorePreferencesFromBackupReturningOriginalAutoHide:(BOOL * _Nullable)outOriginalAutoHide {
@@ -304,6 +339,14 @@ static void DKResolveCoreDockSymbolsOnce(void) {
             CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, domainRef);
         }
     }
+    // Also clean any leftover extreme autohide-time-modifier from older builds.
+    CFPropertyListRef staleMod = CFPreferencesCopyAppValue(CFSTR("autohide-time-modifier"), domainRef);
+    if (staleMod) {
+        id modObj = CFBridgingRelease(staleMod);
+        if ([modObj isKindOfClass:[NSNumber class]] && [modObj floatValue] >= 100000.0f) {
+            CFPreferencesSetAppValue(CFSTR("autohide-time-modifier"), NULL, domainRef);
+        }
+    }
     CFPreferencesAppSynchronize(domainRef);
     [fm removeItemAtPath:self.backupFilePath error:nil];
 
@@ -314,7 +357,7 @@ static void DKResolveCoreDockSymbolsOnce(void) {
     return YES;
 }
 
-#pragma mark - Live Dock.app Reload (Keeps Dock.app Running in Background)
+#pragma mark - Live Dock.app Reload (SIGTERM -> 350ms -> SIGKILL Fallback; Runs Off Main Thread)
 
 - (void)reloadStockDockProcessRateLimited:(BOOL)rateLimited {
     if (!self.applyLiveSystemActions) return;
@@ -324,14 +367,35 @@ static void DKResolveCoreDockSymbolsOnce(void) {
     }
     self.lastDockReloadSec = now;
 
-    // Send a single clean SIGTERM to com.apple.dock so launchd immediately respawns Dock.app
-    // in the background (~120ms) with our updated com.apple.dock preferences loaded from frame 0.
-    // Never SIGSTOP or kill-loop Dock.app: Spaces, Mission Control, Wallpaper & Cmd+Tab need it alive!
+    // Collect existing com.apple.dock PIDs, send clean SIGTERM first, wait up to 350ms, and
+    // escalate to SIGKILL ONLY for those exact PIDs if Dock.app failed to exit (prevents a
+    // wedged Dock.app process from hanging CoreDock IPC or keeping stale prefs cached in RAM).
     NSArray<NSRunningApplication *> *docks = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"];
+    NSMutableArray<NSNumber *> *targetPIDs = [NSMutableArray arrayWithCapacity:docks.count];
     for (NSRunningApplication *app in docks) {
         pid_t pid = app.processIdentifier;
         if (pid > 1) {
+            [targetPIDs addObject:@(pid)];
             kill(pid, SIGTERM);
+        }
+    }
+    if (targetPIDs.count == 0) return;
+
+    for (int waitedMs = 0; waitedMs < 350; waitedMs += 25) {
+        BOOL anyAlive = NO;
+        for (NSNumber *pidNum in targetPIDs) {
+            if (kill((pid_t)pidNum.intValue, 0) == 0) {
+                anyAlive = YES;
+                break;
+            }
+        }
+        if (!anyAlive) return;
+        usleep(25000);
+    }
+    for (NSNumber *pidNum in targetPIDs) {
+        pid_t pid = (pid_t)pidNum.intValue;
+        if (kill(pid, 0) == 0) {
+            kill(pid, SIGKILL);
         }
     }
 }
@@ -389,8 +453,8 @@ static NSString *DKFormatWatchdogSpecForKey(NSString *key, NSDictionary<NSString
         (void)fcntl(wfd, F_SETFD, wflags | FD_CLOEXEC);
     }
 
-    // Pure macOS built-in /bin/sh + /usr/bin/defaults + /usr/bin/killall (ZERO Python/CLT dependency).
-    // All values are strictly typed env vars ("__DELETE__", "bool:true|false", or "float:<num>").
+    // Pure macOS built-in /bin/sh + /usr/bin/defaults + /usr/bin/pgrep (ZERO Python/CLT dependency).
+    // Uses SIGTERM -> 350ms -> targeted SIGKILL on old Dock PIDs only so newly respawned Dock is never killed.
     static const char *kWatchdogScript =
         "IFS= read -r cmd || true\n"
         "[ \"$cmd\" = \"disarm\" ] && exit 0\n"
@@ -405,7 +469,6 @@ static NSString *DKFormatWatchdogSpecForKey(NSString *key, NSDictionary<NSString
         "}\n"
         "restore_key autohide \"$COVE_R_AUTOHIDE\"\n"
         "restore_key autohide-delay \"$COVE_R_DELAY\"\n"
-        "restore_key autohide-time-modifier \"$COVE_R_MOD\"\n"
         "restore_key autohide-immutable \"$COVE_R_IMMUT\"\n"
         "restore_key digduration-duration \"$COVE_R_DIG_DUR\"\n"
         "restore_key digduration-perframe \"$COVE_R_DIG_PF\"\n"
@@ -413,7 +476,10 @@ static NSString *DKFormatWatchdogSpecForKey(NSString *key, NSDictionary<NSString
         "restore_key no-bouncing \"$COVE_R_NOBOUNCE\"\n"
         "/bin/rm -f \"$COVE_DOCK_BACKUP\" 2>/dev/null || true\n"
         "if [ \"$COVE_DOCK_RESTART\" = \"1\" ]; then\n"
-        "  /usr/bin/killall -TERM Dock 2>/dev/null || true\n"
+        "  OLD_PIDS=$(/usr/bin/pgrep -x Dock 2>/dev/null || true)\n"
+        "  for p in $OLD_PIDS; do /bin/kill -TERM \"$p\" 2>/dev/null || true; done\n"
+        "  /bin/sleep 0.35\n"
+        "  for p in $OLD_PIDS; do /bin/kill -0 \"$p\" 2>/dev/null && /bin/kill -KILL \"$p\" 2>/dev/null || true; done\n"
         "fi\n";
 
     NSMutableDictionary<NSString *, NSString *> *envDict = [NSMutableDictionary dictionary];
@@ -431,7 +497,6 @@ static NSString *DKFormatWatchdogSpecForKey(NSString *key, NSDictionary<NSString
     envDict[@"COVE_DOCK_RESTART"] = self.applyLiveSystemActions ? @"1" : @"0";
     envDict[@"COVE_R_AUTOHIDE"]   = DKFormatWatchdogSpecForKey(@"autohide", vals);
     envDict[@"COVE_R_DELAY"]      = DKFormatWatchdogSpecForKey(@"autohide-delay", vals);
-    envDict[@"COVE_R_MOD"]        = DKFormatWatchdogSpecForKey(@"autohide-time-modifier", vals);
     envDict[@"COVE_R_IMMUT"]      = DKFormatWatchdogSpecForKey(@"autohide-immutable", vals);
     envDict[@"COVE_R_DIG_DUR"]    = DKFormatWatchdogSpecForKey(@"digduration-duration", vals);
     envDict[@"COVE_R_DIG_PF"]     = DKFormatWatchdogSpecForKey(@"digduration-perframe", vals);
@@ -525,46 +590,64 @@ static NSString *DKFormatWatchdogSpecForKey(NSString *key, NSDictionary<NSString
     return pid;
 }
 
-#pragma mark - Lifecycle & Active Drift Watchdog
+#pragma mark - Lifecycle & Non-Blocking Background Drift Watchdog
 
-- (BOOL)startSuppressing {
+- (void)applyInitialSuppressionOnWorker {
+    if (!atomic_load(&_suppressingAtomic)) return;
     [self ensureBackupSnapshotLoadedOrCreated];
-    BOOL liveAutoHide = YES;
-    BOOL visibleNow = NO;
-    if (self.applyLiveSystemActions) {
-        DKResolveCoreDockSymbolsOnce();
-        liveAutoHide = [DKStockDockSuppressor liveCoreDockAutoHideEnabled];
-        CGRect liveRect = [DKStockDockSuppressor liveCoreDockRect];
-        visibleNow = [DKStockDockSuppressor isCoreDockRectVisibleOnScreen:liveRect];
-        if (!liveAutoHide && gCoreDockSetAutoHide) {
-            gCoreDockSetAutoHide(true);
-        }
-    }
     BOOL prefsChanged = [self writeSuppressionKeysAndReturnChanged];
     [self armCrashRestoreWatchdogWithOutWriteFD:NULL outPID:NULL];
-    self.suppressing = YES;
 
     if (self.applyLiveSystemActions) {
-        // Reload Dock.app once if keys changed OR if Dock was currently visible / non-autohide
-        // so DockBarMouseEventHandler & DockBar pick up all 8 suppression keys from frame 0.
-        if (prefsChanged || !liveAutoHide || visibleNow) {
-            [self reloadStockDockProcessRateLimited:NO];
-        }
+        BOOL timedOut = NO;
+        BOOL liveAutoHide = [DKStockDockSuppressor liveCoreDockAutoHideEnabledWithTimedOut:&timedOut];
+        CGRect liveRect = [DKStockDockSuppressor liveCoreDockRect];
+        BOOL visibleNow = [DKStockDockSuppressor isCoreDockRectVisibleOnScreen:liveRect];
 
-        if (!self.workspaceObserverInstalled) {
-            [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
-                                                               selector:@selector(handleWorkspaceDidLaunchApp:)
-                                                                   name:NSWorkspaceDidLaunchApplicationNotification
-                                                                 object:nil];
-            self.workspaceObserverInstalled = YES;
+        if (prefsChanged || timedOut) {
+            [self reloadStockDockProcessRateLimited:NO];
+        } else if (!liveAutoHide || visibleNow) {
+            // Fast 0.3ms IPC re-hide without restarting Dock.app; also clears any stale visibleFrame shrink.
+            DKResolveCoreDockSymbolsOnce();
+            if (gCoreDockSetAutoHide) {
+                gCoreDockSetAutoHide(true);
+            }
         }
-        [self ensureDriftGuardTimerRunning];
     }
+}
+
+- (BOOL)startSuppressing {
+    atomic_store(&_suppressingAtomic, YES);
+
+    if (!self.applyLiveSystemActions) {
+        // Synchronous path in isolated unit tests (zero live CoreDock IPC / zero Dock reload).
+        [self ensureBackupSnapshotLoadedOrCreated];
+        [self writeSuppressionKeysAndReturnChanged];
+        [self armCrashRestoreWatchdogWithOutWriteFD:NULL outPID:NULL];
+        return YES;
+    }
+
+    // Live production path: NEVER block Cove's main thread or HID EventTap!
+    if (!self.workspaceObserverInstalled) {
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
+                                                           selector:@selector(handleWorkspaceDidLaunchApp:)
+                                                               name:NSWorkspaceDidLaunchApplicationNotification
+                                                             object:nil];
+        self.workspaceObserverInstalled = YES;
+    }
+    [self ensureDriftGuardTimerRunning];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.workerQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s applyInitialSuppressionOnWorker];
+    });
     return YES;
 }
 
 - (BOOL)stopSuppressingAndRestore {
-    self.suppressing = NO;
+    atomic_store(&_suppressingAtomic, NO);
     [self.driftGuardTimer invalidate];
     self.driftGuardTimer = nil;
     if (self.workspaceObserverInstalled) {
@@ -572,72 +655,102 @@ static NSString *DKFormatWatchdogSpecForKey(NSString *key, NSDictionary<NSString
         self.workspaceObserverInstalled = NO;
     }
 
-    // Disarm crash watchdog BEFORE restoring so it never races our synchronous restore.
-    [self disarmCrashRestoreWatchdog];
-
-    BOOL origAutoHide = NO;
-    BOOL restored = [self restorePreferencesFromBackupReturningOriginalAutoHide:&origAutoHide];
-    (void)origAutoHide;
-    if (restored && self.applyLiveSystemActions) {
-        // Reload Dock.app cleanly so autohide-immutable is unlocked and user's original
-        // autohide / autohide-delay / autohide-time-modifier / digduration-* / no-bouncing are loaded.
-        [self reloadStockDockProcessRateLimited:NO];
-    }
+    // Drain any in-flight background worker step so restore never races start/verify.
+    __block BOOL restored = NO;
+    dispatch_sync(self.workerQueue, ^{
+        [self disarmCrashRestoreWatchdog];
+        BOOL origAutoHide = NO;
+        restored = [self restorePreferencesFromBackupReturningOriginalAutoHide:&origAutoHide];
+        (void)origAutoHide;
+        if (restored && self.applyLiveSystemActions) {
+            [self reloadStockDockProcessRateLimited:NO];
+        }
+    });
     return restored;
 }
 
 - (void)ensureDriftGuardTimerRunning {
-    if (self.driftGuardTimer || !self.applyLiveSystemActions || !self.suppressing) return;
+    if (self.driftGuardTimer || !self.applyLiveSystemActions || !atomic_load(&_suppressingAtomic)) return;
     __weak typeof(self) weakSelf = self;
-    NSTimer *t = [NSTimer scheduledTimerWithTimeInterval:3.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+    NSTimer *t = [NSTimer scheduledTimerWithTimeInterval:10.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
         (void)timer;
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s || !s.suppressing || s.paused) return;
+        if (!s || !atomic_load(&s->_suppressingAtomic) || atomic_load(&s->_pausedAtomic)) return;
         [s verifyAndReassertIfNeeded];
     }];
-    t.tolerance = 0.8;
+    t.tolerance = 2.0;
     self.driftGuardTimer = t;
 }
 
 - (void)handleWorkspaceDidLaunchApp:(NSNotification *)note {
-    if (!self.suppressing || !self.applyLiveSystemActions) return;
+    if (!atomic_load(&_suppressingAtomic) || !self.applyLiveSystemActions) return;
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
     if (![app.bundleIdentifier isEqualToString:@"com.apple.dock"]) return;
-    // Wait briefly for newly respawned Dock.app to initialize, then confirm it stayed hidden.
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)), self.workerQueue, ^{
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s || !s.suppressing || s.paused) return;
-        [s verifyAndReassertIfNeeded];
+        if (!s || !atomic_load(&s->_suppressingAtomic) || atomic_load(&s->_pausedAtomic)) return;
+        [s verifyAndReassertOnWorker];
     });
 }
 
-- (BOOL)verifyAndReassertIfNeeded {
-    if (!self.suppressing) return NO;
+- (BOOL)verifyAndReassertOnWorker {
+    if (!atomic_load(&_suppressingAtomic)) return NO;
     NSDictionary<NSString *, id> *cur = [self readCurrentManagedValues];
     BOOL prefsDrifted = ![self areAllSuppressionKeysAppliedInDictionary:cur];
 
     BOOL liveDrifted = NO;
+    BOOL timedOut = NO;
     if (self.applyLiveSystemActions) {
-        BOOL ah = [DKStockDockSuppressor liveCoreDockAutoHideEnabled];
         CGRect r = [DKStockDockSuppressor liveCoreDockRect];
         BOOL visible = [DKStockDockSuppressor isCoreDockRectVisibleOnScreen:r];
-        liveDrifted = (!ah || visible);
+        BOOL ah = [DKStockDockSuppressor liveCoreDockAutoHideEnabledWithTimedOut:&timedOut];
+        // Never misinterpret a slow transient IPC timeout as autohide==NO; only treat an
+        // authoritative fast answer (ah==NO && !timedOut) or visible rect as drift.
+        liveDrifted = (visible || (!ah && !timedOut));
     }
 
-    if (!prefsDrifted && !liveDrifted) {
+    if (!prefsDrifted && !liveDrifted && !timedOut) {
         return NO;
     }
 
-    [self writeSuppressionKeysAndReturnChanged];
+    if (prefsDrifted) {
+        [self writeSuppressionKeysAndReturnChanged];
+    }
     if (self.applyLiveSystemActions) {
-        DKResolveCoreDockSymbolsOnce();
-        if (gCoreDockSetAutoHide) {
-            gCoreDockSetAutoHide(true);
+        if (prefsDrifted || timedOut) {
+            [self reloadStockDockProcessRateLimited:YES];
+        } else if (liveDrifted) {
+            // Fast 0.3ms IPC re-hide without restarting Dock.app; restores full NSScreen.visibleFrame immediately.
+            DKResolveCoreDockSymbolsOnce();
+            if (gCoreDockSetAutoHide) {
+                gCoreDockSetAutoHide(true);
+            }
         }
-        [self reloadStockDockProcessRateLimited:YES];
     }
     return YES;
+}
+
+- (BOOL)verifyAndReassertIfNeeded {
+    if (!atomic_load(&_suppressingAtomic)) return NO;
+    if (!self.applyLiveSystemActions) {
+        return [self verifyAndReassertOnWorker];
+    }
+
+    // Never block Cove's main thread or HID EventTap! Coalesce concurrent requests on workerQueue.
+    BOOL expected = NO;
+    if (!atomic_compare_exchange_strong(&_verifyInFlightAtomic, &expected, YES)) {
+        return NO;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.workerQueue, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) {
+            [s verifyAndReassertOnWorker];
+            atomic_store(&s->_verifyInFlightAtomic, NO);
+        }
+    });
+    return NO;
 }
 
 @end
