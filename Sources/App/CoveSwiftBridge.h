@@ -14,5 +14,6 @@
 #import "DKAppGroupController.h"
 #import "DKSystemHUDMonitor.h"
 #import "DKBezelHUDLayer.h"
+#import "DKZAppsController.h"
 #import "DKDockBarController.h"
 #import "DKSparkleUpdater.h"

@@ -227,6 +227,8 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
         _activeProfileName = @"Default";
         _appGroupStyle = DKAppGroupOpenStyleGlassGrid;
         _festiveFinderIcon = YES;
+        _useZAppsLauncher = YES;
+        _zappsTrackpadPinchEnabled = YES;
         _hasCompletedOnboarding = NO;
         _minimizeToApplication = NO;
         _showHidden = NO;
@@ -382,6 +384,8 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
         self.appGroupStyle = (st == DKAppGroupOpenStyleRadialArc) ? DKAppGroupOpenStyleRadialArc : DKAppGroupOpenStyleGlassGrid;
     }
     if ([d objectForKey:@"festive-finder-icon"]) self.festiveFinderIcon = [d boolForKey:@"festive-finder-icon"];
+    if ([d objectForKey:@"use-zapps-launcher"]) self.useZAppsLauncher = [d boolForKey:@"use-zapps-launcher"];
+    if ([d objectForKey:@"zapps-trackpad-pinch"]) self.zappsTrackpadPinchEnabled = [d boolForKey:@"zapps-trackpad-pinch"];
     if ([d objectForKey:@"has-completed-onboarding"]) self.hasCompletedOnboarding = [d boolForKey:@"has-completed-onboarding"];
     if ([d objectForKey:@"minimize-to-application"]) self.minimizeToApplication = [d boolForKey:@"minimize-to-application"];
     if ([d objectForKey:@"showhidden"]) self.showHidden = [d boolForKey:@"showhidden"];
@@ -483,6 +487,8 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     [d setObject:(self.activeProfileName.length > 0 ? self.activeProfileName : @"Default") forKey:@"active-profile-name"];
     [d setInteger:self.appGroupStyle forKey:@"app-group-style"];
     [d setBool:self.festiveFinderIcon forKey:@"festive-finder-icon"];
+    [d setBool:self.useZAppsLauncher forKey:@"use-zapps-launcher"];
+    [d setBool:self.zappsTrackpadPinchEnabled forKey:@"zapps-trackpad-pinch"];
     [d setBool:self.hasCompletedOnboarding forKey:@"has-completed-onboarding"];
     [d setBool:self.minimizeToApplication forKey:@"minimize-to-application"];
     [d setBool:self.showHidden forKey:@"showhidden"];

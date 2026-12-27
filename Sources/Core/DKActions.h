@@ -25,6 +25,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)actionsDidRequestQuitApp:(DKActions *)actions;
 - (void)actions:(DKActions *)actions didRequestReloadMenuWithHiddenActionsForTile:(DKTile *)tile;
 - (BOOL)actionsDidRequestToggleMissionControl:(DKActions *)actions;
+- (BOOL)actionsDidRequestToggleZAppsLauncher:(DKActions *)actions;
+- (void)actionsWillActivateOtherTile:(DKActions *)actions;
 - (BOOL)actions:(DKActions *)actions didRequestAppExposeForTile:(DKTile *)tile;
 - (NSSet<NSNumber *> *)actionsParkedWindowIDs:(DKActions *)actions;
 @end

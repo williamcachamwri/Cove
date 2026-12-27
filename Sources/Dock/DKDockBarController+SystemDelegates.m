@@ -763,6 +763,7 @@
     [self syncBezelHUDMonitorState];
     [self syncPrivacyShieldState];
     [self syncStockDockSuppressionState];
+    [self syncZAppsControllerState];
     [self retargetDisplayLinkForScreen:[self targetScreen]];
     [self.model refreshRecentsVisibilityAnimated:YES];
     [self applyLiveBadgesAndLayout:NO];
@@ -796,6 +797,25 @@
     (void)actions;
     [self stop];
     [NSApp terminate:nil];
+}
+
+- (BOOL)actionsDidRequestToggleZAppsLauncher:(DKActions *)actions {
+    (void)actions;
+    [self.windowPreviewController dismissAnimated:YES];
+    [self.calendarPeekController dismissAnimated:YES];
+    [self.weatherPeekController dismissAnimated:YES];
+    [self.stackController dismiss];
+    [self.appGroupController dismissAnimated:YES];
+    [self.labelWindow hideTooltip];
+    [self.zappsController toggleFromDockClick];
+    return YES;
+}
+
+- (void)actionsWillActivateOtherTile:(DKActions *)actions {
+    (void)actions;
+    if (self.zappsController.isVisible) {
+        [self.zappsController dismissAnimated:YES];
+    }
 }
 
 #pragma mark - Spring-Loading (Dock.app DragController + DRAGTimerInfo + SystemSpringingPreferencesMonitor)

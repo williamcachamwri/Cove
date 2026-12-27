@@ -103,6 +103,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)refreshRecentsVisibilityAnimated:(BOOL)animate;
 - (void)checkBrokenPinnedTiles;
 
+// Integrated ZApps / Apps launcher tile helpers (keeps launcher beside Finder at pinnedApps[0])
+- (BOOL)ensureAppsLauncherTileBesideFinder;
+- (void)refreshAppsLauncherTileLabel;
+
 // App Group management (drag-to-group on Dock + Settings CRUD)
 - (NSArray<DKTile *> *)appGroupTiles;
 - (nullable DKTile *)createAppGroupNamed:(NSString *)name

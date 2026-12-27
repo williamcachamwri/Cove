@@ -103,6 +103,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, strong, readwrite) DKBezelHUDLayer *bezelHUDLayer;
 @property (nonatomic, strong, readwrite) DKWindowMinimizeManager *windowMinimizeManager;
 @property (nonatomic, strong, readwrite) DKStockDockSuppressor *stockDockSuppressor;
+@property (nonatomic, strong, readwrite) DKZAppsController *zappsController;
 @property (nonatomic, strong, readwrite) NSPanel *dockWindow;
 @property (nonatomic, strong) DKDockHostView *hostView;
 @property (nonatomic, strong, readwrite) DKGlassFloorView *floorView;
@@ -630,6 +631,8 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (void)actionsDidRequestOpenAppGroupsSettings:(DKActions *)actions;
 - (void)actionsDidRequestOpenOnboarding:(DKActions *)actions;
 - (void)actionsDidRequestQuitApp:(DKActions *)actions;
+- (BOOL)actionsDidRequestToggleZAppsLauncher:(DKActions *)actions;
+- (void)actionsWillActivateOtherTile:(DKActions *)actions;
 - (void)reloadSpringingPreferences;
 - (void)springingPreferencesDidChange:(nullable NSNotification *)note;
 - (BOOL)isTileSpringable:(nullable DKTile *)tile;

@@ -670,6 +670,36 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
     return prunedAny;
 }
 
+static BOOL DKTileIsAppsLauncher(DKTile * _Nullable tile) {
+    if (!tile) return NO;
+    NSString *bid = tile.bundleIdentifier;
+    if ([bid isEqualToString:@"com.apple.apps.launcher"] ||
+        [bid isEqualToString:@"com.apple.launchpad.launcher"]) {
+        return YES;
+    }
+    NSString *p = tile.path;
+    return ([p isEqualToString:@"/System/Applications/Apps.app"] ||
+            [p isEqualToString:@"/System/Applications/Launchpad.app"]);
+}
+
+static BOOL DKTileIsLegacyStandaloneZApps(DKTile * _Nullable tile) {
+    if (!tile) return NO;
+    if ([tile.bundleIdentifier isEqualToString:@"com.william.zapps"]) return YES;
+    if ([tile.path isEqualToString:@"/Applications/ZApps.app"]) return YES;
+    return NO;
+}
+
+static NSString *DKPreferredSystemAppsLauncherPath(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([fm fileExistsAtPath:@"/System/Applications/Apps.app"]) {
+        return @"/System/Applications/Apps.app";
+    }
+    if ([fm fileExistsAtPath:@"/System/Applications/Launchpad.app"]) {
+        return @"/System/Applications/Launchpad.app";
+    }
+    return @"/System/Applications/Apps.app";
+}
+
 - (void)rebuildFromPreferences {
     [self.pinnedAppTiles removeAllObjects];
     [self.otherTiles removeAllObjects];
@@ -678,6 +708,13 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
         if ([rec.bundleIdentifier isEqualToString:@"com.apple.finder"]) continue;
         DKTile *t = [DKTile tileFromRecord:rec];
         t.pinned = YES;
+        if (DKTileIsAppsLauncher(t)) {
+            if (self.preferences.useZAppsLauncher) {
+                t.label = @"ZApps";
+            } else if (t.path.length > 0 && [NSFileManager.defaultManager fileExistsAtPath:t.path]) {
+                t.label = [NSFileManager.defaultManager displayNameAtPath:t.path] ?: @"Apps";
+            }
+        }
         [self.pinnedAppTiles addObject:t];
     }
 
@@ -2613,6 +2650,89 @@ static BOOL DKTileRecordIsTrash(DKTileRecord * _Nullable r) {
 
 - (NSUInteger)indexOfTile:(DKTile *)tile {
     return [self.composedTiles indexOfObjectIdenticalTo:tile];
+}
+
+- (void)refreshAppsLauncherTileLabel {
+    BOOL changed = NO;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (DKTile *t in self.pinnedAppTiles) {
+        if (!DKTileIsAppsLauncher(t)) continue;
+        NSString *want = self.preferences.useZAppsLauncher
+            ? @"ZApps"
+            : ((t.path.length > 0 && [fm fileExistsAtPath:t.path])
+                ? ([fm displayNameAtPath:t.path] ?: @"Apps")
+                : @"Apps");
+        if (![t.label isEqualToString:want]) {
+            t.label = want;
+            changed = YES;
+        }
+    }
+    if (changed && [self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+        [self.delegate dockModelDidUpdateIcons:self];
+    }
+}
+
+- (BOOL)ensureAppsLauncherTileBesideFinder {
+    BOOL changed = NO;
+
+    // 1. Drop any legacy standalone /Applications/ZApps.app tile so there is never a duplicate launcher.
+    for (NSInteger i = (NSInteger)self.pinnedAppTiles.count - 1; i >= 0; --i) {
+        if (DKTileIsLegacyStandaloneZApps(self.pinnedAppTiles[(NSUInteger)i])) {
+            [self.pinnedAppTiles removeObjectAtIndex:(NSUInteger)i];
+            changed = YES;
+        }
+    }
+
+    // 2. Find existing Apps.app / Launchpad.app tile or create one, then place at pinnedAppTiles[0] (right beside Finder).
+    NSUInteger foundIdx = NSNotFound;
+    for (NSUInteger i = 0; i < self.pinnedAppTiles.count; ++i) {
+        if (DKTileIsAppsLauncher(self.pinnedAppTiles[i])) {
+            foundIdx = i;
+            break;
+        }
+    }
+
+    NSString *launcherPath = DKPreferredSystemAppsLauncherPath();
+    NSString *launcherBID = [NSBundle bundleWithPath:launcherPath].bundleIdentifier
+        ?: ([launcherPath hasSuffix:@"Launchpad.app"] ? @"com.apple.launchpad.launcher" : @"com.apple.apps.launcher");
+    NSString *wantLabel = self.preferences.useZAppsLauncher
+        ? @"ZApps"
+        : ([NSFileManager.defaultManager displayNameAtPath:launcherPath] ?: @"Apps");
+
+    DKTile *launcherTile = nil;
+    if (foundIdx != NSNotFound) {
+        launcherTile = self.pinnedAppTiles[foundIdx];
+        if (foundIdx != 0) {
+            [self.pinnedAppTiles removeObjectAtIndex:foundIdx];
+            [self.pinnedAppTiles insertObject:launcherTile atIndex:0];
+            changed = YES;
+        }
+        if (![launcherTile.label isEqualToString:wantLabel]) {
+            launcherTile.label = wantLabel;
+            changed = YES;
+        }
+    } else {
+        DKTileRecord *rec = [[DKTileRecord alloc] init];
+        rec.kind = DKTileKindApplication;
+        rec.path = launcherPath;
+        rec.bundleIdentifier = launcherBID;
+        rec.label = wantLabel;
+        rec.pinned = YES;
+        launcherTile = [DKTile tileFromRecord:rec];
+        launcherTile.pinned = YES;
+        [launcherTile refreshIconForDarkAppearance:self.darkAppearance trashFull:self.trashMonitor.isTrashFull];
+        [self.pinnedAppTiles insertObject:launcherTile atIndex:0];
+        changed = YES;
+    }
+
+    if (changed) {
+        [self persistLayout];
+        [self recomposeTilesAndNotifyAnimate:YES slidePositions:YES];
+        if ([self.delegate respondsToSelector:@selector(dockModelDidUpdateIcons:)]) {
+            [self.delegate dockModelDidUpdateIcons:self];
+        }
+    }
+    return changed;
 }
 
 @end

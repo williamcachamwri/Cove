@@ -1049,6 +1049,7 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
     NSString *bid = self.bundleIdentifier;
     if ([bid isEqualToString:@"com.apple.apps.launcher"] ||
         [bid isEqualToString:@"com.apple.launchpad.launcher"] ||
+        [bid isEqualToString:@"com.william.zapps"] ||
         [bid isEqualToString:@"com.apple.exposelauncher"] ||
         [bid isEqualToString:@"com.apple.finder"]) {
         return YES;
@@ -1057,6 +1058,7 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
     if (p.length > 0 &&
         ([p isEqualToString:@"/System/Applications/Apps.app"] ||
          [p isEqualToString:@"/System/Applications/Launchpad.app"] ||
+         [p isEqualToString:@"/Applications/ZApps.app"] ||
          [p isEqualToString:@"/System/Applications/Mission Control.app"])) {
         return YES;
     }

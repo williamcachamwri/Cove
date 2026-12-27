@@ -1159,6 +1159,21 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
     }
 }
 
+static BOOL DKTileIsAppsLauncherTile(DKTile * _Nullable tile) {
+    if (!tile) return NO;
+    NSString *bid = tile.bundleIdentifier;
+    if ([bid isEqualToString:@"com.apple.apps.launcher"] ||
+        [bid isEqualToString:@"com.apple.launchpad.launcher"] ||
+        [bid isEqualToString:@"com.william.zapps"]) {
+        return YES;
+    }
+    NSString *p = tile.path;
+    return (p.length > 0 &&
+            ([p isEqualToString:@"/System/Applications/Apps.app"] ||
+             [p isEqualToString:@"/System/Applications/Launchpad.app"] ||
+             [p isEqualToString:@"/Applications/ZApps.app"]));
+}
+
 #pragma mark - Primary Click & File Drops
 
 - (void)performPrimaryActionForTile:(DKTile *)tile modifierFlags:(NSEventModifierFlags)flags {
@@ -1166,6 +1181,22 @@ static OSStatus DKSendFinderEmptyTrashAppleEvent(BOOL askConfirmation, CGDirectD
 
     BOOL cmdHeld = (flags & NSEventModifierFlagCommand) != 0;
     BOOL optHeld = (flags & NSEventModifierFlagOption) != 0;
+
+    // Clicking the Apps/ZApps tile toggles Cove's integrated in-process Zig ZApps launcher (<10ms)
+    // when useZAppsLauncher is enabled, instead of spawning Apple's Spotlight Apps.app.
+    if (!cmdHeld && !optHeld &&
+        (tile.kind == DKTileKindApplication || tile.kind == DKTileKindRecentApp) &&
+        DKTileIsAppsLauncherTile(tile) &&
+        self.model.preferences.useZAppsLauncher) {
+        if ([self.delegate respondsToSelector:@selector(actionsDidRequestToggleZAppsLauncher:)] &&
+            [self.delegate actionsDidRequestToggleZAppsLauncher:self]) {
+            return;
+        }
+    }
+
+    if ([self.delegate respondsToSelector:@selector(actionsWillActivateOtherTile:)]) {
+        [self.delegate actionsWillActivateOtherTile:self];
+    }
 
     // Pure Command-Click (without Option) reveals app/file/folder in Finder (matching Dock.app)
     if (cmdHeld && !optHeld && tile.path.length > 0 && tile.kind != DKTileKindTrash) {
@@ -2152,6 +2183,11 @@ static BOOL DKAXRaiseOrUnminimizeWindowForPID(pid_t pid, BOOL *outHasAnyVisibleW
                 NSURL *u = [NSURL URLWithString:tile.urlString];
                 if (u) [NSWorkspace.sharedWorkspace openURL:u];
                 return u != nil;
+            }
+            if (DKTileIsAppsLauncherTile(tile) && self.model.preferences.useZAppsLauncher &&
+                [self.delegate respondsToSelector:@selector(actionsDidRequestToggleZAppsLauncher:)] &&
+                [self.delegate actionsDidRequestToggleZAppsLauncher:self]) {
+                return YES;
             }
             [self openOrActivateApplicationTile:tile];
             return YES;

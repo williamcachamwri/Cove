@@ -75,6 +75,8 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, copy) NSString *activeProfileName;                   // Named Dock Profile ("Default", "Work", "Focus", "Presentation", ...)
 @property (nonatomic, assign) DKAppGroupOpenStyle appGroupStyle; // Default open style for App Groups (Glass Grid vs Radial Arc)
 @property (nonatomic, assign) BOOL festiveFinderIcon;     // Christmas Santa hat & knit scarf overlay on Finder Dock icon
+@property (nonatomic, assign) BOOL useZAppsLauncher;      // Replace stock Apps.app with integrated Zig ZApps launcher (default YES)
+@property (nonatomic, assign) BOOL zappsTrackpadPinchEnabled; // 4-5 finger trackpad pinch-in open / spread-out close (default YES)
 @property (nonatomic, assign) BOOL hasCompletedOnboarding; // Guided first-launch tour completed
 @property (nonatomic, assign) BOOL minimizeToApplication;
 @property (nonatomic, assign) BOOL showHidden;            // com.apple.dock "showhidden" (default NO: hidden apps stay full opacity)

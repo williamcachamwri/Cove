@@ -354,6 +354,17 @@
         _stockDockSuppressor = [[DKStockDockSuppressor alloc] initWithDockDomain:@"com.apple.dock"
                                                                   backupFilePath:[DKStockDockSuppressor defaultBackupFilePath]
                                                           applyLiveSystemActions:model.observeSystem];
+        _zappsController = [[DKZAppsController alloc] init];
+        _zappsController.onRequestOpenSettings = ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s && s.onRequestOpenSettings) s.onRequestOpenSettings();
+        };
+        _zappsController.onTrackpadPinchToggled = ^(BOOL enabled) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.model.preferences.zappsTrackpadPinchEnabled = enabled;
+            [s.model.preferences save];
+        };
         _miniPlayerLayer = [[DKMiniPlayerLayer alloc] init];
         _miniPlayerLayer.hidden = YES;
         _miniPlayerLayer.zPosition = 2.0;
@@ -722,6 +733,14 @@
     }
 }
 
+- (void)syncZAppsControllerState {
+    DKPreferences *p = self.model.preferences;
+    [self.zappsController syncWithEnabled:p.useZAppsLauncher
+                     trackpadPinchEnabled:p.zappsTrackpadPinchEnabled
+                            observeSystem:self.model.observeSystem];
+    [self.model refreshAppsLauncherTileLabel];
+}
+
 - (void)applyPrivacyShieldActive:(BOOL)active {
     BOOL changed = (self.privacyShieldActive != active) ||
                    (self.messagesPillLayer.privacyShieldActive != active) ||
@@ -869,6 +888,7 @@
     [self syncBezelHUDMonitorState];
     [self syncPrivacyShieldState];
     [self syncStockDockSuppressionState];
+    [self syncZAppsControllerState];
     [self syncTileSublayers];
     [self syncFolderProgressSubscribers];
     [self relayoutImmediate];
@@ -1088,6 +1108,7 @@
     [self.messagesMonitor stopMonitoring];
     [self.systemHUDMonitor stop];
     [self.windowMinimizeManager stop];
+    [self.zappsController stop];
     [self.stockDockSuppressor stopSuppressingAndRestore];
     [self.systemObserver stop];
     [self stopAllFolderProgressSubscribers];
@@ -1117,6 +1138,7 @@
     [self.stackController dismiss];
     [self.appGroupController dismissAnimated:NO];
     [self.dropShelfController dismissAnimated:NO];
+    [self.zappsController handleSystemWillSleep];
     [self sleepAnimationLoopIfIdle];
     [self stopMiniPlayerVisualTimer];
     [self.model setLiveClockPaused:YES];
@@ -1170,6 +1192,7 @@
         [s.messagesMonitor recoverAfterSystemWake];
         [s.weatherMonitor recoverAfterSystemWake];
         [s.systemHUDMonitor resumeAfterWakeOrUnlock];
+        [s.zappsController handleSystemDidWake];
         [DKIconAppearanceMonitor.sharedMonitor recoverAfterSystemWake];
         if (s.model.preferences.showCalendarWidget &&
             s.model.preferences.calendarDisplayStyle == DKCalendarDisplayStyleInlineDock) {

@@ -191,6 +191,7 @@ static NSArray<NSURL *> *DKAutomationURLsFromArguments(NSArray<NSString *> *args
     NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
     BOOL allowSecondary = [args containsObject:@"--open-settings"] ||
                           [args containsObject:@"--open-onboarding"] ||
+                          [args containsObject:@"--open-zapps"] ||
                           [args containsObject:@"--preview-messages"] ||
                           [args containsObject:@"--preview-miniplayer"] ||
                           [args containsObject:@"--preview-window-strip"] ||
@@ -233,6 +234,12 @@ static NSArray<NSURL *> *DKAutomationURLsFromArguments(NSArray<NSString *> *args
     [self.preferences load];
 
     self.model = [[DKDockModel alloc] initWithPreferences:self.preferences trashMonitor:nil observeSystem:YES];
+    // One-time migration when upgrading into unified Cove + ZApps:
+    // remove any legacy standalone /Applications/ZApps.app duplicate and place ZApps right beside Finder.
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"dk.migrated-integrated-zapps-v1"]) {
+        [self.model ensureAppsLauncherTileBesideFinder];
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"dk.migrated-integrated-zapps-v1"];
+    }
     self.controller = [[DKDockBarController alloc] initWithModel:self.model];
     __weak typeof(self) weakSelf = self;
     self.controller.onRequestOpenSettings = ^{
@@ -496,6 +503,12 @@ static NSArray<NSURL *> *DKAutomationURLsFromArguments(NSArray<NSString *> *args
             ev.displayDuration = 30.0;
             ev.actionFileURL = [NSURL fileURLWithPath:@"/System/Applications/Calculator.app"];
             [weakSelf.controller.systemHUDMonitor injectTestSystemEvent:ev];
+        });
+    }
+
+    if ([args containsObject:@"--open-zapps"]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(300 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            [weakSelf.controller.zappsController showWithInitialQuery:nil];
         });
     }
 

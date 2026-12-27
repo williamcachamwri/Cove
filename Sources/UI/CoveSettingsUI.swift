@@ -296,6 +296,9 @@ private enum CoveSearchCatalog {
         .init(tab: .appGroups, section: "Opening Style", title: "Default Group Style", keywords: ["group", "folder", "glass", "grid", "radial", "arc", "fan", "ios", "pages"]),
         .init(tab: .appGroups, section: "Dock Groups", title: "Dock Groups", keywords: ["group", "bundle", "folder", "apps", "add", "delete", "rename", "ungroup"]),
 
+        .init(tab: .behavior, section: "App Launcher (ZApps)", title: "Use ZApps Instead of macOS Apps", keywords: ["zapps", "apps", "launchpad", "launcher", "zig", "spotlight", "option space", "finder"]),
+        .init(tab: .behavior, section: "App Launcher (ZApps)", title: "4–5 Finger Trackpad Pinch", keywords: ["zapps", "trackpad", "pinch", "spread", "gesture", "multitouch"]),
+
         .init(tab: .behavior, section: "Dock Tools", title: "Dock-Anchored System HUD", keywords: ["volume", "brightness", "backlight", "osd", "bezel", "hud", "notch", "speaker", "sun", "input", "telex", "caps lock", "bluetooth", "airpods", "battery", "magsafe", "microphone", "mic", "mute", "downloads", "finder", "drop shelf"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Input Source & Caps Lock", keywords: ["keyboard", "language", "vietnamese", "telex", "abc", "input", "caps lock"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Bluetooth & Battery Events", keywords: ["bluetooth", "airpods", "headphones", "battery", "charging", "magsafe", "power"]),
@@ -445,6 +448,8 @@ final class CoveSettingsStore: ObservableObject {
 
     @Published var minimizeEffect: Int = 0
     @Published var minimizeToApp: Bool = false
+    @Published var useZAppsLauncher: Bool = true
+    @Published var zappsTrackpadPinchEnabled: Bool = true
     @Published var suppressStockDock: Bool = true
     @Published var autohide: Bool = false
     @Published var hideInFullscreen: Bool = true
@@ -593,6 +598,8 @@ final class CoveSettingsStore: ObservableObject {
                 : Int(DKAppGroupOpenStyleGlassGrid.rawValue)
             minimizeEffect = Int(p.minimizeEffect.rawValue)
             minimizeToApp = p.minimizeToApplication
+            useZAppsLauncher = p.useZAppsLauncher
+            zappsTrackpadPinchEnabled = p.zappsTrackpadPinchEnabled
             suppressStockDock = p.suppressStockDock
             autohide = p.autohide
             hideInFullscreen = p.hideInFullscreen
@@ -922,6 +929,8 @@ final class CoveSettingsStore: ObservableObject {
         p.appGroupStyle = DKAppGroupOpenStyle(rawValue: UInt32(appGroupStyle))
         p.minimizeEffect = DKMinimizeEffect(rawValue: UInt32(minimizeEffect))
         p.minimizeToApplication = minimizeToApp
+        p.useZAppsLauncher = useZAppsLauncher
+        p.zappsTrackpadPinchEnabled = zappsTrackpadPinchEnabled
         p.suppressStockDock = suppressStockDock
         p.autohide = autohide
         p.hideInFullscreen = hideInFullscreen
@@ -3296,7 +3305,7 @@ private struct CoveAboutSettingsView: View {
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(Color.primary)
                 Spacer()
-                Text("C · Objective-C · Metal · SwiftUI")
+                Text("C · Objective-C · Zig · Metal · SwiftUI")
                     .font(.system(size: 12.5, weight: .regular))
                     .foregroundStyle(Color.secondary)
             }
@@ -3824,6 +3833,44 @@ struct CovePreferencesView: View {
 
     private var behaviorPage: some View {
         Form {
+            Section("App Launcher (ZApps)") {
+                CoveSettingRow(
+                    title: "Use ZApps Instead of macOS Apps",
+                    description: "Replaces the Apps icon beside Finder with Cove's built-in Zig + Liquid Glass launcher (⌥Space). 0.79 µs search, ~4× less active RAM, ~6.7× less idle RAM."
+                ) {
+                    Toggle("", isOn: $store.useZAppsLauncher)
+                        .labelsHidden()
+                        .onChange(of: store.useZAppsLauncher) { _, enabled in
+                            store.applyAndSave()
+                            if enabled {
+                                store.controller?.model.ensureAppsLauncherTileBesideFinder()
+                                store.controller?.relayoutImmediate()
+                            }
+                        }
+                }
+
+                if store.useZAppsLauncher {
+                    CoveSettingRow(
+                        title: "4–5 Finger Trackpad Pinch",
+                        description: "Pinch 4–5 fingers inward on Trackpad to open ZApps and spread outward to close without triggering Show Desktop."
+                    ) {
+                        Toggle("", isOn: $store.zappsTrackpadPinchEnabled)
+                            .labelsHidden()
+                            .onChange(of: store.zappsTrackpadPinchEnabled) { _, _ in store.applyAndSave() }
+                    }
+
+                    CoveSettingRow(
+                        title: "Launch ZApps",
+                        description: "Open the integrated Zig launcher right away or press ⌥Space anywhere."
+                    ) {
+                        Button("Open ZApps") {
+                            store.controller?.zappsController.toggle()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
             Section("Dock Tools") {
                 CoveSettingRow(
                     title: "Dock-Anchored System HUD",
