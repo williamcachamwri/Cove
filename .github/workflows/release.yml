@@ -118,9 +118,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${MACOS_CERT_P12}" || -z "${MACOS_CERT_PASSWORD}" ]]; then
-            echo "::warning::MACOS_CERT_P12 / MACOS_CERT_PASSWORD secrets are not configured; falling back to ad-hoc signing. Ad-hoc builds change CDHash every release and reset macOS TCC permissions on update."
-            echo "identity=-" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::Configure MACOS_CERT_P12 and MACOS_CERT_PASSWORD with the same signing certificate for every release."
+            exit 1
           fi
           KEYCHAIN="$RUNNER_TEMP/cove-signing.keychain-db"
           KEYCHAIN_PASS=$(openssl rand -hex 24)

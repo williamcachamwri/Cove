@@ -152,9 +152,12 @@ cd Cove
 ./Scripts/build.sh Release test
 
 # Install to /Applications and launch
-ditto build/Release/Cove.app /Applications/Cove.app
-open -a /Applications/Cove.app
+./Scripts/install.sh
 ```
+
+Builds require a valid Developer ID Application or Apple Development identity. Set `CODESIGN_IDENTITY` or put its full name or fingerprint on the first line of the ignored `.codesign-identity` file. With multiple identities the build pins its automatic selection. Use the same certificate and private key in the release workflow’s `MACOS_CERT_P12` secret across Sparkle updates.
+
+For permission testing, launch only `/Applications/Cove.app`. The installer checks that the designated requirement matches the installed copy before swapping bundles. Without a signing identity, `./Scripts/build.sh Release test-only` runs tests without producing an app.
 
 Run AddressSanitizer and release-workflow security tests with:
 

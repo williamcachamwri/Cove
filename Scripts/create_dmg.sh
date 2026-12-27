@@ -24,6 +24,8 @@ if [[ -z "${OUT_DMG}" ]]; then
   OUT_DMG="build/Cove-v${VERSION}-arm64.dmg"
 fi
 
+source Scripts/signing.sh
+verify_cove "$APP_PATH"
 mkdir -p "$(dirname "${OUT_DMG}")"
 rm -f "${OUT_DMG}" "${OUT_DMG}.sha256"
 
@@ -43,6 +45,7 @@ trap cleanup EXIT
 # Stage Cove.app + /Applications drag-install symlink
 mkdir -p "${STAGE_DIR}/root"
 ditto "${APP_PATH}" "${STAGE_DIR}/root/Cove.app"
+verify_cove "${STAGE_DIR}/root/Cove.app"
 ln -s /Applications "${STAGE_DIR}/root/Applications"
 
 # Compute comfortable read-write DMG size (app size + 40 MB headroom)

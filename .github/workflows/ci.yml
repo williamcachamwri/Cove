@@ -21,6 +21,9 @@ jobs:
       - name: Validate shell scripts
         run: for script in Scripts/*.sh; do bash -n "$script" || exit; done
 
+      - name: Test signing safeguards
+        run: bash Tests/signing.sh
+
       - name: Validate Python scripts
         run: python3 -m py_compile Scripts/*.py
 
@@ -51,30 +54,19 @@ jobs:
         run: ./Scripts/fetch_sparkle.sh
 
       - name: Build Release & run full test suite
-        run: ./Scripts/build.sh Release test
-
-      - name: Verify embedded Sparkle.framework & code signature
-        run: |
-          test -d build/Release/Cove.app/Contents/Frameworks/Sparkle.framework
-          codesign --verify --deep --strict build/Release/Cove.app
+        run: ./Scripts/build.sh Release test-only
 
       - name: Verify macOS deployment metadata and runtime-only glass linkage
         run: |
-          app=build/Release/Cove.app
-          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = 14.0
-          build_metadata="$(xcrun vtool -show-build "$app/Contents/MacOS/Cove")"
+          exe=build/Release/Cove-link-test
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)" = 14.0
+          build_metadata="$(xcrun vtool -show-build "$exe")"
           grep -Eq 'minos[[:space:]]+14\.0([[:space:]]|$)' <<< "$build_metadata"
-          imports="$(xcrun nm -u "$app/Contents/MacOS/Cove")"
+          imports="$(xcrun nm -u "$exe")"
           if grep -Fq '_OBJC_CLASS_$_NSGlassEffectView' <<< "$imports"; then
             echo "Unexpected direct linkage to a macOS 26-only class" >&2
             exit 1
           fi
 
       - name: Run full AddressSanitizer test suite
-        run: ./Scripts/build.sh ASan test
-
-      - name: Smoke-test DMG packaging
-        run: |
-          ./Scripts/create_dmg.sh build/Release/Cove.app build/Cove-ci-arm64.dmg
-          test -f build/Cove-ci-arm64.dmg
-          test -f build/Cove-ci-arm64.dmg.sha256
+        run: ./Scripts/build.sh ASan test-only

@@ -13,8 +13,14 @@ case "$mode" in
   Debug)   flags=(-O0); swift_flags=(-Onone) ;;
   ASan)    flags=(-O1 -fsanitize=address -fno-omit-frame-pointer); swift_flags=(-Onone -sanitize=address) ;;
   TSan)    flags=(-O1 -fsanitize=thread -fno-omit-frame-pointer);  swift_flags=(-Onone -sanitize=thread) ;;
-  *) echo "Usage: $0 [Release|Debug|ASan|TSan] [test|benchmark]" >&2; exit 1 ;;
+  *) echo "Usage: $0 [Release|Debug|ASan|TSan] [test|benchmark|test-only]" >&2; exit 1 ;;
 esac
+
+source Scripts/signing.sh
+# Hosted PR runners compile and test without creating any installable bundle.
+if [[ ${2:-} != test-only ]]; then
+  resolve_identity
+fi
 
 # Compile Liquid Glass AppIcon if Assets.car is missing or stale
 if [[ -d Icon/AppIcon.icon ]] && [[ ! -f Resources/Assets.car || Icon/AppIcon.icon/icon.json -nt Resources/Assets.car ]]; then
@@ -32,7 +38,7 @@ fi
 
 out="build/$mode"
 app="$out/Cove.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks" "$out/obj"
+mkdir -p "$out/obj"
 
 sdk_path=$(xcrun --show-sdk-path)
 include_flags=()
@@ -96,74 +102,57 @@ while IFS= read -r src; do
   objects+=("$obj")
 done < <(find Sources -name '*.m' | LC_ALL=C sort)
 
-# Validate and copy English-only resources + compiled Liquid Glass AppIcon assets
-plutil -lint Info.plist Resources/en.lproj/Localizable.strings >/dev/null
-cp Info.plist "$app/Contents/"
-/usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
-rm -rf "$app/Contents/Resources"/*.lproj
-cp -R Resources/en.lproj "$app/Contents/Resources/"
-if [[ -f Resources/Assets.car ]]; then
-  cp Resources/Assets.car "$app/Contents/Resources/Assets.car"
-fi
-if [[ -f Resources/AppIcon.icns ]]; then
-  cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-fi
-if [[ -f Resources/FestiveFinder.png ]]; then
-  cp Resources/FestiveFinder.png "$app/Contents/Resources/FestiveFinder.png"
-fi
-if [[ -d Resources/MediaRemoteAdapter ]]; then
-  rm -rf "$app/Contents/Resources/MediaRemoteAdapter"
-  cp -R Resources/MediaRemoteAdapter "$app/Contents/Resources/MediaRemoteAdapter"
-fi
+if [[ ${2:-} == test-only ]]; then
+  xcrun clang "${objc_flags[@]}" "${objects[@]}" "${link_flags[@]}" -o "$out/Cove-link-test"
+  set -- "$mode" test
+else
+  rm -rf "$app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
+  # Validate and copy English-only resources + compiled Liquid Glass AppIcon assets
+  plutil -lint Info.plist Resources/en.lproj/Localizable.strings >/dev/null
+  cp Info.plist "$app/Contents/"
+  /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
+  rm -rf "$app/Contents/Resources"/*.lproj
+  ditto Resources/en.lproj "$app/Contents/Resources/"
+  if [[ -f Resources/Assets.car ]]; then
+    cp Resources/Assets.car "$app/Contents/Resources/Assets.car"
+  fi
+  if [[ -f Resources/AppIcon.icns ]]; then
+    cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+  fi
+  if [[ -f Resources/FestiveFinder.png ]]; then
+    cp Resources/FestiveFinder.png "$app/Contents/Resources/FestiveFinder.png"
+  fi
+  if [[ -d Resources/MediaRemoteAdapter ]]; then
+    rm -rf "$app/Contents/Resources/MediaRemoteAdapter"
+    ditto Resources/MediaRemoteAdapter "$app/Contents/Resources/MediaRemoteAdapter"
+  fi
 
-# Embed Sparkle 2 framework preserving symlinks
-rm -rf "$app/Contents/Frameworks/Sparkle.framework"
-ditto build/Sparkle/Sparkle.framework "$app/Contents/Frameworks/Sparkle.framework"
+  # Embed Sparkle 2 framework preserving symlinks
+  rm -rf "$app/Contents/Frameworks/Sparkle.framework"
+  ditto build/Sparkle/Sparkle.framework "$app/Contents/Frameworks/Sparkle.framework"
 
-# Link Cove.app executable
-exe="$app/Contents/MacOS/Cove"
-xcrun clang "${objc_flags[@]}" "${objects[@]}" "${link_flags[@]}" -o "$exe"
-xcrun dsymutil "$exe" -o "$out/Cove.dSYM"
+  # Link Cove.app executable
+  exe="$app/Contents/MacOS/Cove"
+  xcrun clang "${objc_flags[@]}" "${objects[@]}" "${link_flags[@]}" -o "$exe"
+  xcrun dsymutil "$exe" -o "$out/Cove.dSYM"
 
-# Sign with a stable Developer ID or Apple Development identity so macOS TCC
-# permissions (Accessibility, Screen Recording, Full Disk Access, Contacts)
-# persist across rebuilds and updates instead of resetting on ad-hoc CDHash changes.
-sign_id="${CODESIGN_IDENTITY:-}"
-if [[ -z "$sign_id" && -f ".codesign-identity" ]]; then
-  sign_id=$(head -n 1 .codesign-identity | tr -d '\r\n')
-fi
-if [[ -z "$sign_id" ]]; then
-  sign_id=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/{print $2}' | LC_ALL=C sort | head -n 1 || true)
-fi
-if [[ -z "$sign_id" ]]; then
-  sign_id=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2}' | LC_ALL=C sort | head -n 1 || true)
-fi
-if [[ -z "$sign_id" ]]; then
-  sign_id="-"
-  echo "warning: no codesigning identity found; falling back to ad-hoc signing (macOS TCC permissions will reset on every rebuild)." >&2
-fi
-
-sign_opts=(--force --sign "$sign_id")
-if [[ "$sign_id" == "Developer ID Application:"* ]]; then
-  sign_opts+=(--options runtime --timestamp)
-fi
-
-if [[ -d "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" ]]; then
-  codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" >/dev/null
-  codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapterTestClient" >/dev/null
-fi
-if [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]]; then
   sp_ver="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
   codesign "${sign_opts[@]}" "$sp_ver/XPCServices/Downloader.xpc" >/dev/null
   codesign "${sign_opts[@]}" "$sp_ver/XPCServices/Installer.xpc" >/dev/null
   codesign "${sign_opts[@]}" "$sp_ver/Autoupdate" >/dev/null
   codesign "${sign_opts[@]}" "$sp_ver/Updater.app" >/dev/null
-  codesign "${sign_opts[@]}" "$app/Contents/Frameworks/Sparkle.framework" >/dev/null
+  if [[ -d "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" ]]; then
+    codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapterTestClient" >/dev/null
+    codesign "${sign_opts[@]}" "$app/Contents/Resources/MediaRemoteAdapter/MediaRemoteAdapter.framework" >/dev/null
+  fi
+  codesign "${sign_opts[@]}" "$app/Contents/Frameworks/Sparkle.framework"
+  codesign "${sign_opts[@]}" "$app" >/dev/null
+  verify_cove "$app"
+  team_id=$(codesign -dv "$app" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2; exit}')
+  echo "[$mode] Built and verified: $app ($(file -b "$exe"), signed: $sign_id, team: ${team_id:-none})"
+
 fi
-codesign "${sign_opts[@]}" "$app" >/dev/null
-codesign --verify --deep --strict "$app"
-team_id=$(codesign -dv "$app" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2; exit}')
-echo "[$mode] Built and verified: $app ($(file -b "$exe"), signed: $sign_id, team: ${team_id:-none})"
 
 if [[ ${2:-} == test || ${2:-} == benchmark ]]; then
   test_rpath="-Wl,-rpath,$PWD/build/Sparkle"
