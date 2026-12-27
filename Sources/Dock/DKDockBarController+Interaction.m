@@ -29,7 +29,7 @@
         } else {
             self.scrubbingBezelHUD = YES;
         }
-        layer.barInteractiveActive = YES;
+        [layer trackBarAtLocalPoint:hudLocal dragging:YES];
         [self.bezelHUDDismissTimer invalidate];
         self.bezelHUDDismissTimer = nil;
         float frac = [layer progressFractionAtLocalPoint:hudLocal];
@@ -44,7 +44,8 @@
 }
 
 - (void)applyBezelHUDScrubDragAtLocalPoint:(CGPoint)hudLocal inLayer:(DKBezelHUDLayer *)layer {
-    if (!layer) return;
+    if (!layer || ![layer hasInteractiveControl] || CGRectIsEmpty(layer.progressTrackFrame)) return;
+    [layer trackBarAtLocalPoint:hudLocal dragging:YES];
     float frac = [layer progressFractionAtLocalPoint:hudLocal];
     DKSystemHUDKind kind = layer.currentKind;
     if (kind == DKSystemHUDKindVolume) [self.systemHUDMonitor setVolumeLevel:frac];
@@ -66,14 +67,15 @@
                                    localPt.y - self.bezelStandaloneHUDLocalFrame.origin.y);
     BOOL overBar = [self.bezelStandaloneHUDLayer containsProgressBarLocalPoint:hudLocal];
     BOOL overAction = [self.bezelStandaloneHUDLayer containsActionPillLocalPoint:hudLocal];
-    self.bezelStandaloneHUDLayer.barInteractiveActive = overBar;
+    BOOL wasOverBar = self.bezelStandaloneHUDLayer.barInteractiveActive;
+    [self.bezelStandaloneHUDLayer trackBarAtLocalPoint:hudLocal dragging:NO];
     self.bezelStandaloneHUDLayer.actionPillHovered = overAction;
     if (overBar || overAction) {
         [NSCursor.pointingHandCursor set];
     } else if (wasInside) {
         [NSCursor.arrowCursor set];
     }
-    if (!wasInside || self.bezelFullscreenCompactAmount > 0.01) {
+    if (!wasInside || overBar || wasOverBar || self.bezelFullscreenCompactAmount > 0.01) {
         [self wakeupAnimationLoop];
     }
 }
@@ -113,10 +115,10 @@
 }
 
 - (void)standaloneBezelMouseUp:(NSEvent *)event {
-    (void)event;
     if (!self.scrubbingStandaloneBezelHUD) return;
     self.scrubbingStandaloneBezelHUD = NO;
-    self.bezelStandaloneHUDLayer.barInteractiveActive = self.pointerInsideStandaloneBezelHUD;
+    [self.bezelStandaloneHUDLayer trackBarAtLocalPoint:CGPointMake(event.locationInWindow.x - self.bezelStandaloneHUDLocalFrame.origin.x,
+        event.locationInWindow.y - self.bezelStandaloneHUDLocalFrame.origin.y) dragging:NO];
     if (self.showingTransientBezelEvent) {
         [self scheduleBezelHUDDismissAfterDelay:MAX(0.8, self.bezelHUDDismissDelay)];
     }
@@ -161,7 +163,7 @@
                                        localPt.y - self.bezelHUDCurrentFrame.origin.y);
         BOOL overBar = [self.bezelHUDLayer containsProgressBarLocalPoint:hudLocal];
         BOOL overAction = [self.bezelHUDLayer containsActionPillLocalPoint:hudLocal];
-        self.bezelHUDLayer.barInteractiveActive = overBar;
+        [self.bezelHUDLayer trackBarAtLocalPoint:hudLocal dragging:NO];
         self.bezelHUDLayer.actionPillHovered = overAction;
         if (overBar || overAction) {
             [NSCursor.pointingHandCursor set];
@@ -1838,7 +1840,8 @@
 
     if (self.scrubbingBezelHUD) {
         self.scrubbingBezelHUD = NO;
-        self.bezelHUDLayer.barInteractiveActive = self.pointerInsideBezelHUD;
+        [self.bezelHUDLayer trackBarAtLocalPoint:CGPointMake(event.locationInWindow.x - self.bezelHUDCurrentFrame.origin.x,
+            event.locationInWindow.y - self.bezelHUDCurrentFrame.origin.y) dragging:NO];
         [self scheduleBezelHUDDismissAfterDelay:MAX(0.8, self.bezelHUDDismissDelay)];
         [self wakeupAnimationLoop];
         [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];

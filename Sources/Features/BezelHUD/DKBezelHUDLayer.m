@@ -182,7 +182,12 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
 @property (nonatomic, strong) CATextLayer *titleLayer;
 @property (nonatomic, copy) NSString *currentTitleText;
 
-// Compact rounded capsule progress bar
+@property (nonatomic, strong) CAShapeLayer *ruler;
+@property (nonatomic, strong) CALayer *pointerMark;
+@property (nonatomic, strong) CALayer *pendingRange;
+@property (nonatomic) CGFloat pointerFraction;
+@property (nonatomic) CGFloat titleWidth;
+@property (nonatomic) CGSize badgeSize;
 @property (nonatomic, strong) CALayer *progressTrackLayer;
 @property (nonatomic, strong) CALayer *progressFillLayer;
 
@@ -468,7 +473,21 @@ static NSAttributedString *DKAttributedHUDText(NSString *text,
     _progressFillLayer = [CALayer layer];
     _progressFillLayer.cornerCurve = kCACornerCurveContinuous;
     _progressFillLayer.actions = DKNoAnimActions();
+    _pendingRange = [CALayer layer];
+    _pendingRange.actions = DKNoAnimActions();
+    _pendingRange.opacity = 0.42;
+    [_progressTrackLayer addSublayer:_pendingRange];
     [_progressTrackLayer addSublayer:_progressFillLayer];
+
+    _ruler = [CAShapeLayer layer];
+    _ruler.actions = DKNoAnimActions();
+    _ruler.lineCap = kCALineCapRound;
+    _ruler.fillColor = nil;
+    [_contentLayer addSublayer:_ruler];
+    _pointerMark = [CALayer layer];
+    _pointerMark.actions = DKNoAnimActions();
+    _pointerMark.cornerRadius = 1;
+    [_contentLayer addSublayer:_pointerMark];
 }
 
 - (void)buildDigitSlotLayers {
@@ -696,18 +715,24 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
             : [NSColor colorWithSRGBRed:0.22 green:0.48 blue:0.94 alpha:0.95];
     }
     self.progressFillLayer.backgroundColor = fill.CGColor;
+    self.pendingRange.backgroundColor = fill.CGColor;
+    self.ruler.strokeColor = self.primaryForegroundColor.CGColor;
+    self.pointerMark.backgroundColor = self.primaryForegroundColor.CGColor;
+    self.pointerMark.borderWidth = 0.5;
+    self.pointerMark.borderColor = (self.darkAppearance ? NSColor.blackColor : NSColor.whiteColor).CGColor;
 }
 
 - (void)updateTitleAttributedString {
-    NSFont *font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
+    NSFont *font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
     NSColor *color = (self.currentKind == DKSystemHUDKindVolume && self.muted)
         ? (self.darkAppearance ? [NSColor colorWithWhite:1.0 alpha:0.64] : [NSColor colorWithWhite:0.10 alpha:0.58])
         : self.primaryForegroundColor;
+    self.titleWidth = ceil([self.currentTitleText sizeWithAttributes:@{NSFontAttributeName: font}].width);
     self.titleLayer.string = DKAttributedHUDText(self.currentTitleText, font, color, NSTextAlignmentLeft);
 }
 
 - (void)refreshDigitAttributedStrings {
-    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:13.0 weight:NSFontWeightBold];
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:13.0 weight:NSFontWeightSemibold];
     NSColor *color = (self.currentKind == DKSystemHUDKindVolume && self.muted)
         ? (self.darkAppearance ? [NSColor colorWithWhite:1.0 alpha:0.45] : [NSColor colorWithWhite:0.10 alpha:0.45])
         : self.numericForegroundColor;
@@ -863,6 +888,10 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
         }
         pillInteractive = (event.kind == DKSystemHUDKindMicActivity) ||
                           (event.kind == DKSystemHUDKindDownloadActivity && event.activeFlag && event.actionFileURL != nil);
+    }
+    if (![self.currentBadgeText isEqualToString:nextBadge]) {
+        self.badgeSize = [nextBadge sizeWithAttributes:@{NSFontAttributeName:
+            [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold]}];
     }
     self.currentBadgeText = nextBadge;
     self.actionPillInteractive = pillInteractive;
@@ -1029,6 +1058,10 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
         }
     }
 
+    if (kindChanged || !isHardwareSlider) {
+        self.barInteractiveActive = NO;
+        self.barThicknessPos = 0;
+    }
     self.hasInitializedValue = YES;
     [self updateProgressBarColors];
     [self applyVisualTransforms];
@@ -1164,7 +1197,9 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
 
     // 8. Bar interactive thickness ease
     double targetThick = self.barInteractiveActive ? 1.0 : 0.0;
-    if (fabs(self.barThicknessPos - targetThick) > 0.005) {
+    if (self.barThicknessPos != targetThick && NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.barThicknessPos = targetThick;
+    } else if (fabs(self.barThicknessPos - targetThick) > 0.005) {
         self.barThicknessPos += (targetThick - self.barThicknessPos) * fmin(1.0, dt * 16.0);
         if (fabs(self.barThicknessPos - targetThick) < 0.008) self.barThicknessPos = targetThick;
         else active = YES;
@@ -1220,7 +1255,7 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
     CGFloat outerR = innerR + rayLen;
     self.sunRayLength = rayLen;
 
-    if (fabs(rayLen - self.lastBuiltSunRayLen) > 0.012) {
+    if (self.currentKind == DKSystemHUDKindBrightness && fabs(rayLen - self.lastBuiltSunRayLen) > 0.012) {
         self.lastBuiltSunRayLen = rayLen;
         for (int i = 0; i < 8; ++i) {
             CGFloat a = (CGFloat)i * (M_PI / 4.0);
@@ -1263,9 +1298,13 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
 
     // Compact rounded capsule progress bar + elastic limit bump
     CGRect tr = self.progressTrackFrame;
-    if (tr.size.width > 4.0) {
-        CGFloat barH = 5.2 + 1.2 * (CGFloat)self.barThicknessPos;
-        CGFloat barY = floor(CGRectGetMidY(tr) - barH * 0.5);
+    CGFloat focus = self.barThicknessPos;
+    self.pointerMark.hidden = !self.showNumericControls || focus <= 0 || tr.size.width < 8;
+    self.ruler.hidden = self.pointerMark.hidden || tr.size.width < 60;
+    self.progressTrackLayer.hidden = !self.showNumericControls || tr.size.width <= 4;
+    if (!self.progressTrackLayer.hidden) {
+        CGFloat barH = 4.5 + 2.5 * self.barThicknessPos;
+        CGFloat barY = CGRectGetMidY(tr) - barH * 0.5;
         CGFloat bumpX = (CGFloat)self.limitBumpPos;
         CGRect liveTrack = CGRectMake(tr.origin.x + bumpX * 0.45, barY, tr.size.width, barH);
         self.progressTrackLayer.frame = liveTrack;
@@ -1277,6 +1316,23 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
         self.progressFillLayer.frame = CGRectMake(0.0, 0.0, fillW, barH);
         self.progressFillLayer.cornerRadius = barH * 0.5;
         self.progressFillLayer.opacity = (frac > 0.002) ? 1.0f : 0.0f;
+
+        // The faint interval is the distance remaining to the requested level.
+        // It collapses with the existing spring, including during reversals.
+        CGFloat goal = self.targetValue * tr.size.width;
+        CGFloat distance = fabs(goal - fillW);
+        self.pendingRange.hidden = distance < 1 || fabs(frac - self.targetValue) < 0.005;
+        if (!self.pendingRange.hidden) {
+            self.pendingRange.frame = CGRectMake(MIN(goal, fillW), 0, distance, barH);
+            self.pendingRange.cornerRadius = barH * 0.5;
+        }
+        if (!self.pointerMark.hidden) {
+            self.ruler.opacity = 0.65 * focus;
+            self.ruler.position = CGPointMake(CGRectGetMidX(tr), CGRectGetMidY(tr) - 5 - 2 * focus);
+            self.pointerMark.opacity = focus;
+            CGFloat x = tr.origin.x + self.pointerFraction * tr.size.width;
+            self.pointerMark.frame = CGRectMake(x - 1.5, CGRectGetMidY(tr) - 6, 3, 12);
+        }
     }
 
     // Per-digit vertical rolling odometer offsets & edge fades
@@ -1318,6 +1374,10 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
     self.darkAppearance = darkAppearance;
     self.backingScale = sc;
 
+    if (appearanceChanged) {
+        [self updateIconPalette];
+        [self updateProgressBarColors];
+    }
     CGFloat rev = DKClampCG(self.revealProgress, 0.0, 1.0);
     if (rev <= 0.01 || earRect.size.width < 40.0 || earRect.size.height < 6.0) {
         self.hidden = YES;
@@ -1333,7 +1393,8 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
     CGFloat contentAlpha = DKClampCG((rev - 0.22) / 0.62, 0.0, 1.0);
     CGFloat contentLift = (1.0 - contentAlpha) * -5.0;
     CGFloat contentScale = 0.95 + 0.05 * contentAlpha;
-    self.contentLayer.frame = CGRectMake(0.0, 0.0, earRect.size.width, earRect.size.height);
+    self.contentLayer.bounds = (CGRect){CGPointZero, earRect.size};
+    self.contentLayer.position = CGPointMake(earRect.size.width / 2, earRect.size.height / 2);
     self.contentLayer.opacity = (float)contentAlpha;
     CATransform3D ct = CATransform3DMakeTranslation(0.0, contentLift, 0.0);
     ct = CATransform3DScale(ct, contentScale, contentScale, 1.0);
@@ -1347,7 +1408,8 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
     // Left: 18x18 animated icon
     CGFloat iconSide = 18.0;
     CGRect iconRect = CGRectMake(sidePad, floor(midY - iconSide * 0.5), iconSide, iconSide);
-    self.iconContainerLayer.frame = iconRect;
+    self.iconContainerLayer.bounds = (CGRect){CGPointZero, iconRect.size};
+    self.iconContainerLayer.position = CGPointMake(CGRectGetMidX(iconRect), CGRectGetMidY(iconRect));
     self.volumeIconGroup.frame = CGRectMake(0.0, 0.0, iconSide, iconSide);
     self.speakerConeLayer.frame = CGRectMake(0.0, 0.0, iconSide, iconSide);
     self.speakerConeLayer.contentsScale = sc;
@@ -1384,7 +1446,6 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
     // Right side: either Numeric Controls (progress bar + rolling odometer digits) OR crisp Badge / Action Pill!
     CGFloat rightOccupiedLeft = W - sidePad;
     if (self.showNumericControls) {
-        self.progressTrackLayer.hidden = NO;
         self.badgePillLayer.hidden = YES;
         self.actionPillFrame = CGRectZero;
 
@@ -1404,22 +1465,37 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
             slot.outgoingTextLayer.contentsScale = sc;
         }
 
-        CGFloat barGapToDigits = (W >= 256.0) ? 7.0 : 6.0;
-        CGFloat barW = (W >= 256.0) ? 48.0 : MAX(34.0, floor(W * 0.18));
-        CGFloat barX = digitsLeft - barGapToDigits - barW;
-        self.progressTrackFrame = CGRectMake(barX, floor(midY - 2.6), barW, 5.2);
+        // Keep one stable scrub mapping across hover, mute and digit changes.
+        CGFloat end = floor(digitsLeft - 9);
+        CGFloat label = self.currentKind == DKSystemHUDKindVolume ? MAX(52, self.titleWidth) : self.titleWidth;
+        CGFloat room = end - CGRectGetMaxX(iconRect) - 8 - label - 14;
+        CGFloat barW = MIN(112, MAX(W >= 256 ? 62 : 40, room));
+        if (W < 188) barW = MAX(0, end - CGRectGetMaxX(iconRect) - 10);
+        CGFloat barX = end - barW;
+        self.progressTrackFrame = CGRectMake(barX, midY - 2.25, barW, 4.5);
+        if (self.ruler.bounds.size.width != barW || self.ruler.contentsScale != sc || !self.ruler.path) {
+            self.ruler.bounds = CGRectMake(0, 0, barW, 4);
+            self.ruler.contentsScale = sc;
+            self.ruler.lineWidth = 1 / sc;
+            CGMutablePathRef ticks = CGPathCreateMutable();
+            for (int i = 0; i <= 16; ++i) {
+                CGFloat x = round(i * barW * sc / 16) / sc;
+                CGPathMoveToPoint(ticks, NULL, x, 4);
+                CGPathAddLineToPoint(ticks, NULL, x, i % 4 == 0 ? 0 : 2.5);
+            }
+            self.ruler.path = ticks;
+            CGPathRelease(ticks);
+        }
         rightOccupiedLeft = barX;
     } else {
-        self.progressTrackLayer.hidden = YES;
         self.progressTrackFrame = CGRectZero;
         for (DKBezelDigitSlot *slot in self.digitSlots) {
             slot.containerLayer.hidden = YES;
         }
         if (self.currentBadgeText.length > 0) {
             self.badgePillLayer.hidden = NO;
-            NSFont *bf = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
-            NSSize bsz = [self.currentBadgeText sizeWithAttributes:@{ NSFontAttributeName: bf }];
-            CGFloat pillW = MIN(92.0, MAX(34.0, ceil(bsz.width) + 16.0));
+            NSSize bsz = self.badgeSize;
+            CGFloat pillW = MIN(MIN(92, MAX(0, W - sidePad - CGRectGetMaxX(iconRect) - 8)), MAX(34.0, ceil(bsz.width) + 16.0));
             CGFloat pillH = 20.0;
             CGFloat pillX = round(W - sidePad - pillW);
             CGFloat pillY = floor(midY - pillH * 0.5);
@@ -1436,21 +1512,21 @@ static CGImageRef _Nullable DKRenderCrispSymbolCGImage(NSImage *img, NSColor *ti
     }
 
     // Label between icon and right control
-    CGFloat titleX = CGRectGetMaxX(iconRect) + 10.0;
-    CGFloat titleW = MAX(32.0, rightOccupiedLeft - titleX - 10.0);
+    CGFloat titleX = CGRectGetMaxX(iconRect) + 8.0;
+    CGFloat titleW = MAX(0, rightOccupiedLeft - titleX - 10.0);
+    self.titleLayer.hidden = titleW < 30;
     self.titleLayer.frame = CGRectMake(titleX, floor(midY - 8.5), titleW, 17.5);
     self.titleLayer.contentsScale = sc;
 
-    if (appearanceChanged) {
-        [self updateIconPalette];
-        [self updateProgressBarColors];
-    } else {
-        [self updateBadgePillStyling];
-    }
     [self applyVisualTransforms];
 }
 
 #pragma mark - Interactive Scrub Bar & Action Pill Hit Testing
+
+- (void)trackBarAtLocalPoint:(CGPoint)point dragging:(BOOL)dragging {
+    self.barInteractiveActive = dragging || [self containsProgressBarLocalPoint:point];
+    if (self.barInteractiveActive) self.pointerFraction = [self progressFractionAtLocalPoint:point];
+}
 
 - (BOOL)hasInteractiveControl {
     if (self.hidden) return NO;

@@ -213,11 +213,45 @@ static void testDock(DKTestDock *dock) {
     assert(!dock.lastSteadyTileCenters);
 }
 
+static void testNotchControls(void) {
+    DKBezelHUDLayer *hud = [DKBezelHUDLayer layer];
+    hud.revealProgress = 1;
+    DKSystemHUDEvent *event = [DKSystemHUDEvent new];
+    for (NSNumber *kind in @[@(DKSystemHUDKindBrightness), @(DKSystemHUDKindVolume), @(DKSystemHUDKindKeyboardBacklight)]) {
+        event.kind = kind.integerValue;
+        event.value = 0.72;
+        [hud applyEvent:event animated:NO];
+        for (NSNumber *width in @[@140, @212, @286]) {
+            CGRect bounds = CGRectMake(0, 0, width.doubleValue, 36);
+            [hud layoutForEarRect:bounds darkAppearance:width.intValue == 286 scale:2];
+            CGRect track = hud.progressTrackFrame;
+            assert(CGRectContainsRect(bounds, track) && track.size.width >= 40);
+            if (event.kind == DKSystemHUDKindBrightness && width.intValue == 286) assert(track.size.width >= 90);
+            CGPoint mid = CGPointMake(CGRectGetMidX(track), CGRectGetMidY(track));
+            [hud trackBarAtLocalPoint:mid dragging:NO];
+            assert(hud.barInteractiveActive && fabs([hud progressFractionAtLocalPoint:mid] - 0.5) < 0.001);
+            for (int i = 0; i < 90; i++) [hud tickVisualsWithDeltaSeconds:1.0/120];
+            [hud layoutForEarRect:bounds darkAppearance:NO scale:1];
+            assert(CGRectEqualToRect(track, hud.progressTrackFrame));
+            assert(fabs(hud.targetValue - 0.72) < 0.001);
+            [hud trackBarAtLocalPoint:CGPointZero dragging:NO];
+            assert(!hud.barInteractiveActive);
+            for (int i = 0; i < 90; i++) [hud tickVisualsWithDeltaSeconds:1.0/60];
+            assert(![hud tickVisualsWithDeltaSeconds:1.0/60]);
+        }
+    }
+    event.kind = DKSystemHUDKindMicActivity;
+    [hud applyEvent:event animated:NO];
+    [hud layoutForEarRect:CGRectMake(0, 0, 286, 36) darkAppearance:YES scale:2];
+    assert(CGRectIsEmpty(hud.progressTrackFrame) && !CGRectIsEmpty(hud.actionPillFrame));
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         testReflection();
+        testNotchControls();
         NSString *domain = NSUUID.UUID.UUIDString;
         DKPreferences *prefs = [[DKPreferences alloc] initWithDomain:domain];
         assert(prefs.glassRipple);

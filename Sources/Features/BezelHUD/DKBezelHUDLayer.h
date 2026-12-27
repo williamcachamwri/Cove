@@ -47,6 +47,8 @@ NS_ASSUME_NONNULL_BEGIN
                    scale:(CGFloat)backingScale;
 
 // Interactive scrub bar & action pill hit-testing in local DKBezelHUDLayer coordinates
+// Preview a pointer position without changing the hardware level.
+- (void)trackBarAtLocalPoint:(CGPoint)point dragging:(BOOL)dragging;
 - (BOOL)hasInteractiveControl;
 - (BOOL)containsProgressBarLocalPoint:(CGPoint)localPt;
 - (float)progressFractionAtLocalPoint:(CGPoint)localPt;
