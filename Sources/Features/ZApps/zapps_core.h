@@ -157,6 +157,14 @@ ZAQueryResult za_core_query(ZACore *core,
                             bool show_suggestions);
 
 // Deterministic frame-rate-independent spring integrator (60Hz / 120Hz ProMotion)
+typedef enum {
+    ZAMotionReveal, ZAMotionDismiss, ZAMotionLaunch, ZAMotionContent,
+    ZAMotionFilter, ZAMotionFocus, ZAMotionHighlight
+} ZAMotionChannel;
+
+bool za_motion_advance(ZASpringState *state, double target, ZAMotionChannel channel,
+                       double dt, bool reduced);
+
 bool za_spring_step(ZASpringState *state,
                     double target,
                     double stiffness,

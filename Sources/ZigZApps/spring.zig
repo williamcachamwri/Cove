@@ -60,3 +60,53 @@ test "spring convergence parity 60Hz vs 120Hz" {
     try std.testing.expect(@abs(s60.pos - s120.pos) < 0.002);
     try std.testing.expect(s120.pos > 0.98);
 }
+
+// ZigZApps motion channels. Keep ordinals in sync with ZAMotionChannel.
+pub const Channel = enum(u32) { reveal, dismiss, launch, content, filter, focus, highlight };
+
+pub fn advance(state: *SpringState, target: f64, channel: Channel, dt: f64, reduced: bool) bool {
+    if (reduced and channel != .reveal and channel != .dismiss and channel != .launch) {
+        state.* = .{ .pos = target, .vel = 0 };
+        return true;
+    }
+    // Unit mass. Stop at the first crossing so a selection never rebounds.
+    const tuning: [2]f64 = switch (channel) {
+        .reveal => .{ 880, 46 },
+        .dismiss => .{ 1320, 54 },
+        .launch => .{ 1840, 62 },
+        .content => .{ 760, 43 },
+        .filter => .{ 1040, 49 },
+        .focus => .{ 1980, 68 },
+        .highlight => .{ 1680, 60 },
+    };
+    if (state.pos == target or step(state, target, tuning[0], tuning[1], dt, true)) {
+        state.* = .{ .pos = target, .vel = 0 };
+        return true;
+    }
+    return false;
+}
+
+test "ZigZApps motion lands without bounce across refresh rates" {
+    for ([_]usize{ 60, 90, 120, 144 }) |hz| {
+        const dt = 1.0 / @as(f64, @floatFromInt(hz));
+        inline for (std.meta.tags(Channel)) |channel| {
+            const distance: f64 = if (channel == .focus) 115 else 1;
+            var state = SpringState{ .pos = 0, .vel = 0 };
+            for (0..hz / 4) |_| {
+                const prev = state.pos;
+                if (advance(&state, distance, channel, dt, false)) break;
+                try std.testing.expect(state.pos >= prev and state.pos <= distance);
+            }
+            try std.testing.expect(state.pos == distance and state.vel == 0);
+        }
+    }
+}
+
+test "ZigZApps reversal after a hitch and reduced motion" {
+    var state = SpringState{ .pos = 0.2, .vel = 7 };
+    _ = advance(&state, 1, .reveal, 0.05, false);
+    for (0..24) |_| _ = advance(&state, 0, .dismiss, 1.0 / 120.0, false);
+    try std.testing.expect(state.pos == 0 and state.vel == 0);
+    try std.testing.expect(advance(&state, 115, .focus, 1.0 / 120.0, true));
+    try std.testing.expect(state.pos == 115 and state.vel == 0);
+}

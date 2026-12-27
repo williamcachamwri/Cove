@@ -10,7 +10,7 @@
 
 static const CGFloat kWinW            = ZA_WINDOW_WIDTH_PT;        // 844
 static const CGFloat kWinH            = ZA_WINDOW_HEIGHT_PT;       // 580
-static const CGFloat kAnimPadX        = 48.0;                      // Slimmer GPU margin (saves ~3 MB IOSurface while keeping 1.11x unclipped!)
+static const CGFloat kAnimPadX        = 48.0;
 static const CGFloat kAnimPadY        = 36.0;
 static const CGFloat kWinRadius       = ZA_WINDOW_CORNER_RADIUS_PT;// 28
 static const CGFloat kHeaderH         = ZA_HEADER_HEIGHT_PT;       // 59
@@ -38,8 +38,7 @@ static const CGFloat kSelectRadius    = 18.5;
 - (BOOL)isFlipped { return YES; }
 @end
 
-/// Transparent padded canvas hosting the 844x580 Liquid Glass panel so GPU spring
-/// overshoot and 1:1 trackpad pinch zoom (up to 1.12x) never clip at window edges.
+/// Padding keeps the glass edge and shadow visible during a pinch.
 @interface ZAAnimationCanvasView : NSView
 @property (nonatomic, weak, nullable) NSView *glassChild;
 @property (nonatomic, copy, nullable) void (^onOutsideClick)(void);
@@ -929,9 +928,9 @@ static const CGFloat kSelectRadius    = 18.5;
 @end
 
 typedef NS_ENUM(NSInteger, ZAOpenCloseStyle) {
-    ZAOpenCloseStyleStandard      = 0, // Velvety Liquid Glass bloom + micro-overshoot (0.88 -> 1.014 -> 1.0)
-    ZAOpenCloseStyleTrackpadPinch = 1, // 1:1 Launchpad/Apps finger-locked inward/outward zoom (1.12 <-> 1.0)
-    ZAOpenCloseStyleLaunchApp     = 2, // Crisp forward zoom-dissolve (1.0 -> 1.055) when launching an app
+    ZAOpenCloseStyleStandard,
+    ZAOpenCloseStyleTrackpadPinch,
+    ZAOpenCloseStyleLaunchApp,
 };
 
 #pragma mark - Main Launcher Panel Controller
@@ -950,6 +949,7 @@ typedef NS_ENUM(NSInteger, ZAOpenCloseStyle) {
     double _selXTarget;
     double _selYTarget;
     double _selAlphaTarget;
+    CGFloat _contentDirection;
     BOOL _closing;
     BOOL _interactiveGestureActive;
     ZAOpenCloseStyle _animStyle;
@@ -1175,11 +1175,20 @@ typedef NS_ENUM(NSInteger, ZAOpenCloseStyle) {
     self.categoryStrip.onSelectCategory = ^(uint32_t cid) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
+        // Category IDs need not follow the visual order of the strip.
+        CGFloat from = 0, to = 0;
+        for (NSDictionary *pill in s.categoryStrip.pills) {
+            uint32_t key = [pill[@"id"] unsignedIntValue];
+            CGFloat x = NSMidX([pill[@"rect"] rectValue]);
+            if (key == s.selectedCategoryID) from = x;
+            if (key == cid) to = x;
+        }
+        s->_contentDirection = (to > from) - (to < from);
         s.selectedCategoryID = cid;
         s.categoryStrip.selectedCategoryID = cid;
         [s.categoryStrip setNeedsDisplay:YES];
         // Subtle fluid settle when switching categories
-        s->_contentSpring = (ZASpringState){0.62, 1.2};
+        s->_contentSpring = (ZASpringState){0.0, 6.0};
         s->_contentTarget = 1.0;
         [s runQueryAndRefreshUI];
         [s.resultsCanvas resetScrollToTop];
@@ -1425,9 +1434,13 @@ typedef NS_ENUM(NSInteger, ZAOpenCloseStyle) {
     _selYTarget = plate.origin.y;
     _selAlphaTarget = 1.0;
 
-    if (wasHidden && snapIfHidden) {
+    // Wraps and page jumps should not sweep over unrelated icons.
+    BOOL jump = hypot(_selXSpring.pos - _selXTarget, _selYSpring.pos - _selYTarget) > 175.0;
+    if ((wasHidden && snapIfHidden) || jump) {
+        _selAlphaSpring = (ZASpringState){0.32, 5.0};
         _selXSpring = (ZASpringState){plate.origin.x, 0.0};
         _selYSpring = (ZASpringState){plate.origin.y, 0.0};
+        [self.resultsCanvas setNeedsDisplay:YES];
         self.resultsCanvas.animatedSelOrigin = plate.origin;
         self.resultsCanvas.hasAnimatedSelOrigin = YES;
     }
@@ -1467,65 +1480,58 @@ static inline double ZASmoothstep(double edge0, double edge1, double x) {
 }
 
 - (void)applyOpenProgressTransform:(double)rawProgress contentProgress:(double)contentProgress {
-    // Allow natural slight spring overshoot (~1.015) on scale/position while clamping opacity to [0,1]
-    double p = MAX(0.0, MIN(1.08, rawProgress));
-    double pClamped = MAX(0.0, MIN(1.0, rawProgress));
-    double cp = MAX(0.0, MIN(1.06, contentProgress));
-    double cpClamped = MAX(0.0, MIN(1.0, contentProgress));
-
-    CGFloat alpha = 1.0;
+    BOOL reduced = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    CGFloat p = MAX(0.0, MIN(1.0, rawProgress));
+    CGFloat remaining = 1.0 - p;
     CGFloat scale = 1.0;
-    CGFloat dy = 0.0; // Non-flipped glassView parent: +dy moves UP, -dy moves DOWN
-
-    if (_animStyle == ZAOpenCloseStyleTrackpadPinch) {
-        // 1:1 Apple Launchpad/Apps finger-locked inward/outward glass convergence
-        alpha = (CGFloat)pow(pClamped, 0.78);
-        scale = (CGFloat)(1.12 - 0.12 * p);
-        dy = (CGFloat)((1.0 - p) * -10.0);
-    } else if (_animStyle == ZAOpenCloseStyleLaunchApp) {
-        // App launch: exhilarating subtle forward zoom-dissolve into the opening app!
-        alpha = (CGFloat)(pClamped * pClamped);
-        scale = (CGFloat)(1.0 + (1.0 - pClamped) * 0.055);
-        dy = (CGFloat)((1.0 - pClamped) * 5.0);
-    } else if (_closing) {
-        // Silky dismiss retraction: gentle shrink + soft downward glide
-        alpha = (CGFloat)ZASmoothstep(0.0, 0.85, pClamped);
-        scale = (CGFloat)(0.90 + 0.10 * pClamped);
-        dy = (CGFloat)(-(1.0 - pClamped) * 14.0);
-    } else {
-        // Velvety Liquid Glass bloom open: 0.88 -> ~1.014 -> 1.00 + gentle upward float!
-        alpha = (CGFloat)ZASmoothstep(0.0, 0.58, pClamped);
-        scale = (CGFloat)(0.88 + 0.12 * p);
-        dy = (CGFloat)(-(1.0 - p) * 18.0);
+    CGFloat dy = 0.0;
+    CGFloat alpha = ZASmoothstep(0, 0.92, p);
+    if (!reduced) {
+        if (_animStyle == ZAOpenCloseStyleTrackpadPinch) {
+            alpha = p;
+            scale += 0.055 * remaining;
+        } else if (_animStyle == ZAOpenCloseStyleLaunchApp) {
+            alpha = p * p;
+            scale += 0.012 * remaining;
+        } else {
+            // Same path in both directions, including Escape during reveal.
+            scale -= 0.024 * remaining;
+            dy = -6.0 * remaining;
+        }
     }
-
     self.panel.alphaValue = alpha;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    CALayer *glass = self.glassView.layer;
+    // Bias the pivot toward the search field.
+    CGFloat dx = (0.5 - glass.anchorPoint.x) * kWinW * (1.0 - scale);
+    dy += (0.78 - glass.anchorPoint.y) * kWinH * (1.0 - scale);
+    CATransform3D t = CATransform3DMakeTranslation(dx, dy, 0);
+    glass.transform = CATransform3DScale(t, scale, scale, 1);
 
-    // Transform the ENTIRE Liquid Glass slab (backdrop blur + refractive rim + shadow) unclipped!
-    CATransform3D gt = CATransform3DIdentity;
-    gt = CATransform3DTranslate(gt, kWinW * 0.5, kWinH * 0.5 + dy, 0.0);
-    gt = CATransform3DScale(gt, scale, scale, 1.0);
-    gt = CATransform3DTranslate(gt, -kWinW * 0.5, -kWinH * 0.5, 0.0);
-    self.glassView.layer.transform = gt;
-
-    // Subtle trailing depth-parallax on the icon grid inside the glass (feels weightless at 120fps!)
-    if (self.resultsCanvas.layer) {
-        CGFloat rw = self.resultsCanvas.bounds.size.width;
-        CGFloat rh = self.resultsCanvas.bounds.size.height;
-        CGFloat cScale = (CGFloat)(0.968 + 0.032 * cp);
-        CGFloat cDy = (CGFloat)((1.0 - cp) * 11.0); // Flipped rootContent: +cDy starts slightly below and rises up
-        CATransform3D ct = CATransform3DIdentity;
-        ct = CATransform3DTranslate(ct, rw * 0.5, rh * 0.5 + cDy, 0.0);
-        ct = CATransform3DScale(ct, cScale, cScale, 1.0);
-        ct = CATransform3DTranslate(ct, -rw * 0.5, -rh * 0.5, 0.0);
-        self.resultsCanvas.layer.transform = ct;
-        self.resultsCanvas.layer.opacity = (float)(0.25 + 0.75 * cpClamped);
-    }
-
+    // Move results as one layer, never rescale the text independently.
+    CGFloat trail = reduced ? 0 : 1.0 - MAX(0.0, MIN(1.0, contentProgress));
+    CALayer *results = self.resultsCanvas.layer;
+    results.transform = CATransform3DMakeTranslation(_contentDirection * 9 * trail,
+                                                     _contentDirection ? 0 : 5 * trail, 0);
+    results.opacity = (float)(1.0 - 0.42 * trail);
     [CATransaction commit];
+}
+
+- (void)layoutFilterBar {
+    double fp = MAX(0.0, MIN(1.0, _filterSpring.pos));
+    CGFloat density = MAX(1.0, self.launcherWindow.backingScaleFactor);
+    CGFloat fh = round(kFilterBarH * fp * density) / density;
+    self.filterContainer.frame = NSMakeRect(0.0, kHeaderH + kSepH, kWinW, fh);
+    self.filterContainer.alphaValue = (CGFloat)fp;
+    self.filterContainer.hidden = (fh < 1.0);
+    CGFloat resY = kHeaderH + kSepH + fh;
+    NSRect targetResFrame = NSMakeRect(0.0, resY, kWinW, kWinH - resY);
+    if (!NSEqualRects(self.resultsCanvas.frame, targetResFrame)) {
+        self.resultsCanvas.frame = targetResFrame;
+        [self updateResultsCanvasFrame];
+    }
 }
 
 - (void)onDisplayLink:(CADisplayLink *)link {
@@ -1537,45 +1543,36 @@ static inline double ZASmoothstep(double edge0, double edge1, double x) {
     CFTimeInterval now = CACurrentMediaTime();
     double dt = now - _lastFrameTime;
     _lastFrameTime = now;
-    if (dt <= 0.0 || dt > 0.12) dt = 1.0 / 120.0;
+    if (dt <= 0.0) dt = 1.0 / 120.0;
+    BOOL reduced = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    ZAMotionChannel transition = !_closing ? ZAMotionReveal :
+        (_animStyle == ZAOpenCloseStyleLaunchApp ? ZAMotionLaunch : ZAMotionDismiss);
+    BOOL openDone = za_motion_advance(&_openSpring, _openTarget, transition, dt, reduced);
+    BOOL contentDone = za_motion_advance(&_contentSpring, _contentTarget, ZAMotionContent, dt, reduced);
+    BOOL filterDone = za_motion_advance(&_filterSpring, _filterTarget, ZAMotionFilter, dt, reduced);
+    BOOL selXDone = za_motion_advance(&_selXSpring, _selXTarget, ZAMotionFocus, dt, reduced);
+    BOOL selYDone = za_motion_advance(&_selYSpring, _selYTarget, ZAMotionFocus, dt, reduced);
+    BOOL selADone = za_motion_advance(&_selAlphaSpring, _selAlphaTarget, ZAMotionHighlight, dt, reduced);
 
-    // Tuned Apple-caliber spring physics:
-    double openK = _closing ? (_animStyle == ZAOpenCloseStyleLaunchApp ? 520.0 : 460.0) : 390.0;
-    double openD = _closing ? (_animStyle == ZAOpenCloseStyleLaunchApp ? 36.0  : 33.0)  : 26.8;
-    bool clampOpen = _closing || (_animStyle == ZAOpenCloseStyleTrackpadPinch);
-
-    BOOL openDone    = za_spring_step(&_openSpring, _openTarget, openK, openD, dt, clampOpen);
-    BOOL contentDone = za_spring_step(&_contentSpring, _contentTarget, 300.0, 24.5, dt, false);
-    BOOL filterDone  = za_spring_step(&_filterSpring, _filterTarget, 440.0, 34.0, dt, true);
-    BOOL selXDone    = za_spring_step(&_selXSpring, _selXTarget, 560.0, 38.0, dt, false);
-    BOOL selYDone    = za_spring_step(&_selYSpring, _selYTarget, 560.0, 38.0, dt, false);
-    BOOL selADone    = za_spring_step(&_selAlphaSpring, _selAlphaTarget, 500.0, 36.0, dt, true);
-
-    // 1. Apply Open/Close Liquid Glass Bloom + Inner Parallax
     [self applyOpenProgressTransform:_openSpring.pos contentProgress:_contentSpring.pos];
 
-    // 2. Apply Filter Bar Collapse/Expand
-    double fp = MAX(0.0, MIN(1.0, _filterSpring.pos));
-    CGFloat fh = round(kFilterBarH * (CGFloat)fp);
-    self.filterContainer.frame = NSMakeRect(0.0, kHeaderH + kSepH, kWinW, fh);
-    self.filterContainer.alphaValue = (CGFloat)fp;
-    self.filterContainer.hidden = (fh < 1.0);
-    CGFloat resY = kHeaderH + kSepH + fh;
-    NSRect targetResFrame = NSMakeRect(0.0, resY, kWinW, kWinH - resY);
-    if (!NSEqualRects(self.resultsCanvas.frame, targetResFrame)) {
-        self.resultsCanvas.frame = targetResFrame;
-        [self updateResultsCanvasFrame];
+    [self layoutFilterBar];
+    NSPoint point = NSMakePoint(_selXSpring.pos, _selYSpring.pos);
+    if (!NSEqualPoints(point, self.resultsCanvas.animatedSelOrigin) ||
+        self.resultsCanvas.animatedSelAlpha != _selAlphaSpring.pos) {
+        NSPoint prior = self.resultsCanvas.animatedSelOrigin;
+        self.resultsCanvas.animatedSelOrigin = point;
+        self.resultsCanvas.hasAnimatedSelOrigin = YES;
+        self.resultsCanvas.animatedSelAlpha = _selAlphaSpring.pos;
+        NSInteger slot = self.resultsCanvas.selectedSlot;
+        if (slot >= 0 && slot < [self.resultsCanvas totalSlotCount]) {
+            NSSize size = [self.resultsCanvas selectionPlateRectForSlot:slot].size;
+            NSRect dirty = NSUnionRect((NSRect){prior, size}, (NSRect){point, size});
+            dirty = NSOffsetRect(dirty, 0, -self.resultsCanvas.scrollOffsetY);
+            [self.resultsCanvas setNeedsDisplayInRect:NSInsetRect(dirty, -2, -2)];
+        }
     }
 
-    // 3. Apply Smooth Liquid Glass Selection Ring Glide
-    self.resultsCanvas.animatedSelOrigin = NSMakePoint((CGFloat)_selXSpring.pos, (CGFloat)_selYSpring.pos);
-    self.resultsCanvas.hasAnimatedSelOrigin = YES;
-    self.resultsCanvas.animatedSelAlpha = (CGFloat)_selAlphaSpring.pos;
-    if (!selXDone || !selYDone || !selADone) {
-        [self.resultsCanvas setNeedsDisplay:YES];
-    }
-
-    // 4. Finish close & stop displayLink + kill caret blink timer (0 wakeups!)
     if (_closing && (openDone || _openSpring.pos <= 0.004)) {
         _closing = NO;
         _animStyle = ZAOpenCloseStyleStandard;
@@ -1663,6 +1660,7 @@ static inline double ZASmoothstep(double edge0, double edge1, double x) {
 
 - (void)showWithInitialQuery:(nullable NSString *)initialQuery {
     [self ensurePanelBuilt];
+    BOOL reversing = _closing && self.launcherWindow.isVisible;
     _closing = NO;
     _interactiveGestureActive = NO;
     _animStyle = ZAOpenCloseStyleStandard;
@@ -1686,10 +1684,15 @@ static inline double ZASmoothstep(double edge0, double edge1, double x) {
     [self runQueryAndRefreshUI];
     [self.resultsCanvas resetScrollToTop];
 
-    // Frame-0 bloom kick: visible immediately on frame 0 (saves 16-25ms blind latency) while keeping velvety 120fps spring!
-    _openSpring = (ZASpringState){0.18, 4.2};
+    [self layoutFilterBar];
+    if (!reversing) {
+        _openSpring = (ZASpringState){0.28, 8.0};
+        _contentSpring = (ZASpringState){0.0, 5.0};
+        _contentDirection = 0;
+    } else {
+        _openSpring.vel = MAX(0.0, _openSpring.vel);
+    }
     _openTarget = 1.0;
-    _contentSpring = (ZASpringState){0.12, 3.0};
     _contentTarget = 1.0;
     [self applyOpenProgressTransform:_openSpring.pos contentProgress:_contentSpring.pos];
 
@@ -1739,12 +1742,12 @@ static inline double ZASmoothstep(double edge0, double edge1, double x) {
             self.resultsCanvas.frame = NSMakeRect(0.0, resY, kWinW, kWinH - resY);
             [self runQueryAndRefreshUI];
             [self.resultsCanvas resetScrollToTop];
-            [self.launcherWindow orderFrontRegardless];
         }
         _openSpring = (ZASpringState){output.progress, 0.0};
         _contentSpring = (ZASpringState){1.0, 0.0};
         _contentTarget = 1.0;
         [self applyOpenProgressTransform:output.progress contentProgress:1.0];
+        if (output.is_opening) [self.launcherWindow orderFrontRegardless];
         return;
     }
 
@@ -1802,7 +1805,9 @@ static inline double ZASmoothstep(double edge0, double edge1, double x) {
         [self scheduleIdleMemoryTrim];
         return;
     }
+    if (_closing) return;
     _closing = YES;
+    _openSpring.vel = MIN(0.0, _openSpring.vel);
     _animStyle = style;
     _openTarget = 0.0;
     if (self.onVisibilityChanged) self.onVisibilityChanged(NO);
@@ -2145,7 +2150,9 @@ static inline double ZASmoothstep(double edge0, double edge1, double x) {
     if (self.viewMode == mode) return;
     self.viewMode = mode;
     self.resultsCanvas.viewMode = mode;
-    _contentSpring = (ZASpringState){0.62, 1.2};
+    _contentDirection = 0;
+    _contentSpring = (ZASpringState){0.0, 6.0};
+    _selAlphaSpring = (ZASpringState){0, 0};
     _contentTarget = 1.0;
     if (self.resultsCanvas.selectedSlot >= 0) {
         [self setSelectedSlot:self.resultsCanvas.selectedSlot snapIfHidden:YES];

@@ -988,6 +988,10 @@ export fn za_core_query(
     return core.query(ZACore.cstrSlice(query_utf8), selected_category_id, show_suggestions);
 }
 
+export fn za_motion_advance(state: *spring.SpringState, target: f64, channel: spring.Channel, dt: f64, reduced: bool) bool {
+    return spring.advance(state, target, channel, dt, reduced);
+}
+
 export fn za_spring_step(
     state: ?*spring.SpringState,
     target: f64,
