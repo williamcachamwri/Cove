@@ -296,22 +296,22 @@ static NSString *DKWeatherShortCityName(NSString *city) {
 
     CGFloat titleW = ceil([[self attributedPrimaryTextWithFontSize:titleFontSz] size].width);
     CGFloat subW = ceil([[self attributedSecondaryText:self.displayedSecondaryLine font:subFont] size].width);
-    CGFloat neededTextW = MAX(titleW, subW) + 6.0;
-    CGFloat rightMargin = MAX(11.0, round(inset * 1.10));
+    CGFloat neededTextW = MAX(titleW, subW) + 3.0;
+    CGFloat rightMargin = MAX(9.0, round(inset * 1.0));
 
     if (standalone) {
         CGFloat icSz = floor(DKWeatherPillClamp(boxH - 4.0, 28.0, 56.0));
         CGFloat icX = 3.0;
         // 4.5pt left + 4.5pt right outer capsule inset guarantees clean separation between adjacent pills
         CGFloat totalW = 4.5 + icX + icSz + 4.0 + 9.0 + neededTextW + rightMargin + 4.5;
-        CGFloat minW = MAX(eff * 3.10, 168.0);
-        CGFloat maxW = MAX(eff * 4.55, 258.0);
+        CGFloat minW = MAX(eff * 2.55, 138.0);
+        CGFloat maxW = MAX(eff * 4.35, 246.0);
         return DKWeatherPillClamp(ceil(totalW), minW, maxW);
     } else {
         // Attached extension slot beyond the live Weather app icon tile (leftInset=2.5, rightInset=4.5)
         CGFloat extW = 1.5 + 9.0 + neededTextW + rightMargin + 7.0;
-        CGFloat minW = MAX(eff * 2.20, 122.0);
-        CGFloat maxW = MAX(eff * 3.65, 208.0);
+        CGFloat minW = MAX(eff * 1.70, 96.0);
+        CGFloat maxW = MAX(eff * 3.45, 198.0);
         return DKWeatherPillClamp(ceil(extW), minW, maxW);
     }
 }
@@ -322,12 +322,12 @@ static NSString *DKWeatherShortCityName(NSString *city) {
         self.capsuleLayer.borderWidth = 0.0;
         self.capsuleLayer.borderColor = NSColor.clearColor.CGColor;
     } else if (self.darkAppearance) {
-        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.11].CGColor;
-        self.capsuleLayer.borderWidth = 0.75;
-        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.085].CGColor;
+        self.capsuleLayer.borderWidth = 0.5;
+        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
     } else {
-        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.32].CGColor;
-        self.capsuleLayer.borderWidth = 0.75;
+        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        self.capsuleLayer.borderWidth = 0.5;
         self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.50].CGColor;
     }
 

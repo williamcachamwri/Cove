@@ -269,12 +269,12 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
         self.capsuleLayer.borderWidth = 0.0;
         self.capsuleLayer.borderColor = NSColor.clearColor.CGColor;
     } else if (self.darkAppearance) {
-        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.11].CGColor;
-        self.capsuleLayer.borderWidth = 0.75;
-        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.085].CGColor;
+        self.capsuleLayer.borderWidth = 0.5;
+        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
     } else {
-        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.32].CGColor;
-        self.capsuleLayer.borderWidth = 0.75;
+        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        self.capsuleLayer.borderWidth = 0.5;
         self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.50].CGColor;
     }
 
@@ -347,21 +347,21 @@ static inline CGFloat DKCalPillSmoothstep(CGFloat edge0, CGFloat edge1, CGFloat 
 
     CGFloat titleW = ceil([[self attributedTitleWithFont:titleFont] size].width);
     CGFloat subW = ceil([[self attributedSubtitleWithFont:subFont] size].width);
-    CGFloat neededTextW = MAX(titleW, subW) + 6.0;
-    CGFloat rightMargin = MAX(11.0, round(inset * 1.10));
+    CGFloat neededTextW = MAX(titleW, subW) + 3.0;
+    CGFloat rightMargin = MAX(9.0, round(inset * 1.0));
     CGFloat barOffset = !self.accentBarLayer.hidden ? 8.0 : 2.0;
 
     if (standalone) {
         CGFloat icSz = floor(DKCalPillClamp(boxH - 4.0, 28.0, 56.0));
         CGFloat icX = 3.0;
         CGFloat totalW = 4.5 + icX + icSz + 4.0 + barOffset + neededTextW + rightMargin + 4.5;
-        CGFloat minW = MAX(eff * 2.95, 160.0);
-        CGFloat maxW = MAX(eff * 4.45, 252.0);
+        CGFloat minW = MAX(eff * 2.40, 130.0);
+        CGFloat maxW = MAX(eff * 4.25, 240.0);
         return DKCalPillClamp(ceil(totalW), minW, maxW);
     } else {
         CGFloat extW = 1.5 + barOffset + neededTextW + rightMargin + 7.0;
-        CGFloat minW = MAX(eff * 2.05, 118.0);
-        CGFloat maxW = MAX(eff * 3.55, 202.0);
+        CGFloat minW = MAX(eff * 1.60, 90.0);
+        CGFloat maxW = MAX(eff * 3.35, 192.0);
         return DKCalPillClamp(ceil(extW), minW, maxW);
     }
 }

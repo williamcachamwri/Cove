@@ -1212,26 +1212,32 @@ static const CGFloat kDKShelfChipH = 84.0;
         if (s) s.pointerHoveringDropZone = hovering;
     };
 
-    NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
-    bg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    bg.material = dark ? NSVisualEffectMaterialMenu : NSVisualEffectMaterialPopover;
-    bg.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    bg.state = NSVisualEffectStateActive;
-    bg.wantsLayer = YES;
-    bg.layer.cornerRadius = 18.0;
-    bg.layer.cornerCurve = kCACornerCurveContinuous;
-    bg.layer.masksToBounds = YES;
-    bg.layer.borderWidth = 0.5;
-    bg.layer.borderColor = dark
-        ? [NSColor colorWithWhite:1.0 alpha:0.15].CGColor
-        : [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
-    [root addSubview:bg];
+    CGFloat outerRadius = 20.0;
+    DKGlassFloorView *glass = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
+    glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    glass.glassStyle = DKGlassStyleLiquidSquircle;
+    glass.darkAppearance = dark;
+    glass.cornerRadius = outerRadius;
+    [root addSubview:glass];
+
+    NSView *overlay = [[NSView alloc] initWithFrame:root.bounds];
+    overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    overlay.wantsLayer = YES;
+    overlay.layer.cornerRadius = outerRadius;
+    overlay.layer.cornerCurve = kCACornerCurveContinuous;
+    overlay.layer.masksToBounds = YES;
+    overlay.layer.backgroundColor = NSColor.clearColor.CGColor;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
+        overlay.layer.borderWidth = 1.0;
+        overlay.layer.borderColor = NSColor.separatorColor.CGColor;
+    }
+    [root addSubview:overlay positioned:NSWindowAbove relativeTo:glass];
 
     if (!hasItems) {
-        // Subtle dashed drop target zone rendered above the frosted backdrop
-        NSView *outlineHost = [[NSView alloc] initWithFrame:root.bounds];
+        // Subtle dashed drop target zone rendered above the Liquid Glass backdrop
+        NSView *outlineHost = [[NSView alloc] initWithFrame:overlay.bounds];
         outlineHost.wantsLayer = YES;
-        NSRect insetRect = NSInsetRect(root.bounds, 10.0, 10.0);
+        NSRect insetRect = NSInsetRect(overlay.bounds, 10.0, 10.0);
         CAShapeLayer *outline = [CAShapeLayer layer];
         CGPathRef path = CGPathCreateWithRoundedRect(insetRect, 11.0, 11.0, NULL);
         outline.path = path;
@@ -1243,7 +1249,7 @@ static const CGFloat kDKShelfChipH = 84.0;
         outline.lineWidth = 1.2;
         outline.lineDashPattern = @[@5, @4];
         [outlineHost.layer addSublayer:outline];
-        [root addSubview:outlineHost];
+        [overlay addSubview:outlineHost];
         root.dropOutlineLayer = outline;
 
         NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:18.0 weight:NSFontWeightMedium];
@@ -1252,14 +1258,14 @@ static const CGFloat kDKShelfChipH = 84.0;
         NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSMakeRect((panelW - 24.0) * 0.5, panelH - 42.0, 24.0, 24.0)];
         iconView.image = tray;
         iconView.contentTintColor = dark ? [NSColor colorWithWhite:0.95 alpha:0.90] : [NSColor colorWithWhite:0.12 alpha:0.86];
-        [root addSubview:iconView];
+        [overlay addSubview:iconView];
 
         NSTextField *prompt = [NSTextField labelWithString:@"Drop files to hold"];
         prompt.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
         prompt.textColor = dark ? [NSColor colorWithWhite:0.94 alpha:0.88] : [NSColor colorWithWhite:0.12 alpha:0.86];
         prompt.alignment = NSTextAlignmentCenter;
         prompt.frame = NSMakeRect(16.0, 18.0, panelW - 32.0, 18.0);
-        [root addSubview:prompt];
+        [overlay addSubview:prompt];
     } else {
         // Populated Shelf header bar: count + optional Drag All + Clear
         CGFloat headerY = panelH - 28.0;
@@ -1268,16 +1274,16 @@ static const CGFloat kDKShelfChipH = 84.0;
             : [NSString stringWithFormat:@"Shelf · %lu items", (unsigned long)self.items.count];
         NSTextField *hdr = [NSTextField labelWithString:countStr];
         hdr.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
-        hdr.textColor = dark ? [NSColor colorWithWhite:0.92 alpha:0.82] : [NSColor colorWithWhite:0.14 alpha:0.82];
+        hdr.textColor = dark ? [NSColor colorWithWhite:0.92 alpha:0.86] : [NSColor colorWithWhite:0.12 alpha:0.86];
         hdr.frame = NSMakeRect(pad + 4.0, headerY + 2.0, 120.0, 16.0);
-        [root addSubview:hdr];
+        [overlay addSubview:hdr];
 
         NSButton *clearBtn = [NSButton buttonWithTitle:@"Clear" target:self action:@selector(clearButtonClicked:)];
         clearBtn.bordered = NO;
         clearBtn.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
-        clearBtn.contentTintColor = dark ? [NSColor colorWithWhite:0.90 alpha:0.78] : [NSColor colorWithWhite:0.18 alpha:0.78];
+        clearBtn.contentTintColor = dark ? [NSColor colorWithWhite:0.92 alpha:0.80] : [NSColor colorWithWhite:0.16 alpha:0.80];
         clearBtn.frame = NSMakeRect(panelW - pad - 44.0, headerY + 1.0, 44.0, 18.0);
-        [root addSubview:clearBtn];
+        [overlay addSubview:clearBtn];
 
         if (self.items.count >= 2) {
             DKShelfDragAllView *dragAll = [[DKShelfDragAllView alloc]
@@ -1296,7 +1302,7 @@ static const CGFloat kDKShelfChipH = 84.0;
                     [s clearAllItems];
                 }
             };
-            [root addSubview:dragAll];
+            [overlay addSubview:dragAll];
         }
 
         // Scrollable horizontal strip of held items (above compact bottom action bar)
@@ -1313,11 +1319,11 @@ static const CGFloat kDKShelfChipH = 84.0;
             sv.autohidesScrollers = YES;
             NSView *doc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, totalChipsW, kDKShelfChipH)];
             sv.documentView = doc;
-            [root addSubview:sv];
+            [overlay addSubview:sv];
             chipHost = doc;
         } else {
             NSView *holder = [[NSView alloc] initWithFrame:NSMakeRect(pad, chipsY, visibleW, kDKShelfChipH)];
-            [root addSubview:holder];
+            [overlay addSubview:holder];
             chipHost = holder;
         }
 
@@ -1404,12 +1410,17 @@ static const CGFloat kDKShelfChipH = 84.0;
             b.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
             b.contentTintColor = dark ? [NSColor colorWithWhite:0.94 alpha:0.90] : [NSColor colorWithWhite:0.12 alpha:0.88];
             b.wantsLayer = YES;
-            b.layer.cornerRadius = 6.0;
+            b.layer.cornerRadius = btnH * 0.5;
+            b.layer.cornerCurve = kCACornerCurveContinuous;
+            b.layer.borderWidth = 0.5;
+            b.layer.borderColor = dark
+                ? [NSColor colorWithWhite:1.0 alpha:0.16].CGColor
+                : [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
             b.layer.backgroundColor = dark
-                ? [NSColor colorWithWhite:1.0 alpha:0.11].CGColor
+                ? [NSColor colorWithWhite:1.0 alpha:0.12].CGColor
                 : [NSColor colorWithWhite:0.0 alpha:0.07].CGColor;
             b.frame = NSMakeRect(bx, pad, btnW, btnH);
-            [root addSubview:b];
+            [overlay addSubview:b];
             bx += btnW + btnGap;
         }
         [self installKeyMonitorIfNeeded];

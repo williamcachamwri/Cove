@@ -261,12 +261,12 @@ static CGImageRef _Nullable DKCreateRedactedMessageAvatarCGImage(BOOL dark) {
         self.capsuleLayer.borderWidth = 0.0;
         self.capsuleLayer.borderColor = NSColor.clearColor.CGColor;
     } else if (self.darkAppearance) {
-        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.11].CGColor;
-        self.capsuleLayer.borderWidth = 0.75;
-        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.085].CGColor;
+        self.capsuleLayer.borderWidth = 0.5;
+        self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
     } else {
-        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.32].CGColor;
-        self.capsuleLayer.borderWidth = 0.75;
+        self.capsuleLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        self.capsuleLayer.borderWidth = 0.5;
         self.capsuleLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.50].CGColor;
     }
     CGColorRef rimC = self.darkAppearance
@@ -419,17 +419,17 @@ static CGImageRef _Nullable DKCreateRedactedMessageAvatarCGImage(BOOL dark) {
         CGFloat colGap = (box.size.height < 36.0) ? 2.5 : 4.0;
         CGFloat cellW = MAX(12.0, (regionW - colGap * (CGFloat)(count > 1 ? (count - 1) : 0)) / (CGFloat)count);
 
-        CGFloat vPad = MAX(2.0, MIN(3.5, floor(box.size.height * 0.08)));
+        CGFloat vPad = MAX(3.5, MIN(5.0, floor(box.size.height * 0.10)));
         CGFloat colH = MAX(10.0, box.size.height - 2.0 * vPad);
         BOOL showName = (cellW >= 28.0 && box.size.height >= 44.0 && colH >= (nameH + 20.0));
 
         // Strictly bound avatar diameter inside BOTH colH (with or without name) AND cellW
-        // so circles NEVER slice off at top/bottom or collide at any compact Dock size!
-        CGFloat maxDiaFromH = showName ? MAX(10.0, colH - nameH - 2.0) : MAX(10.0, colH - 2.0);
-        CGFloat maxDiaFromW = MAX(10.0, cellW - (showName ? 6.0 : 4.0));
-        CGFloat avatarDia = floor(MIN(42.0, MIN(maxDiaFromH, maxDiaFromW)));
+        // with balanced top/bottom breathing room so circles and unread dots never kiss the capsule rim!
+        CGFloat maxDiaFromH = showName ? MAX(10.0, colH - nameH - 3.0) : MAX(10.0, colH - 5.0);
+        CGFloat maxDiaFromW = MAX(10.0, cellW - (showName ? 6.0 : 5.0));
+        CGFloat avatarDia = floor(MIN(38.0, MIN(maxDiaFromH, maxDiaFromW)));
         if (avatarDia < 10.0) avatarDia = 10.0;
-        CGFloat dotDia = round(DKMsgClamp(avatarDia * 0.26, 5.5, 10.5));
+        CGFloat dotDia = round(DKMsgClamp(avatarDia * 0.25, 5.5, 9.5));
 
         for (NSUInteger i = 0; i < self.slots.count; ++i) {
             DKMessagesAvatarSlot *slot = self.slots[i];
@@ -474,9 +474,9 @@ static CGImageRef _Nullable DKCreateRedactedMessageAvatarCGImage(BOOL dark) {
             slot.rimLayer.cornerRadius = avatarDia * 0.5;
             slot.rimLayer.contentsScale = self.backingScale;
 
-            // Keep unread dot cleanly tucked on top-right rim inside the cell
-            CGFloat dotX = avatarDia - dotDia * 0.88;
-            CGFloat dotY = avatarDia - dotDia * 0.88;
+            // Keep unread dot cleanly tucked on top-right rim with breathing room inside the capsule
+            CGFloat dotX = avatarDia - dotDia * 0.94;
+            CGFloat dotY = avatarDia - dotDia * 0.94;
             slot.unreadDotLayer.frame = CGRectMake(round(dotX), round(dotY), dotDia, dotDia);
             slot.unreadDotLayer.cornerRadius = dotDia * 0.5;
             slot.unreadDotLayer.contentsScale = self.backingScale;

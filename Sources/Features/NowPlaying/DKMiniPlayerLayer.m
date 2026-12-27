@@ -375,21 +375,21 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         // Keep base whisper-translucent so real NSGlassEffectView optics remain visible underneath
         NSColor *tint = dom ?: sec;
         if (self.usesExternalLiquidGlass) {
-            c0 = tint ? [tint colorWithAlphaComponent:0.10] : [NSColor colorWithWhite:1.0 alpha:0.0];
-            c1 = tint ? [tint colorWithAlphaComponent:0.03] : [NSColor colorWithWhite:1.0 alpha:0.0];
+            c0 = tint ? [tint colorWithAlphaComponent:0.08] : [NSColor colorWithWhite:1.0 alpha:0.0];
+            c1 = tint ? [tint colorWithAlphaComponent:0.025] : [NSColor colorWithWhite:1.0 alpha:0.0];
             c2 = [NSColor colorWithWhite:0.0 alpha:0.0];
             self.cardLayer.backgroundColor = NSColor.clearColor.CGColor;
             self.cardLayer.borderWidth = 0.0;
             self.cardLayer.borderColor = NSColor.clearColor.CGColor;
         } else {
-            c0 = tint ? [tint colorWithAlphaComponent:0.18] : [NSColor colorWithWhite:1.0 alpha:0.05];
-            c1 = tint ? [tint colorWithAlphaComponent:0.06] : [NSColor colorWithWhite:1.0 alpha:0.02];
+            c0 = tint ? [tint colorWithAlphaComponent:0.15] : [NSColor colorWithWhite:1.0 alpha:0.04];
+            c1 = tint ? [tint colorWithAlphaComponent:0.05] : [NSColor colorWithWhite:1.0 alpha:0.015];
             c2 = [NSColor colorWithWhite:0.0 alpha:0.0];
-            self.cardLayer.backgroundColor = [NSColor colorWithWhite:0.05 alpha:0.34].CGColor;
+            self.cardLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.085].CGColor;
             self.cardLayer.borderWidth = 0.5;
-            self.cardLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.17].CGColor;
+            self.cardLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
         }
-        self.artworkContainer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        self.artworkContainer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
         self.artworkContainer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.06].CGColor;
         self.progressTrackLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
         self.progressFillLayer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.86].CGColor;
@@ -877,7 +877,8 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
             self.marqueeFadeMask.frame = self.marqueeClipLayer.bounds;
         }
 
-        CGFloat leftFade = (self.marqueeOffset > 1.0) ? 0.08 : 0.0;
+        CGFloat leftFade = (self.marqueeOffset > 1.0) ? MIN(0.08, 8.0 / MAX(1.0, availW)) : 0.0;
+        CGFloat rightFade = MIN(0.14, 11.0 / MAX(1.0, availW));
         NSInteger nextMaskState = (leftFade > 0.0) ? 2 : 1;
         if (nextMaskState != self.marqueeMaskState) {
             self.marqueeMaskState = nextMaskState;
@@ -885,10 +886,10 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
             CGColorRef solidC = [NSColor colorWithWhite:1.0 alpha:1.0].CGColor;
             if (nextMaskState == 2) {
                 self.marqueeFadeMask.colors = @[(__bridge id)clearC, (__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
-                self.marqueeFadeMask.locations = @[@0.0, @(leftFade), @0.86, @1.0];
+                self.marqueeFadeMask.locations = @[@0.0, @(leftFade), @(1.0 - rightFade), @1.0];
             } else {
                 self.marqueeFadeMask.colors = @[(__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
-                self.marqueeFadeMask.locations = @[@0.0, @0.84, @1.0];
+                self.marqueeFadeMask.locations = @[@0.0, @(1.0 - rightFade), @1.0];
             }
         }
         if (self.marqueeClipLayer.mask != self.marqueeFadeMask) {
@@ -1024,7 +1025,7 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
 
     if (isHorizontal) {
         // 1. Concentric inset continuous-squircle album cover strictly bounded inside fullH (zero top clip!)
-        CGFloat artInset = round(DKClampCG(fullH * 0.11, 2.5, 7.5));
+        CGFloat artInset = round(DKClampCG(fullH * 0.10, 3.0, 6.5));
         CGFloat artSize = MAX(10.0, floor(fullH - 2.0 * artInset));
         CGRect artFrame = CGRectMake(artInset, floor((fullH - artSize) * 0.5), artSize, artSize);
         self.artworkContainer.frame = artFrame;
@@ -1035,8 +1036,8 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
         self.outgoingArtworkLayer.frame = self.artworkContainer.bounds;
         self.outgoingArtworkLayer.contentsScale = self.backingScale;
 
-        CGFloat contentX = CGRectGetMaxX(artFrame) + round(DKClampCG(fullH * 0.16, 5.0, 11.0));
-        CGFloat rightPad = round(DKClampCG(fullH * 0.18, 5.0, 12.0));
+        CGFloat contentX = CGRectGetMaxX(artFrame) + round(DKClampCG(fullH * 0.15, 5.0, 10.0));
+        CGFloat rightPad = round(DKClampCG(fullH * 0.17, 5.0, 11.0));
         CGFloat contentRight = MAX(contentX + 8.0, fullW - rightPad);
         CGFloat availW = contentRight - contentX;
 
@@ -1052,8 +1053,8 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
             self.timeLabelLayer.font = (__bridge CFTypeRef)timeFont;
             self.timeLabelLayer.fontSize = timeFontSz;
             self.timeLabelLayer.contentsScale = self.backingScale;
-            CGFloat timeW = round(timeFontSz * 3.0);
-            BOOL canFitTime = (availW >= timeW + 34.0);
+            CGFloat timeW = round(timeFontSz * 3.15);
+            BOOL canFitTime = (availW >= timeW + 38.0);
             self.compactHideTimestamp = !canFitTime;
             CGFloat usedTimeW = (canFitTime && (self.snapshot.duration > 0.5 || self.snapshot.elapsedTime > 0.5)) ? timeW : 0.0;
             CGFloat timeH = ceil(timeFontSz * 1.25);
@@ -1061,7 +1062,8 @@ static CGImageRef _Nullable DKCreateCrispArtworkCGImage(NSImage * _Nullable imag
                                                    topY + floor((titleBandH - timeH) * 0.5),
                                                    usedTimeW, timeH);
 
-            CGFloat titleW = MAX(12.0, availW - (usedTimeW > 0.0 ? (usedTimeW + 5.0) : 0.0));
+            CGFloat titleGap = (usedTimeW > 0.0) ? 9.0 : 0.0;
+            CGFloat titleW = MAX(12.0, availW - (usedTimeW + titleGap));
             self.marqueeClipLayer.hidden = NO;
             self.marqueeClipLayer.frame = CGRectMake(contentX, topY, titleW, titleBandH);
             self.titleTrackLayer.frame = self.marqueeClipLayer.bounds;
