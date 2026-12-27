@@ -108,6 +108,9 @@ NS_ASSUME_NONNULL_BEGIN
 // Pure layer/subrole classification helpers (includes floating/modal Settings windows of menu-bar apps)
 + (BOOL)isMinimizableWindowLayer:(NSInteger)layer;
 + (BOOL)isMinimizableAXSubrole:(nullable NSString *)subrole;
++ (BOOL)shouldWindowLayer:(NSInteger)layer
+                ownerName:(nullable NSString *)ownerName
+occludeMinimizableWindowWithBounds:(CGRect)bounds;
 
 - (BOOL)restoreMinimizedWindowWithID:(CGWindowID)windowID
                            shiftHeld:(BOOL)shiftHeld

@@ -39,6 +39,18 @@ static NSString * _Nullable DKAXCopyString(AXUIElementRef el, CFStringRef attr) 
     return s;
 }
 
+static BOOL DKAXCopyExplicitBool(AXUIElementRef el, CFStringRef attr, BOOL *outVal) {
+    if (!el || !outVal) return NO;
+    CFTypeRef val = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &val) != kAXErrorSuccess || !val) return NO;
+    BOOL ok = (CFGetTypeID(val) == CFBooleanGetTypeID());
+    if (ok) {
+        *outVal = CFBooleanGetValue((CFBooleanRef)val) ? YES : NO;
+    }
+    CFRelease(val);
+    return ok;
+}
+
 static BOOL DKAXCopyBoolDefault(AXUIElementRef el, CFStringRef attr, BOOL defaultVal) {
     if (!el) return defaultVal;
     CFTypeRef val = NULL;
@@ -188,12 +200,19 @@ static BOOL DKAXIsMinimizeButtonElement(AXUIElementRef el) {
     return [subrole isEqualToString:(__bridge NSString *)kAXMinimizeButtonSubrole];
 }
 
-static AXUIElementRef _Nullable DKAXCopyMinimizeButtonForWindow(AXUIElementRef winEl) CF_RETURNS_RETAINED {
+static AXUIElementRef _Nullable DKAXCopyDirectMinimizeButtonForWindow(AXUIElementRef winEl) CF_RETURNS_RETAINED {
     if (!winEl) return NULL;
     CFTypeRef btnVal = NULL;
     if (AXUIElementCopyAttributeValue(winEl, kAXMinimizeButtonAttribute, &btnVal) == kAXErrorSuccess && btnVal) {
         return (AXUIElementRef)btnVal;
     }
+    return NULL;
+}
+
+static AXUIElementRef _Nullable DKAXCopyMinimizeButtonForWindow(AXUIElementRef winEl) CF_RETURNS_RETAINED {
+    if (!winEl) return NULL;
+    AXUIElementRef direct = DKAXCopyDirectMinimizeButtonForWindow(winEl);
+    if (direct) return direct;
     // Fallback for Catalyst / SwiftUI / CoreServices windows exposing AXMinimizeButton inside children/toolbar
     CFTypeRef childrenVal = NULL;
     AXUIElementRef found = NULL;
@@ -293,6 +312,24 @@ static BOOL DKIsMinimizableAXSubrole(NSString * _Nullable subrole) {
            [subrole isEqualToString:@"AXFloatingWindow"] ||
            [subrole isEqualToString:@"AXSystemFloatingWindow"] ||
            [subrole isEqualToString:@"AXUtilityWindow"];
+}
+
+static BOOL DKShouldWindowOccludeMinimizableLayer(NSInteger layer,
+                                                  NSString * _Nullable ownerName,
+                                                  CGRect bounds) {
+    // Strictly below kCGDockWindowLevel (20): on macOS 14-27, Dock.app hosts a full-screen
+    // transparent layer=20 compositing window ("Dock", 0,0..screenW x screenH, alpha=1.0)
+    // that sits above every Layer-0 app window and must NEVER occlude traffic-light hit-tests.
+    if (layer <= 10 || layer >= 20) return NO;
+    if (bounds.size.width < 200.0 || bounds.size.height < 120.0) return NO;
+    if (ownerName.length > 0 &&
+        ([ownerName isEqualToString:@"Dock"] ||
+         [ownerName isEqualToString:@"Window Server"] ||
+         [ownerName isEqualToString:@"WindowManager"] ||
+         [ownerName isEqualToString:@"Wallpaper"])) {
+        return NO;
+    }
+    return YES;
 }
 
 static BOOL DKWindowBoundsFromCGList(CGWindowID wid, CGRect *outRect) {
@@ -648,6 +685,7 @@ typedef NS_ENUM(NSInteger, DKMinimizeMode) {
 @property (nonatomic, assign) CGRect windowBounds;
 @property (nonatomic, assign) CGRect buttonRect;
 @property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, assign) BOOL resolvedButton;
 @property (nonatomic, assign) BOOL fullScreen;
 @property (nonatomic, assign) BOOL minimized;
 @property (nonatomic, copy, nullable) NSString *title;
@@ -727,6 +765,12 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
 
 + (BOOL)isMinimizableAXSubrole:(nullable NSString *)subrole {
     return DKIsMinimizableAXSubrole(subrole);
+}
+
++ (BOOL)shouldWindowLayer:(NSInteger)layer
+                ownerName:(nullable NSString *)ownerName
+occludeMinimizableWindowWithBounds:(CGRect)bounds {
+    return DKShouldWindowOccludeMinimizableLayer(layer, ownerName, bounds);
 }
 
 - (instancetype)init {
@@ -1790,8 +1834,9 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
 
             pid_t ownerPID = (pid_t)[w[(id)kCGWindowOwnerPID] intValue];
             if (ownerPID == selfPID) {
-                // Skip Cove's own transparent overlays (Genie layer 32, Tooltip layer 22, transparent Fan)
-                if (layer == 21 || layer == 24) {
+                // Only opaque Cove popups/previews (layer 24) occlude app windows underneath;
+                // Cove's 337pt-tall Dock host window (layer 21) is largely click-through transparent headroom.
+                if (layer == 24) {
                     break;
                 }
                 continue;
@@ -1807,7 +1852,8 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                 }
                 continue;
             }
-            if (layer > 10 && layer <= 20 && b.size.width >= 200.0 && b.size.height >= 120.0) {
+            NSString *ownerName = [w[(id)kCGWindowOwnerName] isKindOfClass:[NSString class]] ? w[(id)kCGWindowOwnerName] : nil;
+            if (DKShouldWindowOccludeMinimizableLayer(layer, ownerName, b)) {
                 break;
             }
         }
@@ -1855,6 +1901,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
 
         AXUIElementRef winEl = [s copyAXWindowForPID:pid windowID:wid expectedBounds:bounds timeout:0.12f];
         if (!winEl) return;
+        AXUIElementSetMessagingTimeout(winEl, 0.12f);
         DKCachedMinButtonInfo *info = [[DKCachedMinButtonInfo alloc] init];
         info.windowID = wid;
         info.ownerPID = pid;
@@ -1865,13 +1912,21 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         info.cachedAt = CACurrentMediaTime();
         AXUIElementRef minBtn = DKAXCopyMinimizeButtonForWindow(winEl);
         if (minBtn) {
+            AXUIElementSetMessagingTimeout(minBtn, 0.12f);
+            BOOL explicitEnabled = YES;
+            BOOL gotEnabled = DKAXCopyExplicitBool(minBtn, kAXEnabledAttribute, &explicitEnabled);
             CGRect br = CGRectZero;
-            if (DKAXCopyBoolDefault(minBtn, kAXEnabledAttribute, YES) &&
-                DKAXCopyRectMinSize(minBtn, &br, 6.0)) {
+            if (gotEnabled && !explicitEnabled) {
+                info.resolvedButton = YES;
+                info.enabled = NO;
+            } else if (DKAXCopyRectMinSize(minBtn, &br, 6.0)) {
                 info.buttonRect = br;
                 info.enabled = YES;
+                info.resolvedButton = YES;
             }
             CFRelease(minBtn);
+        } else if (info.fullScreen || info.minimized) {
+            info.resolvedButton = YES;
         }
         CFRelease(winEl);
 
@@ -1969,6 +2024,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         return NO;
     }
 
+    CFTimeInterval tapStart = CACurrentMediaTime();
     BOOL matchedMinimize = NO;
     BOOL cacheDecided = NO;
     NSString *title = nil;
@@ -1983,7 +2039,7 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
     os_unfair_lock_lock(&_cacheLock);
     DKCachedMinButtonInfo *cached = self.buttonCacheByWID[@(topWID)];
     if (cached &&
-        (CACurrentMediaTime() - cached.cachedAt) < 30.0 &&
+        (tapStart - cached.cachedAt) < 30.0 &&
         fabs(cached.windowBounds.origin.x - topBounds.origin.x) <= 4.0 &&
         fabs(cached.windowBounds.origin.y - topBounds.origin.y) <= 4.0 &&
         fabs(cached.windowBounds.size.width - topBounds.size.width) <= 6.0) {
@@ -1999,12 +2055,16 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
             if (clickState != 2 && !verticallyAlignedWithMinBtn) {
                 cacheDecided = YES;
             }
+        } else if (cached.resolvedButton && clickState != 2) {
+            // Known fullscreen / minimized / disabled minimize button: skip synchronous AX IPC on Close/Zoom!
+            cacheDecided = YES;
         }
     }
     os_unfair_lock_unlock(&_cacheLock);
 
     // 2. Cold cache miss ONLY within the compact left 124x72pt traffic-light band (or titlebar double-click),
-    //    never stalling clicks on Safari Back/Forward/Sidebar/Bookmarks or Qishui top navigation!
+    //    strictly bounded to single-hop AXMinimizeButton with short per-element timeouts so clicks on
+    //    Red Close / Green Zoom / slow apps NEVER stall the HID EventTap!
     BOOL inTrafficZone = (pt.x >= topBounds.origin.x - 2.0 && pt.x <= topBounds.origin.x + 124.0 &&
                           pt.y <= topBounds.origin.y + 72.0);
     BOOL isTitleDoubleClick = (clickState == 2 &&
@@ -2012,41 +2072,77 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                                pt.x >= topBounds.origin.x + 74.0 &&
                                DKShouldDoubleClickTitlebarMinimize());
     if (!matchedMinimize && !cacheDecided && inTrafficZone) {
-        AXUIElementRef winEl = [self copyAXWindowForPID:topPID windowID:topWID expectedBounds:topBounds timeout:0.075f];
+        AXUIElementRef winEl = [self copyAXWindowForPID:topPID windowID:topWID expectedBounds:topBounds timeout:0.060f];
         if (winEl) {
+            AXUIElementSetMessagingTimeout(winEl, 0.035f);
             BOOL isFullScreen = DKAXCopyBool(winEl, CFSTR("AXFullScreen"));
             BOOL isMinimized = DKAXCopyBool(winEl, kAXMinimizedAttribute);
-            if (!isFullScreen && !isMinimized) {
-                AXUIElementRef minBtn = DKAXCopyMinimizeButtonForWindow(winEl);
+            DKCachedMinButtonInfo *freshInfo = [[DKCachedMinButtonInfo alloc] init];
+            freshInfo.windowID = topWID;
+            freshInfo.ownerPID = topPID;
+            freshInfo.windowBounds = topBounds;
+            freshInfo.fullScreen = isFullScreen;
+            freshInfo.minimized = isMinimized;
+            freshInfo.cachedAt = CACurrentMediaTime();
+
+            if (isFullScreen || isMinimized) {
+                freshInfo.resolvedButton = YES;
+                if (clickState != 2) cacheDecided = YES;
+            } else {
+                // Single-hop direct kAXMinimizeButtonAttribute only inside HID EventTap (never deep child crawl!)
+                AXUIElementRef minBtn = DKAXCopyDirectMinimizeButtonForWindow(winEl);
                 if (minBtn) {
+                    AXUIElementSetMessagingTimeout(minBtn, 0.035f);
+                    BOOL explicitEnabled = YES;
+                    BOOL gotEnabled = DKAXCopyExplicitBool(minBtn, kAXEnabledAttribute, &explicitEnabled);
                     CGRect btnRect = CGRectZero;
-                    if (DKAXCopyBoolDefault(minBtn, kAXEnabledAttribute, YES) &&
-                        DKAXCopyRectMinSize(minBtn, &btnRect, 6.0)) {
+                    if (gotEnabled && !explicitEnabled) {
+                        freshInfo.resolvedButton = YES;
+                        freshInfo.enabled = NO;
+                    } else if (DKAXCopyRectMinSize(minBtn, &btnRect, 6.0)) {
+                        freshInfo.resolvedButton = YES;
+                        freshInfo.buttonRect = btnRect;
+                        freshInfo.enabled = YES;
                         if (CGRectContainsPoint(CGRectInset(btnRect, -2.0, -2.0), pt)) {
                             matchedMinimize = YES;
                             releaseBounds = btnRect;
                         }
                     }
                     CFRelease(minBtn);
+                    // Only decide & skip Step 3 when we definitively resolved the button rect or disabled state!
+                    if (freshInfo.resolvedButton && !matchedMinimize && clickState != 2) {
+                        cacheDecided = YES;
+                    }
                 }
                 if (matchedMinimize) {
                     title = DKAXCopyString(winEl, kAXTitleAttribute);
+                    freshInfo.title = title;
                 }
+            }
+            if (freshInfo.resolvedButton) {
+                os_unfair_lock_lock(&_cacheLock);
+                if (self.buttonCacheByWID.count > 24) {
+                    [self.buttonCacheByWID removeAllObjects];
+                }
+                self.buttonCacheByWID[@(topWID)] = freshInfo;
+                os_unfair_lock_unlock(&_cacheLock);
             }
             CFRelease(winEl);
         }
     }
 
-    // 3. Fast fallback AX element hit-test (30ms cap) for ViewBridge / Catalyst / titlebar double-click.
-    //    Never chain a second sysWide timeout if appEl timed out (keeps total tap latency far below WindowServer limit).
-    if (!matchedMinimize && !cacheDecided && (inTrafficZone || isTitleDoubleClick)) {
+    // 3. Fast fallback AX element hit-test (35ms cap + 90ms total HID tap budget) for ViewBridge / Catalyst / titlebar double-click.
+    //    Never chain slow timeouts inside kCGHIDEventTap so WindowServer never disables the tap or drops clicks!
+    if (!matchedMinimize && !cacheDecided && (inTrafficZone || isTitleDoubleClick) &&
+        (CACurrentMediaTime() - tapStart) < 0.090) {
         AXUIElementRef hitEl = NULL;
         AXUIElementRef appEl = AXUIElementCreateApplication(topPID);
-        AXUIElementSetMessagingTimeout(appEl, 0.030f);
+        AXUIElementSetMessagingTimeout(appEl, 0.035f);
         AXError err = AXUIElementCopyElementAtPosition(appEl, (float)pt.x, (float)pt.y, &hitEl);
         CFRelease(appEl);
 
-        if ((err != kAXErrorSuccess || !hitEl) && err != kAXErrorCannotComplete) {
+        if ((err != kAXErrorSuccess || !hitEl) && err != kAXErrorCannotComplete &&
+            (CACurrentMediaTime() - tapStart) < 0.090) {
             AXUIElementRef sysWide = AXUIElementCreateSystemWide();
             AXUIElementSetMessagingTimeout(sysWide, 0.025f);
             err = AXUIElementCopyElementAtPosition(sysWide, (float)pt.x, (float)pt.y, &hitEl);
@@ -2054,12 +2150,14 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
         }
 
         if (err == kAXErrorSuccess && hitEl) {
+            AXUIElementSetMessagingTimeout(hitEl, 0.030f);
             AXUIElementRef btnCand = NULL;
             if (DKAXIsMinimizeButtonElement(hitEl)) {
                 btnCand = (AXUIElementRef)CFRetain(hitEl);
             } else {
                 CFTypeRef parentVal = NULL;
                 if (AXUIElementCopyAttributeValue(hitEl, kAXParentAttribute, &parentVal) == kAXErrorSuccess && parentVal) {
+                    AXUIElementSetMessagingTimeout((AXUIElementRef)parentVal, 0.030f);
                     if (DKAXIsMinimizeButtonElement((AXUIElementRef)parentVal)) {
                         btnCand = (AXUIElementRef)parentVal;
                     } else {
@@ -2069,12 +2167,14 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
             }
 
             if (btnCand) {
+                AXUIElementSetMessagingTimeout(btnCand, 0.030f);
                 CGRect btnRect = CGRectZero;
                 if (DKAXCopyBoolDefault(btnCand, kAXEnabledAttribute, YES) &&
                     DKAXCopyRectMinSize(btnCand, &btnRect, 6.0) &&
                     CGRectContainsPoint(CGRectInset(btnRect, -2.0, -2.0), pt)) {
                     AXUIElementRef hitWin = DKAXCopyWindowFromElement(btnCand);
                     if (hitWin) {
+                        AXUIElementSetMessagingTimeout(hitWin, 0.030f);
                         BOOL isFS = DKAXCopyBool(hitWin, CFSTR("AXFullScreen"));
                         BOOL isMin = DKAXCopyBool(hitWin, kAXMinimizedAttribute);
                         if (!isFS && !isMin) {
@@ -2102,9 +2202,10 @@ static CGEventRef _Nullable DKMinimizeEventTapCallback(CGEventTapProxy proxy,
                     [role isEqualToString:@"AXStaticText"]) {
                     AXUIElementRef hitWin = DKAXCopyWindowFromElement(hitEl);
                     if (hitWin) {
+                        AXUIElementSetMessagingTimeout(hitWin, 0.020f);
                         BOOL isFS = DKAXCopyBool(hitWin, CFSTR("AXFullScreen"));
                         BOOL isMin = DKAXCopyBool(hitWin, kAXMinimizedAttribute);
-                        AXUIElementRef mb = DKAXCopyMinimizeButtonForWindow(hitWin);
+                        AXUIElementRef mb = DKAXCopyDirectMinimizeButtonForWindow(hitWin);
                         BOOL canMin = (mb != NULL) && DKAXCopyBoolDefault(mb, kAXEnabledAttribute, YES);
                         if (mb) CFRelease(mb);
                         if (!isFS && !isMin && canMin) {

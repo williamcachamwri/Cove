@@ -731,12 +731,14 @@ static void testStockDockExtremeSuppressionAndWatchdog(void) {
     [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:NULL];
     NSString *backupPath = [tmpDir stringByAppendingPathComponent:@"stock_dock_backup.plist"];
 
-    // Seed original user Dock preferences (only autohide=NO and autohide-delay=0.25 set; other 6 absent).
+    // Seed original user Dock preferences (only autohide=NO and autohide-delay=0.25 set; other 5 absent)
+    // plus a stale extreme autohide-time-modifier from older builds to verify automatic cleanup!
     for (NSString *k in [DKStockDockSuppressor managedDockPreferenceKeys]) {
         CFPreferencesSetAppValue((__bridge CFStringRef)k, NULL, domainRef);
     }
     CFPreferencesSetAppValue(CFSTR("autohide"), kCFBooleanFalse, domainRef);
     CFPreferencesSetAppValue(CFSTR("autohide-delay"), (__bridge CFNumberRef)@(0.25f), domainRef);
+    CFPreferencesSetAppValue(CFSTR("autohide-time-modifier"), (__bridge CFNumberRef)@(1000000.0f), domainRef);
     CFPreferencesAppSynchronize(domainRef);
 
     // 1. Start suppression on isolated test domain (applyLiveSystemActions=NO -> never touches real Dock.app)
@@ -758,10 +760,12 @@ static void testStockDockExtremeSuppressionAndWatchdog(void) {
     assert([suppressedDict[@"autohide-immutable"] boolValue] == YES);
     assert([suppressedDict[@"no-bouncing"] boolValue] == YES);
     assert(fabsf([suppressedDict[@"autohide-delay"] floatValue] - 1000000.0f) < 1.0f);
-    assert(fabsf([suppressedDict[@"autohide-time-modifier"] floatValue] - 1000000.0f) < 1.0f);
     assert(fabsf([suppressedDict[@"digduration-duration"] floatValue] - 1000000.0f) < 1.0f);
     assert([suppressedDict[@"digduration-perframe"] floatValue] < 0.0f);
     assert(fabsf([suppressedDict[@"digduration-angle"] floatValue]) < 0.001f);
+    // CRITICAL: autohide-time-modifier must NEVER be set to 1000000 (prevents Dock animation thread SIGTERM deadlock),
+    // and any stale extreme value must have been cleaned!
+    assert(CFPreferencesCopyAppValue(CFSTR("autohide-time-modifier"), domainRef) == NULL);
     assert([DKStockDockSuppressor isPreferenceDictionarySuppressedByCove:suppressedDict] == YES);
 
     // 2. Guard DKPreferences import against Cove's extreme suppression sentinel values
@@ -872,6 +876,12 @@ static void testStockDockExtremeSuppressionAndWatchdog(void) {
     assert(toggleHits == 1);
     assert(focusHits == 1);
 
+    // 9. Full-screen macOS Dock.app layer=20 transparent host window must NEVER occlude Layer-0 traffic-light hit-tests!
+    assert([DKWindowMinimizeManager shouldWindowLayer:20 ownerName:@"Dock" occludeMinimizableWindowWithBounds:CGRectMake(0, 0, 1680, 1050)] == NO);
+    assert([DKWindowMinimizeManager shouldWindowLayer:20 ownerName:@"Window Server" occludeMinimizableWindowWithBounds:CGRectMake(0, 0, 1680, 1050)] == NO);
+    assert([DKWindowMinimizeManager shouldWindowLayer:15 ownerName:@"Dock" occludeMinimizableWindowWithBounds:CGRectMake(0, 0, 1680, 1050)] == NO);
+    assert([DKWindowMinimizeManager shouldWindowLayer:15 ownerName:@"Spotlight" occludeMinimizableWindowWithBounds:CGRectMake(400, 200, 680, 420)] == YES);
+
     CFRelease(optCmdD);
     CFRelease(plainCmdD);
     CFRelease(ctrlF3);
@@ -885,7 +895,7 @@ static void testStockDockExtremeSuppressionAndWatchdog(void) {
                            stringByAppendingPathComponent:[domain stringByAppendingString:@".plist"]];
     [NSFileManager.defaultManager removeItemAtPath:plistPath error:NULL];
     [NSFileManager.defaultManager removeItemAtPath:tmpDir error:NULL];
-    printf("  Extreme Stock Dock suppression (8-key matrix, drift guard, crash EOF watchdog & Opt+Cmd+D/Ctrl+F3 tap) tests passed\n");
+    printf("  Extreme Stock Dock suppression (7-key zero-deadlock matrix, drift guard, crash EOF watchdog & Opt+Cmd+D/Ctrl+F3 tap) tests passed\n");
 }
 
 int main(int argc, const char *argv[]) {
