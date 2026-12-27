@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-27
+
+### Features
+- add living Dock Style scenes with interactive hover effects (8b9dc25)
+- add tuned Zig spring motion channels to ZApps launcher (1117389)
+- refine Bezel HUD ruler scrub preview and control layout (4e4561f)
+
+### Other Changes
+- enforce stable code signing and TCC-preserving atomic install (78b200d)
+
+### Contributors
+- @williamcachamwri
+
 ## [2.0.0] - 2026-12-27
 
 ### Features

@@ -6,6 +6,22 @@
     <description>Cove native macOS Liquid Glass Dock updates</description>
     <language>en</language>
     <item>
+      <title>Version 2.2.0</title>
+      <sparkle:version>376</sparkle:version>
+      <sparkle:shortVersionString>2.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 27 Dec 2026 17:18:11 +0000</pubDate>
+      <description><![CDATA[
+        <style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h3 { font-size: 14px; margin: 12px 0 6px; } ul { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; }</style>
+        <h3>✨ Features</h3><ul><li>add living Dock Style scenes with interactive hover effects (8b9dc25)</li><li>add tuned Zig spring motion channels to ZApps launcher (1117389)</li><li>refine Bezel HUD ruler scrub preview and control layout (4e4561f)</li></ul><h3>🔧 Other Changes</h3><ul><li>enforce stable code signing and TCC-preserving atomic install (78b200d)</li></ul><h3>Contributors</h3><ul><li>@williamcachamwri</li></ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/williamcachamwri/Cove/releases/download/v2.2.0/Cove-v2.2.0-arm64.dmg"
+        sparkle:edSignature="izCPM5/U6DL7X5Vz1yP52jH89tmSZOfM0K+xmtISpoK/XrQ0JhXct6VVSZB2LdtTAx6VAgdPhRkYpjD1HtKhBw=="
+        length="7217525"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 2.0.0</title>
       <sparkle:version>366</sparkle:version>
       <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
