@@ -183,7 +183,7 @@ elif [[ ${2:-} == test ]]; then
   xcrun clang "${objc_flags[@]}" Tests/ModelAndActionsTests.m \
     "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" \
     "$out/obj/DKStockDockSuppressor.o" "$out/obj/DKPreferences.o" "$out/obj/DKIconAppearanceMonitor.o" "$out/obj/DKTrashMonitor.o" \
-    "$out/obj/DKTile.o" "$out/obj/DKDockModel.o" "$out/obj/DKSystemObserver.o" "$out/obj/DKAppMenuProvider.o" "$out/obj/DKActions.o" \
+    "$out/obj/DKTile.o" "$out/obj/DKDockThemeScene.o" "$out/obj/DKDockModel.o" "$out/obj/DKSystemObserver.o" "$out/obj/DKAppMenuProvider.o" "$out/obj/DKActions.o" \
     "${link_flags[@]}" "$test_rpath" -o "$out/ModelAndActionsTests"
   tmpdir=$(mktemp -d)
   "$out/ModelAndActionsTests" "$tmpdir"
@@ -194,7 +194,7 @@ elif [[ ${2:-} == test ]]; then
     "$swift_obj" \
     "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" "$out/obj/DKGenieEffect.o" \
     "$out/obj/DKStockDockSuppressor.o" "$out/obj/DKPreferences.o" "$out/obj/DKIconAppearanceMonitor.o" "$out/obj/DKTrashMonitor.o" \
-    "$out/obj/DKTile.o" "$out/obj/DKGlassFloorView.o" \
+    "$out/obj/DKTile.o" "$out/obj/DKDockThemeScene.o" "$out/obj/DKGlassFloorView.o" \
     "$out/obj/DKNowPlayingMonitor.o" "$out/obj/DKMiniPlayerLayer.o" \
     "$out/obj/DKMessagesMonitor.o" "$out/obj/DKMessagesPillLayer.o" \
     "$out/obj/DKSystemHUDMonitor.o" "$out/obj/DKBezelHUDLayer.o" \

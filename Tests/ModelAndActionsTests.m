@@ -45,6 +45,8 @@ static void testPreferencesAndModel(NSString *tempDir) {
     [NSUserDefaults.standardUserDefaults removePersistentDomainForName:suite];
 
     DKPreferences *prefs = [[DKPreferences alloc] initWithDomain:suite];
+    assert(prefs.dockFinish == DKDockFinishGlass);
+    prefs.dockFinish = DKDockFinishBloom;
     prefs.orientation = DKOrientationBottom;
     prefs.tileSize = 52.0f;
     prefs.largeSize = 92.0f;
@@ -80,6 +82,7 @@ static void testPreferencesAndModel(NSString *tempDir) {
     // Reload in fresh DKPreferences instance
     DKPreferences *reloaded = [[DKPreferences alloc] initWithDomain:suite];
     [reloaded load];
+    assert(reloaded.dockFinish == DKDockFinishBloom);
     assert(reloaded.persistentApps.count == 2);
     assert(reloaded.persistentOthers.count == 1);
     assert(fabsf(reloaded.tileSize - 52.0f) < 0.01f);
@@ -1527,6 +1530,7 @@ static void testMultiMonitorSpacePlanAndAutomationBridge(NSString *tempDir) {
     recA.path = @"/System/Applications/Notes.app";
     recA.bundleIdentifier = @"com.apple.Notes";
     recA.label = @"Notes";
+    p.dockFinish = DKDockFinishSnow;
     p.persistentApps = @[recA];
     [p save];
 
@@ -1538,12 +1542,14 @@ static void testMultiMonitorSpacePlanAndAutomationBridge(NSString *tempDir) {
 
     // Save custom profile "Coding" with empty persistentApps and switch back to Default -> Default restored losslessly!
     p.persistentApps = @[];
+    p.dockFinish = DKDockFinishDusk;
     assert([p saveCurrentStateAsProfileNamed:@"Coding" atPath:profFile]);
     assert([p.activeProfileName isEqualToString:@"Coding"]);
     assert([[p availableProfileNamesAtPath:profFile] containsObject:@"Coding"]);
 
     assert([p switchToProfileNamed:@"Default" atPath:profFile]);
     assert([p.activeProfileName isEqualToString:@"Default"]);
+    assert(p.dockFinish == DKDockFinishSnow);
     assert(p.privacyShieldMode == DKPrivacyShieldModeOff);
     assert(p.showMessagesPill == YES);
     assert(p.persistentApps.count == 1);

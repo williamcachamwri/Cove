@@ -193,6 +193,8 @@ static CAShapeLayer *DKRimGlint(void) {
         self.wantsLayer = YES;
         self.layer.masksToBounds = NO;
         _tilesOverlayView = [[DKTilesOverlayView alloc] initWithFrame:self.bounds];
+        // Dock themes grade app icons with Core Image filters on their layers.
+        _tilesOverlayView.layerUsesCoreImageFilters = YES;
         [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeURL]];
     }
     return self;

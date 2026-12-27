@@ -4,6 +4,7 @@
 #import "DKAnimatedProperty.h"
 #import "DKTrashMonitor.h"
 #import "DKIconAppearanceMonitor.h"
+#import "DKDockThemeScene.h"
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 #import <objc/message.h>

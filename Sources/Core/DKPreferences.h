@@ -80,6 +80,7 @@ extern NSString * const DKPreferencesDidChangeNotification;
 @property (nonatomic, assign) BOOL hasCompletedOnboarding; // Guided first-launch tour completed
 @property (nonatomic, assign) BOOL minimizeToApplication;
 @property (nonatomic, assign) BOOL showHidden;            // com.apple.dock "showhidden" (default NO: hidden apps stay full opacity)
+@property (nonatomic, assign) DKDockFinish dockFinish;
 @property (nonatomic, assign) BOOL glassRipple;           // Optional Dock rim, indicator and badge motion
 @property (nonatomic, assign) BOOL enablePressScale;      // 1.2x Apple press-scale toggle (default NO = brightness dim like macOS 27)
 @property (nonatomic, copy) NSArray<DKTileRecord *> *persistentApps;

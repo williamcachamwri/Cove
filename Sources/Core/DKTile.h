@@ -48,6 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, assign) BOOL showsIndicator;
 @property (nonatomic, assign) BOOL glassRipple;
+// Drives the running-indicator material (filament, etched, ink, ringed dot).
+@property (nonatomic, assign) DKDockFinish dockFinish;
 @property (nonatomic, assign) CGFloat indicatorLift;
 @property (nonatomic, assign) BOOL activeFrontmost;
 @property (nonatomic, assign) BOOL dimmedForHiddenApp;

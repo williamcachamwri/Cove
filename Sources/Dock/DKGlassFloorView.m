@@ -1,5 +1,6 @@
 #import "DKGlassFloorView.h"
 #import "DKIconAppearanceMonitor.h"
+#import "DKDockThemeScene.h"
 #import <dlfcn.h>
 #import <math.h>
 #import <objc/message.h>
@@ -433,6 +434,12 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 @property (nonatomic, strong, nullable) NSView *glassView;
 @property (nonatomic, strong, nullable) NSVisualEffectView *fallbackView;
 @property (nonatomic, strong, nullable) DKAppIconForegroundView *rimOverlayView;
+@property (nonatomic, strong, nullable) DKAppIconForegroundView *finishOverlay;
+@property (nonatomic, strong, nullable) CAShapeLayer *finishAmbientShadow;
+@property (nonatomic, strong, nullable) CAShapeLayer *finishBodyMask;
+@property (nonatomic, strong, nullable) CAGradientLayer *finishRim;
+@property (nonatomic, strong, nullable) CAShapeLayer *finishRimMask;
+@property (nonatomic, strong, nullable) DKDockThemeScene *themeScene;
 @property (nonatomic, strong) CALayer *outerRimLayer;
 @property (nonatomic, strong) CALayer *innerRimLayer;
 @property (nonatomic, strong) CAShapeLayer *unifiedOuterRimLayer;
@@ -719,9 +726,248 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     return nil;
 }
 
+#pragma mark - Dock Themes (living scenes)
+
++ (nullable NSImage *)grainTextureForFinish:(DKDockFinish)finish {
+    switch (finish) {
+        case DKDockFinishBloom: return [DKDockThemeScene textureNamed:@"linen"];
+        case DKDockFinishTide:  return [DKDockThemeScene textureNamed:@"caustics"];
+        case DKDockFinishSnow:  return [DKDockThemeScene textureNamed:@"frost"];
+        default: return nil;
+    }
+}
+
++ (BOOL)finishHidesSystemGlass:(DKDockFinish)finish {
+    // Bloom is an opaque card. The night scenes keep the blurred wallpaper breathing through.
+    return finish == DKDockFinishBloom;
+}
+
+static NSDictionary<NSString *, id> *DKFinishNoActions(void) {
+    static NSDictionary *actions;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null,
+                     @"path": NSNull.null, @"shadowPath": NSNull.null, @"hidden": NSNull.null,
+                     @"colors": NSNull.null, @"locations": NSNull.null, @"opacity": NSNull.null,
+                     @"fillColor": NSNull.null, @"strokeColor": NSNull.null, @"lineWidth": NSNull.null,
+                     @"shadowRadius": NSNull.null, @"shadowOpacity": NSNull.null,
+                     @"shadowOffset": NSNull.null, @"shadowColor": NSNull.null };
+    });
+    return actions;
+}
+
+static CGColorRef DKRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
+    return [NSColor colorWithSRGBRed:r green:g blue:b alpha:a].CGColor;
+}
+
+- (void)buildFinishLayers {
+    if (self.finishOverlay) return;
+    self.finishOverlay = [[DKAppIconForegroundView alloc] initWithFrame:self.bounds];
+    self.finishOverlay.wantsLayer = YES;
+    self.finishOverlay.layer.masksToBounds = NO;
+    self.finishOverlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    CALayer *root = self.finishOverlay.layer;
+    NSDictionary *noAnim = DKFinishNoActions();
+
+    CAShapeLayer *ambient = [CAShapeLayer layer];
+    ambient.actions = noAnim;
+    ambient.shadowColor = NSColor.blackColor.CGColor;
+    ambient.fillColor = DKRGBA(0, 0, 0, 1);
+    [root addSublayer:ambient];
+    self.finishAmbientShadow = ambient;
+
+    CAShapeLayer *bodyMask = [CAShapeLayer layer];
+    bodyMask.actions = noAnim;
+    bodyMask.fillColor = NSColor.whiteColor.CGColor;
+    self.finishBodyMask = bodyMask;
+
+    CAGradientLayer *rim = [CAGradientLayer layer];
+    rim.actions = noAnim;
+    rim.startPoint = CGPointMake(0.5, 1.0);
+    rim.endPoint = CGPointMake(0.5, 0.0);
+    CAShapeLayer *rimMask = [CAShapeLayer layer];
+    rimMask.actions = noAnim;
+    rimMask.fillColor = nil;
+    rimMask.strokeColor = NSColor.whiteColor.CGColor;
+    rim.mask = rimMask;
+    rim.zPosition = 10;
+    [root addSublayer:rim];
+    self.finishRim = rim;
+    self.finishRimMask = rimMask;
+
+    [self addSubview:self.finishOverlay positioned:NSWindowAbove relativeTo:nil];
+}
+
+- (void)rebuildThemeScene {
+    [self.themeScene removeFromSuperlayer];
+    self.themeScene = nil;
+    if (!self.finishOverlay || self.dockFinish == DKDockFinishGlass) return;
+    DKDockThemeScene *scene = [[DKDockThemeScene alloc] initWithFinish:self.dockFinish];
+    scene.bodyLayer.mask = self.finishBodyMask;
+    scene.decorated = self.sceneDecorationsEnabled && self.glassStyle == DKGlassStyleDockFloor;
+    scene.paused = self.scenePaused;
+    [self.finishOverlay.layer insertSublayer:scene above:self.finishAmbientShadow];
+    self.themeScene = scene;
+}
+
+- (void)teardownFinishLayers {
+    [self.themeScene removeFromSuperlayer];
+    self.themeScene = nil;
+    [self.finishOverlay removeFromSuperview];
+    self.finishOverlay = nil;
+    self.finishAmbientShadow = nil;
+    self.finishBodyMask = nil;
+    self.finishRim = nil;
+    self.finishRimMask = nil;
+}
+
+- (void)syncSystemGlassVisibilityForFinish {
+    BOOL hide = [DKGlassFloorView finishHidesSystemGlass:self.dockFinish];
+    BOOL custom = self.dockFinish != DKDockFinishGlass;
+    if (self.glassView && self.glassView.hidden != hide) self.glassView.hidden = hide;
+    if (self.fallbackView) {
+        BOOL fallbackHidden = hide || self.usesNativeGlassEffectView;
+        if (self.fallbackView.hidden != fallbackHidden) self.fallbackView.hidden = fallbackHidden;
+    }
+    if (self.rimOverlayView && self.rimOverlayView.hidden != custom) self.rimOverlayView.hidden = custom;
+    if (custom) {
+        self.layer.shadowOpacity = 0.0f;
+        self.layer.shadowPath = NULL;
+    }
+}
+
+- (void)setFinishOrientation:(DKOrientation)finishOrientation {
+    if (_finishOrientation == finishOrientation) return;
+    _finishOrientation = finishOrientation;
+    if (self.finishOverlay) [self setNeedsLayout:YES];
+}
+
+- (void)setSceneDecorationsEnabled:(BOOL)enabled {
+    if (_sceneDecorationsEnabled == enabled) return;
+    _sceneDecorationsEnabled = enabled;
+    self.themeScene.decorated = enabled && self.glassStyle == DKGlassStyleDockFloor;
+    if (self.finishOverlay) [self setNeedsLayout:YES];
+}
+
+- (void)updateScenePointer:(NSPoint)point active:(BOOL)active {
+    DKDockThemeScene *scene = self.themeScene;
+    if (!scene || !scene.decorated) return;
+    NSView *host = self.finishOverlay;
+    NSPoint local = host ? [host convertPoint:point fromView:self] : point;
+    [scene pointerMovedTo:NSPointToCGPoint(local) active:active];
+}
+
+- (void)setScenePaused:(BOOL)paused {
+    if (_scenePaused == paused) return;
+    _scenePaused = paused;
+    self.themeScene.paused = paused;
+}
+
+// One non-interactive layer tree above the backdrop. Tooltips, app icons and
+// the classic Glass Dock allocate nothing extra.
+- (void)setDockFinish:(DKDockFinish)finish {
+    if (_dockFinish == finish) return;
+    _dockFinish = finish;
+    if (finish == DKDockFinishGlass) {
+        [self teardownFinishLayers];
+        [self syncSystemGlassVisibilityForFinish];
+        [self updateRimColors];
+        [self updateRimGeometry];
+        [self scheduleOpticsRefresh];
+        return;
+    }
+    [self buildFinishLayers];
+    [self rebuildThemeScene];
+    [self syncSystemGlassVisibilityForFinish];
+    [self updateFinishColors];
+    [self setNeedsLayout:YES];
+}
+
+- (void)updateFinishColors {
+    if (!self.finishOverlay) return;
+    BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    switch (self.dockFinish) {
+        case DKDockFinishSnow:
+            self.finishRim.colors = @[(__bridge id)DKRGBA(0.92, 0.97, 1.0, contrast ? 0.9 : 0.50),
+                                      (__bridge id)DKRGBA(0.80, 0.90, 1.0, 0.10),
+                                      (__bridge id)DKRGBA(0, 0, 0, 0),
+                                      (__bridge id)DKRGBA(0, 0, 0, 0.6)];
+            self.finishAmbientShadow.shadowOpacity = 0.40f;
+            break;
+        case DKDockFinishTide:
+            self.finishRim.colors = @[(__bridge id)DKRGBA(0.85, 1.0, 1.0, contrast ? 0.9 : 0.46),
+                                      (__bridge id)DKRGBA(0.6, 1.0, 1.0, 0.08),
+                                      (__bridge id)DKRGBA(0, 0, 0, 0),
+                                      (__bridge id)DKRGBA(0, 0.05, 0.08, 0.6)];
+            self.finishAmbientShadow.shadowOpacity = 0.38f;
+            break;
+        case DKDockFinishBloom:
+            self.finishRim.colors = @[(__bridge id)DKRGBA(1, 1, 1, 0.9),
+                                      (__bridge id)DKRGBA(1, 1, 1, 0.0),
+                                      (__bridge id)DKRGBA(0.45, 0.37, 0.27, 0.0),
+                                      (__bridge id)DKRGBA(0.45, 0.37, 0.27, contrast ? 0.85 : 0.34)];
+            self.finishAmbientShadow.shadowOpacity = 0.22f;
+            break;
+        case DKDockFinishDusk:
+            self.finishRim.colors = @[(__bridge id)DKRGBA(0.86, 0.74, 1.0, contrast ? 0.85 : 0.40),
+                                      (__bridge id)DKRGBA(1.0, 0.70, 0.50, 0.06),
+                                      (__bridge id)DKRGBA(0, 0, 0, 0),
+                                      (__bridge id)DKRGBA(0, 0, 0, 0.5)];
+            self.finishAmbientShadow.shadowOpacity = 0.34f;
+            break;
+        default:
+            break;
+    }
+    self.finishRim.locations = @[@0.0, @0.25, @0.6, @1.0];
+    [CATransaction commit];
+}
+
+- (void)layoutFinishSurface {
+    if (!self.finishOverlay || NSIsEmptyRect(self.bounds)) return;
+    CGRect b = self.bounds;
+    CGFloat scale = DKGlassBackingScale(self.window);
+    CGFloat hairline = 1.0 / MAX(1.0, scale);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.finishOverlay.frame = b;
+
+    CGPathRef path = [self copyActiveUnifiedGlassPathForBounds:b];
+    if (!path) {
+        CGFloat r = MIN(self.cornerRadius, MIN(NSWidth(b), NSHeight(b)) * 0.5);
+        path = CGPathCreateWithRoundedRect(b, r, r, NULL);
+    }
+    CGFloat thick = MIN(b.size.width, b.size.height);
+    CGFloat depth = MAX(0.35, MIN(1.0, thick / 64.0));
+
+    self.finishBodyMask.frame = b;
+    self.finishBodyMask.path = path;
+    self.finishRim.frame = b;
+    self.finishRimMask.frame = b;
+    self.finishRimMask.path = path;
+    self.finishRimMask.lineWidth = 1.5 * hairline;
+    self.finishAmbientShadow.frame = b;
+    self.finishAmbientShadow.path = path;
+    self.finishAmbientShadow.shadowPath = path;
+    self.finishAmbientShadow.shadowRadius = 14.0 * depth;
+    self.finishAmbientShadow.shadowOffset = CGSizeMake(0, -5.0 * depth);
+
+    // The scene keeps the full floor height (minus a bezel ear) for its own art.
+    CGFloat sceneH = b.size.height;
+    if (self.bezelEarHeight > 0.5 && !self.bezelEarStandaloneMode) sceneH = MAX(4.0, sceneH - self.bezelEarHeight);
+    [self.themeScene layoutInBounds:CGRectMake(0, 0, b.size.width, sceneH)
+                         bodyHeight:b.size.height
+                        orientation:self.finishOrientation
+                              scale:scale];
+    CGPathRelease(path);
+    [CATransaction commit];
+}
+
 - (void)setCornerRadius:(CGFloat)cornerRadius {
     if (fabs(_cornerRadius - cornerRadius) < 0.01) return;
     _cornerRadius = cornerRadius;
+    if (self.finishOverlay) [self setNeedsLayout:YES];
     if (self.glassView) {
         if (!self.customGlassPathActive) {
             DKSetGlassEffectCornerRadius(self.glassView, cornerRadius);
@@ -1002,7 +1248,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
             : NSColor.clearColor.CGColor;
     }
 
-    if (self.glassStyle == DKGlassStyleDockFloor) {
+    if (self.glassStyle == DKGlassStyleDockFloor && self.dockFinish == DKDockFinishGlass) {
         // Exact macOS 14.6.1 / 15.8.4 FloorLayer._shadowLayer (0x1001728a0):
         // shadowOpacity = 0.25f, shadowRadius = 20.0, shadowOffset = (0, 0).
         self.layer.shadowColor = NSColor.blackColor.CGColor;
@@ -1133,6 +1379,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
         self.appIconForegroundView.layer.contentsScale = DKGlassBackingScale(self.window);
     }
     [self syncBezelEarShape];
+    [self layoutFinishSurface];
     [self updateRimGeometry];
     if (self.glassStyle != DKGlassStyleAppIcon &&
         (!self.opticsTuned || !NSEqualSizes(self.bounds.size, self.lastTunedSize))) {
@@ -1142,6 +1389,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 
 - (void)viewDidChangeBackingProperties {
     [super viewDidChangeBackingProperties];
+    [self layoutFinishSurface];
     [self updateRimGeometry];
     self.appIconForegroundView.layer.contentsScale = DKGlassBackingScale(self.window);
 }
@@ -1170,6 +1418,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
         dark = [DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:DKIconAppearanceMonitor.sharedMonitor.style
                                                               darkDock:dark];
     }
+    if (self.dockFinish != DKDockFinishGlass) dark = [DKDockThemeScene finishIsDark:self.dockFinish];
     self.darkAppearance = dark;
     [self scheduleOpticsRefresh];
 }
@@ -1196,6 +1445,7 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 }
 
 - (void)refreshOptics {
+    [self updateFinishColors];
     if (self.glassStyle == DKGlassStyleAppIcon) {
         [self syncAppIconGlassAppearance];
         self.opticsTuned = YES;

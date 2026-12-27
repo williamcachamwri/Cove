@@ -281,6 +281,7 @@ struct CovePreferencesSearchGroup: Identifiable {
 
 private enum CoveSearchCatalog {
     static let entries: [CovePreferencesSearchEntry] = [
+        .init(tab: .appearance, section: "Dock Style", title: "Dock Style", keywords: ["glass", "snow", "winter", "christmas", "tide", "ocean", "water", "bloom", "flower", "garden", "dusk", "city", "pixel", "retro", "cat", "night", "theme", "scene", "animated", "background"]),
         .init(tab: .appearance, section: "Position & Size", title: "Position on Screen", keywords: ["left", "bottom", "right", "edge", "orientation"]),
         .init(tab: .appearance, section: "Position & Size", title: "Display", keywords: ["monitor", "screen", "roaming", "multi-monitor", "primary", "pinned"]),
         .init(tab: .appearance, section: "Position & Size", title: "Icon Size", keywords: ["tile", "scale", "pixels", "pt"]),
@@ -457,6 +458,7 @@ final class CoveSettingsStore: ObservableObject {
     @Published var launchAtLoginError: String? = nil
     @Published var autohideDelay: Double = 0.2
     @Published var launchAnimation: Bool = true
+    @Published var dockFinish = CoveDockStyle.glass
     @Published var glassRipple = true
     @Published var pressScale: Bool = false
     @Published var showWindowPreviews: Bool = true
@@ -606,6 +608,7 @@ final class CoveSettingsStore: ObservableObject {
             launchAtLogin = DKPreferences.isLaunchAtLoginEnabled()
             autohideDelay = Double(p.autohideDelay)
             launchAnimation = p.launchAnimation
+            dockFinish = CoveDockStyle(rawValue: p.dockFinish.rawValue) ?? .glass
             glassRipple = p.glassRipple
             pressScale = p.enablePressScale
             showWindowPreviews = p.showWindowPreviews
@@ -936,6 +939,7 @@ final class CoveSettingsStore: ObservableObject {
         p.hideInFullscreen = hideInFullscreen
         p.autohideDelay = Float(autohideDelay)
         p.launchAnimation = launchAnimation
+        p.dockFinish = DKDockFinish(rawValue: dockFinish.rawValue)
         p.glassRipple = glassRipple
         p.enablePressScale = pressScale
         p.showWindowPreviews = showWindowPreviews
@@ -1750,6 +1754,259 @@ private struct CoveMiniMacScreenFrame<Content: View>: View {
                     .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
             )
         }
+    }
+}
+
+enum CoveDockStyle: UInt32, CaseIterable {
+    case glass = 0, snow = 1, bloom = 2, dusk = 3, tide = 4
+
+    static let gallery: [CoveDockStyle] = [.glass, .bloom, .tide, .snow, .dusk]
+
+    var title: String {
+        switch self {
+        case .glass: return "Glass"
+        case .snow: return "Snow"
+        case .tide: return "Tide"
+        case .bloom: return "Bloom"
+        case .dusk: return "Night City"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .glass: return "Apple’s Liquid Glass, matched to your Mac’s appearance."
+        case .snow: return "Fresh snow settles on the Dock. Pines and a snowman stand in the drift, icicles hang from the edge, and flakes keep falling."
+        case .tide: return "Your apps float in shallow water. Caustic light ripples across the floor, the surface rolls, and bubbles rise."
+        case .bloom: return "A paper card with a living meadow along its top edge. Stems sway, flowers open, and petals drift past."
+        case .dusk: return "A pixel-art city lives on top of your Dock. Windows switch on and off, neon signs buzz, rooftop beacons blink, and a ginger cat strolls past."
+        }
+    }
+}
+
+private struct CoveDockStylePreview: View {
+    let style: CoveDockStyle
+
+    private static let tile = CGSize(width: 100, height: 68)
+    private static let dock = CGSize(width: 86, height: 24)
+    private let running: Set<CoveMockupRealApp> = [.finder, .music]
+
+    private func texture(_ opacity: Double) -> some View {
+        Group {
+            if let img = DKGlassFloorView.grainTexture(for: DKDockFinish(rawValue: style.rawValue)) {
+                Image(nsImage: img).resizable(resizingMode: .tile).opacity(opacity)
+            }
+        }
+    }
+
+    private var accent: Color {
+        Color(nsColor: DKDockThemeScene.accentColor(for: DKDockFinish(rawValue: style.rawValue)))
+    }
+
+    @ViewBuilder private var slab: some View {
+        let h = Self.dock.height
+        let capsule = RoundedRectangle(cornerRadius: h * 0.42, style: .continuous)
+        switch style {
+        case .glass:
+            CoveMiniEraSurface(cornerRadius: h * 0.42, isDockFloor: true, darkStrength: 0.32)
+        case .snow:
+            capsule
+                .fill(LinearGradient(colors: [Color(red: 0.235, green: 0.315, blue: 0.465),
+                                              Color(red: 0.065, green: 0.085, blue: 0.165)],
+                                     startPoint: .top, endPoint: .bottom))
+                .overlay(texture(0.8).clipShape(capsule))
+                .overlay(capsule.strokeBorder(LinearGradient(colors: [Color(red: 0.92, green: 0.97, blue: 1).opacity(0.5), .clear, .black.opacity(0.5)],
+                                                             startPoint: .top, endPoint: .bottom), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.38), radius: 3, y: 2)
+                .overlay(alignment: .top) {
+                    Canvas { ctx, size in
+                        let base = size.height
+                        let inset: CGFloat = 6
+                        var cap = Path()
+                        cap.move(to: CGPoint(x: inset, y: base + 0.6))
+                        var x = inset
+                        while x <= size.width - inset {
+                            let e = min(1, min(x - inset, size.width - inset - x) / 6)
+                            let d = e * (1.4 + 0.6 * sin(x * 0.5 + 1.3))
+                            cap.addLine(to: CGPoint(x: x, y: base - d))
+                            x += 1
+                        }
+                        cap.addLine(to: CGPoint(x: size.width - inset, y: base + 0.6))
+                        cap.closeSubpath()
+                        ctx.fill(cap, with: .color(Color(red: 0.965, green: 0.98, blue: 1)))
+                        for (tx, th) in [(0.12, 7.0), (0.19, 5.0), (0.62, 6.5), (0.84, 5.5)] {
+                            let cx = size.width * tx
+                            var tree = Path()
+                            tree.move(to: CGPoint(x: cx, y: base - 1 - th))
+                            tree.addLine(to: CGPoint(x: cx + th * 0.36, y: base - 1))
+                            tree.addLine(to: CGPoint(x: cx - th * 0.36, y: base - 1))
+                            tree.closeSubpath()
+                            ctx.fill(tree, with: .color(Color(red: 0.15, green: 0.31, blue: 0.28)))
+                            var snowTip = Path()
+                            snowTip.move(to: CGPoint(x: cx, y: base - 1 - th))
+                            snowTip.addLine(to: CGPoint(x: cx + th * 0.16, y: base - 1 - th * 0.55))
+                            snowTip.addLine(to: CGPoint(x: cx - th * 0.16, y: base - 1 - th * 0.55))
+                            snowTip.closeSubpath()
+                            ctx.fill(snowTip, with: .color(.white))
+                        }
+                        let sx = size.width * 0.36
+                        ctx.fill(Path(ellipseIn: CGRect(x: sx - 1.8, y: base - 4.6, width: 3.6, height: 3.6)), with: .color(.white))
+                        ctx.fill(Path(ellipseIn: CGRect(x: sx - 1.2, y: base - 6.8, width: 2.4, height: 2.4)), with: .color(.white))
+                        for (fx, fy) in [(0.08, 0.15), (0.27, 0.45), (0.45, 0.1), (0.55, 0.55), (0.72, 0.25), (0.93, 0.5), (0.36, 0.2)] {
+                            ctx.fill(Path(ellipseIn: CGRect(x: size.width * fx, y: size.height * fy * 0.6, width: 1.3, height: 1.3)),
+                                     with: .color(.white.opacity(0.9)))
+                        }
+                    }
+                    .frame(height: 22)
+                    .offset(y: -22)
+                }
+        case .tide:
+            capsule
+                .fill(LinearGradient(colors: [Color(red: 0.07, green: 0.30, blue: 0.36),
+                                              Color(red: 0.01, green: 0.055, blue: 0.09)],
+                                     startPoint: .top, endPoint: .bottom))
+                .overlay(texture(0.28).clipShape(capsule))
+                .overlay {
+                    Canvas { ctx, size in
+                        var wave = Path()
+                        for i in stride(from: 0, through: size.width, by: 1) {
+                            let y = 2.2 + 0.9 * sin(i / 5)
+                            if i == 0 { wave.move(to: CGPoint(x: i, y: y)) } else { wave.addLine(to: CGPoint(x: i, y: y)) }
+                        }
+                        ctx.stroke(wave, with: .color(.white.opacity(0.75)), lineWidth: 0.6)
+                        for (bx, by, r) in [(0.2, 0.7, 1.4), (0.55, 0.55, 1.0), (0.82, 0.75, 1.6)] {
+                            ctx.stroke(Path(ellipseIn: CGRect(x: size.width * bx, y: size.height * by, width: r * 2, height: r * 2)),
+                                       with: .color(.white.opacity(0.7)), lineWidth: 0.4)
+                        }
+                    }
+                    .clipShape(capsule)
+                }
+                .overlay(capsule.strokeBorder(LinearGradient(colors: [Color(red: 0.85, green: 1, blue: 1).opacity(0.5), .clear, .black.opacity(0.5)],
+                                                             startPoint: .top, endPoint: .bottom), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.38), radius: 3, y: 2)
+        case .bloom:
+            let card = RoundedRectangle(cornerRadius: h * 0.24, style: .continuous)
+            card
+                .fill(LinearGradient(colors: [Color(red: 0.972, green: 0.958, blue: 0.926),
+                                              Color(red: 0.918, green: 0.895, blue: 0.848)],
+                                     startPoint: .top, endPoint: .bottom))
+                .overlay(texture(1).clipShape(card))
+                .overlay(card.strokeBorder(LinearGradient(colors: [.white.opacity(0.9), Color(red: 0.45, green: 0.37, blue: 0.27).opacity(0.34)],
+                                                          startPoint: .top, endPoint: .bottom), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.22), radius: 3, y: 2.5)
+                .overlay(alignment: .top) {
+                    Canvas { ctx, size in
+                        let colors: [Color] = [Color(red: 0.82, green: 0.46, blue: 0.38), Color(red: 0.88, green: 0.70, blue: 0.36),
+                                               Color(red: 0.88, green: 0.60, blue: 0.64), Color(red: 0.64, green: 0.57, blue: 0.80)]
+                        var i = 0
+                        var x: CGFloat = 3
+                        while x < size.width - 2 {
+                            let hgt = 3 + CGFloat((i * 37) % 6)
+                            let lean = CGFloat((i * 13) % 5) - 2
+                            var stem = Path()
+                            stem.move(to: CGPoint(x: x, y: size.height))
+                            stem.addQuadCurve(to: CGPoint(x: x + lean * 0.5, y: size.height - hgt), control: CGPoint(x: x, y: size.height - hgt * 0.6))
+                            ctx.stroke(stem, with: .color(Color(red: 0.42, green: 0.54, blue: 0.36)), lineWidth: 0.5)
+                            if i % 3 == 0 {
+                                ctx.fill(Path(ellipseIn: CGRect(x: x + lean * 0.5 - 1.1, y: size.height - hgt - 1.1, width: 2.2, height: 2.2)),
+                                         with: .color(colors[i % colors.count]))
+                            }
+                            i += 1
+                            x += 3.4
+                        }
+                    }
+                    .frame(height: 10)
+                    .offset(y: -10)
+                }
+        case .dusk:
+            capsule
+                .fill(LinearGradient(colors: [Color(red: 0.125, green: 0.105, blue: 0.265),
+                                              Color(red: 0.40, green: 0.20, blue: 0.36)],
+                                     startPoint: .top, endPoint: .bottom))
+                .overlay(capsule.strokeBorder(LinearGradient(colors: [Color(red: 0.86, green: 0.74, blue: 1).opacity(0.45), .clear, .black.opacity(0.5)],
+                                                             startPoint: .top, endPoint: .bottom), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.36), radius: 3, y: 2)
+                .overlay(alignment: .top) {
+                    Canvas { ctx, size in
+                        let u: CGFloat = 1
+                        let base = size.height
+                        let far = Color(red: 0.20, green: 0.155, blue: 0.34)
+                        let near = Color(red: 0.072, green: 0.056, blue: 0.125)
+                        let roof = Color(red: 0.27, green: 0.20, blue: 0.44)
+                        let warm = Color(red: 1, green: 0.82, blue: 0.44)
+                        func px(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ c: Color) {
+                            ctx.fill(Path(CGRect(x: x * u, y: base - (y + h) * u, width: w * u, height: h * u)), with: .color(c))
+                        }
+                        var x: CGFloat = 6
+                        var i = 0
+                        while x < size.width - 6 {
+                            let bw = CGFloat(3 + (i * 7) % 4), bh = CGFloat(9 + (i * 5) % 8)
+                            px(x, 0, bw, bh, far)
+                            x += bw; i += 1
+                        }
+                        x = 6; i = 0
+                        while x < size.width - 6 {
+                            let bw = CGFloat(3 + (i * 5) % 4), bh = CGFloat(4 + (i * 11) % 7)
+                            px(x, 0, bw, bh, near)
+                            px(x, bh - 1, bw, 1, roof)
+                            if i % 3 == 1 { px(x + 1, bh, 1, 3, near); px(x + 1, bh + 3, 1, 1, Color(red: 1, green: 0.28, blue: 0.28)) }
+                            var wy: CGFloat = 1
+                            while wy < bh - 2 {
+                                if (i + Int(wy)) % 3 != 0 { px(x + 1, wy, 1, 1, warm) }
+                                wy += 2
+                            }
+                            if i == 4 { px(x, bh - 4, 3, 1, Color(red: 1, green: 0.36, blue: 0.66)) }
+                            x += bw; i += 1
+                        }
+                        px(size.width * 0.38, 0, 4, 2, Color(red: 0.97, green: 0.63, blue: 0.30))
+                        px(size.width * 0.38 + 3, 2, 2, 1, Color(red: 0.97, green: 0.63, blue: 0.30))
+                        px(size.width * 0.88, 16, 2, 4, Color(red: 1, green: 0.94, blue: 0.78))
+                        px(size.width * 0.88 + 2, 15, 1, 1, Color(red: 1, green: 0.94, blue: 0.78))
+                        px(size.width * 0.88 + 2, 20, 1, 1, Color(red: 1, green: 0.94, blue: 0.78))
+                        for (fx, fy) in [(0.15, 19.0), (0.3, 21.0), (0.52, 18.0), (0.7, 20.0)] {
+                            px((size.width * fx).rounded(), fy, 1, 1, .white.opacity(0.85))
+                        }
+                    }
+                    .frame(height: 22)
+                    .offset(y: -22)
+                }
+        }
+    }
+
+    @ViewBuilder private var indicator: some View {
+        switch style {
+        case .glass:
+            Circle().fill(Color.white).frame(width: 2, height: 2)
+        case .bloom:
+            Capsule().fill(accent.opacity(0.92)).frame(width: 3.2, height: 1.4)
+        default:
+            Circle().fill(accent).frame(width: 2, height: 2).shadow(color: accent, radius: 1.4)
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if let wallpaper = CoveMiniDesktopWallpaperCache.shared.thumbnailImage() {
+                Image(nsImage: wallpaper).resizable().scaledToFill()
+                    .frame(width: Self.tile.width, height: Self.tile.height).clipped()
+            } else {
+                Color(red: 0.32, green: 0.45, blue: 0.52)
+            }
+            HStack(spacing: 3) {
+                ForEach([CoveMockupRealApp.finder, .safari, .music, .messages], id: \.self) { app in
+                    CoveMiniRealIconView(app: app, size: 16)
+                        .saturation(style == .glass ? 1 : 0.9)
+                        .shadow(color: .black.opacity(0.22), radius: 0.6, y: 0.5)
+                        .overlay(alignment: .bottom) {
+                            if running.contains(app) { indicator.offset(y: 3) }
+                        }
+                }
+            }
+            .frame(width: Self.dock.width, height: Self.dock.height)
+            .background { slab }
+            .padding(.bottom, 6)
+        }
+        .frame(width: Self.tile.width, height: Self.tile.height)
+        .accessibilityHidden(true)
     }
 }
 
@@ -3517,6 +3774,34 @@ struct CovePreferencesView: View {
 
     private var appearancePage: some View {
         Form {
+            Section("Dock Style") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        ForEach(CoveDockStyle.gallery, id: \.rawValue) { style in
+                            CoveVisualOptionTile(
+                                title: style.title,
+                                isSelected: store.dockFinish == style,
+                                size: CGSize(width: 100, height: 68)
+                            ) {
+                                guard store.dockFinish != style else { return }
+                                store.dockFinish = style
+                                store.applyAndSave()
+                            } thumbnail: {
+                                CoveDockStylePreview(style: style)
+                            }
+                            .help(style.detail)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    Text(store.dockFinish.detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+                .id("Dock Style")
+            }
+
             Section("Position & Size") {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {

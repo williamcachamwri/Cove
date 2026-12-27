@@ -20,6 +20,19 @@ extern BOOL DKSetGlassEffectPath(NSView * _Nullable view, CGPathRef _Nullable pa
 
 @interface DKGlassFloorView : NSView
 
+@property (nonatomic, assign) DKDockFinish dockFinish;
+// Screen edge the Dock sits on, so Horizon draws its line under the icons.
+@property (nonatomic, assign) DKOrientation finishOrientation;
+// Particles, timelines and edge art (Dock floor only). Pills stay static.
+@property (nonatomic, assign) BOOL sceneDecorationsEnabled;
+// Freezes the scene clock, e.g. while the Dock is hidden or the Mac sleeps.
+@property (nonatomic, assign) BOOL scenePaused;
+// Forwards the pointer (in this view's coordinates) to the living scene.
+- (void)updateScenePointer:(NSPoint)point active:(BOOL)active;
+// Physical material grain for Settings previews (nil for finishes without grain).
++ (nullable NSImage *)grainTextureForFinish:(DKDockFinish)finish;
+// YES when the finish draws its own opaque body and hides the system glass.
++ (BOOL)finishHidesSystemGlass:(DKDockFinish)finish;
 @property (nonatomic, assign) CGFloat cornerRadius;
 @property (nonatomic, assign) BOOL darkAppearance;
 @property (nonatomic, assign) DKGlassStyle glassStyle;

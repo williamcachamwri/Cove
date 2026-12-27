@@ -1050,6 +1050,7 @@
     self.bezelStandaloneWindow.alphaValue = 1.0 - 0.42 * compact;
 
     self.bezelStandaloneGlassView.darkAppearance = darkAppearance;
+    self.bezelStandaloneGlassView.dockFinish = prefs.dockFinish;
     self.bezelStandaloneGlassView.bezelEarStandaloneMode = useFlatFilletShape;
     self.bezelStandaloneGlassView.bezelEarHeight = 0.0;
     self.bezelStandaloneGlassView.cornerRadius = useFlatFilletShape ? topR : (totalH * 0.5);

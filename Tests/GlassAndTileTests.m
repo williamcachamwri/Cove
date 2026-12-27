@@ -83,6 +83,27 @@ int main(int argc, const char *argv[]) {
         BOOL expectedNativeGlass = NSClassFromString(@"NSGlassEffectView") != Nil;
         assert(glass.usesNativeGlassEffectView == expectedNativeGlass);
         assert(fabs(glass.cornerRadius - 22.0) < 0.01);
+        {
+            NSUInteger original = glass.subviews.count;
+            assert(glass.dockFinish == DKDockFinishGlass);
+            glass.dockFinish = DKDockFinishSnow;
+            [glass layoutSubtreeIfNeeded];
+            assert(glass.subviews.count == original + 1);
+            NSView *overlay = glass.subviews.lastObject;
+            assert([overlay hitTest:NSMakePoint(12, 12)] == nil);
+            glass.dockFinish = DKDockFinishBloom;
+            assert(glass.subviews.lastObject == overlay);
+            assert([DKGlassFloorView grainTextureForFinish:DKDockFinishBloom] != nil);
+            glass.dockFinish = DKDockFinishTide;
+            assert(glass.subviews.lastObject == overlay);
+            assert([DKGlassFloorView finishHidesSystemGlass:DKDockFinishBloom]);
+            assert(![DKGlassFloorView finishHidesSystemGlass:DKDockFinishTide]);
+            glass.dockFinish = DKDockFinishDusk;
+            assert(glass.subviews.lastObject == overlay);
+            assert(glass.subviews.count == original + 1);
+            glass.dockFinish = DKDockFinishGlass;
+            assert(glass.subviews.count == original);
+        }
         [glass refreshOptics];
         if (expectedNativeGlass &&
             !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency &&

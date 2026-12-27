@@ -127,7 +127,18 @@
 
 #pragma mark - DKDockHostViewDelegate (Mouse, Drag Reorder, Resize, External DnD)
 
+- (void)updateThemeScenePointerAtScreenPoint:(NSPoint)screenPt active:(BOOL)active {
+    DKGlassFloorView *floor = self.floorView;
+    if (!floor || !self.dockWindow || self.model.preferences.dockFinish == DKDockFinishGlass) return;
+    NSPoint windowPt = [self.dockWindow convertPointFromScreen:screenPt];
+    NSPoint local = [floor convertPoint:windowPt fromView:nil];
+    BOOL inside = active && self.draggedTile == nil && local.x >= 0 && local.x <= NSWidth(floor.bounds) &&
+                  local.y >= -4 && local.y <= NSHeight(floor.bounds) + 70;
+    [floor updateScenePointer:local active:inside];
+}
+
 - (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt {
+    [self updateThemeScenePointerAtScreenPoint:screenPt active:YES];
     if (self.draggedTile != nil || self.draggedWidgetPill != DKDraggedWidgetPillNone || self.draggingSeparatorResize) {
         return;
     }
@@ -410,6 +421,7 @@
 }
 
 - (void)dockViewMouseExited {
+    [self updateThemeScenePointerAtScreenPoint:NSEvent.mouseLocation active:NO];
     [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
     if (self.isMagnificationFrozen || self.draggedTile || self.draggedWidgetPill != DKDraggedWidgetPillNone || self.draggingSeparatorResize) return;
     self.pointerInsideDock = NO;

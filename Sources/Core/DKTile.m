@@ -3,6 +3,7 @@
 #import "DKGeometry.h"
 #import "DKTrashMonitor.h"
 #import "DKIconAppearanceMonitor.h"
+#import "DKDockThemeScene.h"
 #import <CoreText/CoreText.h>
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
 #import <dlfcn.h>
@@ -16,6 +17,8 @@
     BOOL _wasDark;
     BOOL _wasExtended;
     DKOrientation _lastEdge;
+    DKDockFinish _lastFinish;
+    BOOL _configured;
 }
 
 - (instancetype)init {
@@ -27,6 +30,12 @@
             @"position": NSNull.null,
             @"cornerRadius": NSNull.null,
             @"backgroundColor": NSNull.null,
+            @"shadowOpacity": NSNull.null,
+            @"shadowColor": NSNull.null,
+            @"shadowRadius": NSNull.null,
+            @"shadowOffset": NSNull.null,
+            @"borderColor": NSNull.null,
+            @"borderWidth": NSNull.null,
         };
     }
     return self;
@@ -34,20 +43,24 @@
 
 - (void)updateIndicatorForTileSize:(float)tileSize darkAppearance:(BOOL)dark activeFrontmost:(BOOL)activeFrontmost {
     [self updateIndicatorForTileSize:tileSize darkAppearance:dark activeFrontmost:activeFrontmost
-                        orientation:DKOrientationBottom glassRipple:NO];
+                        orientation:DKOrientationBottom glassRipple:NO finish:DKDockFinishGlass];
 }
 
 - (void)updateIndicatorForTileSize:(float)tileSize darkAppearance:(BOOL)dark activeFrontmost:(BOOL)active
-                      orientation:(DKOrientation)edge glassRipple:(BOOL)ripple {
+                      orientation:(DKOrientation)edge glassRipple:(BOOL)ripple finish:(DKDockFinish)finish {
     DKIndicatorTier tier = DKIndicatorTierForSize(tileSize);
     BOOL extended = ripple && active;
-    if (_tier == tier && _wasDark == dark && _wasFrontmost == active &&
-        _wasExtended == extended && _lastEdge == edge) return;
+    if (_configured && _tier == tier && _wasDark == dark && _wasFrontmost == active &&
+        _wasExtended == extended && _lastEdge == edge && _lastFinish == finish) return;
 
     CGFloat dot = tier == DKIndicatorTierNormal ? 4.0 : 3.0;
-    CGFloat length = extended ? dot * 2.75 : dot;
-    CGSize size = edge == DKOrientationBottom ? CGSizeMake(length, dot) : CGSizeMake(dot, length);
-    if (ripple && _tier == tier && _lastEdge == edge && _wasExtended != extended) {
+    // Bloom swaps the dot for a seed; the night themes light their dots from within.
+    BOOL seedShape = finish == DKDockFinishBloom;
+    CGFloat thin = seedShape ? MAX(1.5, round(dot * 0.6 * 2.0) / 2.0) : dot;
+    CGFloat restLength = seedShape ? dot * 1.7 : dot;
+    CGFloat length = extended ? dot * 2.75 : restLength;
+    CGSize size = edge == DKOrientationBottom ? CGSizeMake(length, thin) : CGSizeMake(thin, length);
+    if (ripple && _configured && _tier == tier && _lastEdge == edge && _lastFinish == finish && _wasExtended != extended) {
         // Animate only the long axis so the end caps stay round, even on reversal.
         CABasicAnimation *stretch = [CABasicAnimation animationWithKeyPath:@"bounds.size"];
         stretch.fromValue = [NSValue valueWithSize:(self.presentationLayer ?: self).bounds.size];
@@ -59,14 +72,42 @@
         [self removeAnimationForKey:@"dkActiveIndicator"];
     }
     self.bounds = (CGRect){CGPointZero, size};
-    self.cornerRadius = dot * 0.5;
-    self.backgroundColor = [NSColor colorWithWhite:dark ? 1.0 : 0.08
-                                             alpha:dark ? (active ? 0.96 : 0.48) : (active ? 0.88 : 0.44)].CGColor;
+    self.cornerRadius = thin * 0.5;
+
+    NSColor *fill;
+    self.masksToBounds = NO;
+    self.shadowOpacity = 0.0f;
+    self.borderWidth = 0.0;
+    self.borderColor = NULL;
+    switch (finish) {
+        case DKDockFinishSnow:
+        case DKDockFinishTide:
+        case DKDockFinishDusk: {
+            NSColor *accent = [DKDockThemeScene accentColorForFinish:finish];
+            fill = [accent colorWithAlphaComponent:active ? 1.0 : 0.66];
+            self.shadowColor = accent.CGColor;
+            self.shadowOffset = CGSizeZero;
+            self.shadowRadius = active ? 3.4 : 2.2;
+            self.shadowOpacity = active ? 0.95f : 0.50f;
+            break;
+        }
+        case DKDockFinishBloom:
+            fill = [[DKDockThemeScene accentColorForFinish:finish] colorWithAlphaComponent:active ? 0.92 : 0.50];
+            break;
+        default:
+            self.masksToBounds = YES;
+            fill = [NSColor colorWithWhite:dark ? 1.0 : 0.08
+                                     alpha:dark ? (active ? 0.96 : 0.48) : (active ? 0.88 : 0.44)];
+            break;
+    }
+    self.backgroundColor = fill.CGColor;
     _tier = tier;
     _wasDark = dark;
     _wasFrontmost = active;
     _wasExtended = extended;
     _lastEdge = edge;
+    _lastFinish = finish;
+    _configured = YES;
 }
 
 @end
@@ -400,6 +441,12 @@
             @"position": NSNull.null,
             @"frame": NSNull.null,
             @"backgroundColor": NSNull.null,
+            @"shadowOpacity": NSNull.null,
+            @"shadowColor": NSNull.null,
+            @"shadowRadius": NSNull.null,
+            @"shadowOffset": NSNull.null,
+            @"borderColor": NSNull.null,
+            @"borderWidth": NSNull.null,
         };
         [self addSublayer:_separatorLineLayer];
     }
@@ -601,6 +648,13 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
     if (!mergeTargetHighlighted && reduceMotion) self.mergeHaloLayer.hidden = YES;
 }
 
+- (void)setDockFinish:(DKDockFinish)dockFinish {
+    if (_dockFinish == dockFinish) return;
+    _dockFinish = dockFinish;
+    // A light color grade so every icon belongs to the scene without losing its identity.
+    self.imageLayer.filters = [DKDockThemeScene iconFiltersForFinish:dockFinish];
+}
+
 - (void)layoutForTileRect:(CGRect)rect
                 tileInset:(CGFloat)inset
              baseTileSize:(float)baseTileSize
@@ -674,7 +728,7 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
     self.indicatorLayer.hidden = !self.showsIndicator;
     if (self.showsIndicator) {
         [self.indicatorLayer updateIndicatorForTileSize:baseTileSize darkAppearance:dark activeFrontmost:self.activeFrontmost
-                                           orientation:orientation glassRipple:self.glassRipple];
+                                           orientation:orientation glassRipple:self.glassRipple finish:self.dockFinish];
         self.indicatorLayer.contentsScale = scale;
         CGFloat dotOffset = (baseTileSize > 127.0f) ? 4.0 : ((baseTileSize > 47.0f) ? 3.5 : 2.0);
         dotOffset += self.indicatorLift;

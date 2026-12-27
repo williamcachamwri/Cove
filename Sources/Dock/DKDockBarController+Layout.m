@@ -606,9 +606,20 @@
         ? [DKIconAppearanceMonitor requiresDarkGlassFloorForStyle:iconMon.style darkDock:dark]
         : dark;
 
+    DKDockFinish finish = prefs.dockFinish;
+    BOOL floating = NO;
+    CGFloat thickness = MIN(NSWidth(localFloor), NSHeight(localFloor));
+    CGFloat radius = res.floorCornerRadius;
+    if (finish != DKDockFinishGlass) {
+        floorDark = [DKDockThemeScene finishIsDark:finish];
+        // Bloom is a lifted paper card; the night scenes keep the native capsule.
+        if (finish == DKDockFinishBloom) radius = MIN(radius, round(thickness * 0.24));
+    }
+    DKDockFinish widgetFinish = finish;
+
     CGFloat earProgress = (CGFloat)fmin(1.0, fmax(0.0, self.bezelHUDSpringPos));
     BOOL floorSupportsFusedEar = [self.floorView supportsUnifiedBezelEar];
-    BOOL useFusedFloorEar = (earProgress > 0.004 &&
+    BOOL useFusedFloorEar = (!floating && earProgress > 0.004 &&
                              floorSupportsFusedEar &&
                              prefs.orientation == DKOrientationBottom &&
                              self.autoHideAnim.now < 0.35f);
@@ -618,7 +629,13 @@
     [CATransaction setDisableActions:YES];
 
     self.floorView.darkAppearance = floorDark;
-    self.floorView.cornerRadius = res.floorCornerRadius;
+    if (self.floorView.hidden) self.floorView.hidden = NO;
+    self.floorView.finishOrientation = prefs.orientation;
+    self.floorView.sceneDecorationsEnabled = YES;
+    // Freeze the scene whenever nobody can see it.
+    self.floorView.scenePaused = self.systemAsleepOrLocked || self.autoHideAnim.now > 0.92f;
+    self.floorView.dockFinish = finish;
+    self.floorView.cornerRadius = radius;
     if (useFusedFloorEar) {
         CGFloat earW = [DKBezelHUDLayer preferredEarWidthForDockWidth:localFloor.size.width];
         CGFloat earH = [DKBezelHUDLayer preferredEarHeight] * earProgress;
@@ -771,6 +788,7 @@
             : DKFloatRectWidth(res.floorFrame);
         t.layer.floorThickness = floorCross;
         t.layer.glassRipple = ripple;
+        t.layer.dockFinish = finish;
         // Leave the light on the floor while its icon lifts away.
         t.layer.indicatorLift = (ripple && t.bounceHeight > 0)
             ? DKBounceLiftPoints(t.bounceHeight, outputs[outIdx].visualSize,
@@ -1029,6 +1047,7 @@
         self.messagesGlassView.hidden = !showMsgGlass;
         if (showMsgGlass) {
             self.messagesGlassView.darkAppearance = floorDark;
+            self.messagesGlassView.dockFinish = widgetFinish;
             self.messagesGlassView.cornerRadius = self.messagesPillLayer.capsuleCornerRadius;
             self.messagesGlassView.frame = NSRectFromCGRect(msgBox);
             self.messagesGlassView.alphaValue = self.messagesPillLayer.opacity;
@@ -1041,6 +1060,7 @@
         self.calendarGlassView.hidden = !showCalGlass;
         if (showCalGlass) {
             self.calendarGlassView.darkAppearance = floorDark;
+            self.calendarGlassView.dockFinish = widgetFinish;
             self.calendarGlassView.cornerRadius = self.calendarPillLayer.capsuleCornerRadius;
             self.calendarGlassView.frame = NSRectFromCGRect(calBox);
             self.calendarGlassView.alphaValue = self.calendarPillLayer.opacity;
@@ -1053,6 +1073,7 @@
         self.weatherGlassView.hidden = !showWeatherGlass;
         if (showWeatherGlass) {
             self.weatherGlassView.darkAppearance = floorDark;
+            self.weatherGlassView.dockFinish = widgetFinish;
             self.weatherGlassView.cornerRadius = self.weatherPillLayer.capsuleCornerRadius;
             self.weatherGlassView.frame = NSRectFromCGRect(wBox);
             self.weatherGlassView.alphaValue = self.weatherPillLayer.opacity;
@@ -1065,6 +1086,7 @@
         self.miniPlayerGlassView.hidden = !showMpGlass;
         if (showMpGlass) {
             self.miniPlayerGlassView.darkAppearance = floorDark;
+            self.miniPlayerGlassView.dockFinish = widgetFinish;
             self.miniPlayerGlassView.cornerRadius = self.miniPlayerLayer.cardCornerRadius;
             self.miniPlayerGlassView.frame = NSRectFromCGRect(mpBox);
             self.miniPlayerGlassView.alphaValue = self.miniPlayerLayer.opacity;
@@ -1087,14 +1109,16 @@
         }
     }
 
-    if (ripple && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
+    // Paper has no gloss to catch a moving reflection.
+    BOOL glossy = !floating && finish != DKDockFinishBloom;
+    if (glossy && ripple && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
         CGPoint localMouse = CGPointMake(effectiveMouse.x - winRect.origin.x, effectiveMouse.y - winRect.origin.y);
         CGRect rect = [self reflectionAnchorAtPoint:localMouse orientation:prefs.orientation];
         if (!CGRectIsEmpty(rect) && !self.reflectionLayer) {
             self.reflectionLayer = [DKDockReflectionLayer layer];
             [self.hostView.tilesContainerLayer addSublayer:self.reflectionLayer];
         }
-        if ([self.reflectionLayer advanceInFloor:localFloor cornerRadius:res.floorCornerRadius
+        if ([self.reflectionLayer advanceInFloor:localFloor cornerRadius:radius
                                       anchorRect:rect orientation:prefs.orientation
                                          pressed:self.pressedTile != nil dark:floorDark scale:scale
                                            delta:self.displayLink.paused ? 1.0 / 120 : dt]) {

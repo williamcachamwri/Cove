@@ -17,6 +17,16 @@ typedef enum DKOrientation {
     DKOrientationRight  = 2,
 } DKOrientation;
 
+// Persisted Dock themes. Zero preserves the original system material.
+// Themes 1-4 are living scenes painted in and above the Dock floor.
+typedef enum DKDockFinish {
+    DKDockFinishGlass = 0,
+    DKDockFinishSnow = 1,
+    DKDockFinishBloom = 2,
+    DKDockFinishDusk = 3,
+    DKDockFinishTide = 4,
+} DKDockFinish;
+
 // Minimize effects from DockMenus.plist (1030 Genie, 1031 Scale) + hidden Dock Suck effect (WASuckAnimation)
 typedef enum DKMinimizeEffect {
     DKMinimizeEffectGenie = 0,

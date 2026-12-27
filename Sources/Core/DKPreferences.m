@@ -163,6 +163,12 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
 @property (nonatomic, strong) NSUserDefaults *defaults;
 @end
 
+static DKDockFinish DKReadDockFinish(id value) {
+    if (![value isKindOfClass:NSNumber.class]) return DKDockFinishGlass;
+    NSInteger raw = [value integerValue];
+    return raw >= DKDockFinishGlass && raw <= DKDockFinishTide ? (DKDockFinish)raw : DKDockFinishGlass;
+}
+
 @implementation DKPreferences
 
 - (instancetype)init {
@@ -233,6 +239,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
         _minimizeToApplication = NO;
         _showHidden = NO;
         _enablePressScale = NO;
+        _dockFinish = DKDockFinishGlass;
         _glassRipple = YES;
         _persistentApps = @[];
         _persistentOthers = @[];
@@ -389,6 +396,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     if ([d objectForKey:@"has-completed-onboarding"]) self.hasCompletedOnboarding = [d boolForKey:@"has-completed-onboarding"];
     if ([d objectForKey:@"minimize-to-application"]) self.minimizeToApplication = [d boolForKey:@"minimize-to-application"];
     if ([d objectForKey:@"showhidden"]) self.showHidden = [d boolForKey:@"showhidden"];
+    self.dockFinish = DKReadDockFinish([d objectForKey:@"dock-finish"]);
     self.glassRipple = ![d objectForKey:@"glass-ripple"] || [d boolForKey:@"glass-ripple"];
     if ([d objectForKey:@"press-scale"]) self.enablePressScale = [d boolForKey:@"press-scale"];
 
@@ -492,6 +500,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     [d setBool:self.hasCompletedOnboarding forKey:@"has-completed-onboarding"];
     [d setBool:self.minimizeToApplication forKey:@"minimize-to-application"];
     [d setBool:self.showHidden forKey:@"showhidden"];
+    [d setInteger:self.dockFinish forKey:@"dock-finish"];
     [d setBool:self.glassRipple forKey:@"glass-ripple"];
     [d setBool:self.enablePressScale forKey:@"press-scale"];
 
@@ -961,6 +970,7 @@ static NSArray<NSString *> *DKBuiltinProfileNames(void) {
         @"showRecents": @(self.showRecents),
         @"privacyShieldMode": @(self.privacyShieldMode),
         @"autohide": @(self.autohide),
+        @"dockFinish": @(self.dockFinish),
         @"glassRipple": @(self.glassRipple),
     };
 }
@@ -989,6 +999,7 @@ static NSArray<NSString *> *DKBuiltinProfileNames(void) {
         }
         self.persistentOthers = others;
     }
+    if (snap[@"dockFinish"]) self.dockFinish = DKReadDockFinish(snap[@"dockFinish"]);
     if ([snap[@"glassRipple"] isKindOfClass:[NSNumber class]]) self.glassRipple = [snap[@"glassRipple"] boolValue];
     if ([snap[@"showMiniPlayer"] isKindOfClass:[NSNumber class]]) self.showMiniPlayer = [snap[@"showMiniPlayer"] boolValue];
     if ([snap[@"showMessagesPill"] isKindOfClass:[NSNumber class]]) self.showMessagesPill = [snap[@"showMessagesPill"] boolValue];
