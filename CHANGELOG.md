@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-27
+
+### Features
+- add Glass Ripple motion, keyboard type-ahead focus, Liquid Glass previews, and benchmark (c52be9e)
+- add extreme stock Dock.app suppression with crash-safe watchdog (c2fb995)
+
+### Bug Fixes
+- ignore full-screen Dock backdrop in minimize hit-test and bound AX timeouts (a6a7cce)
+- prevent stock Dock deadlock and offload suppression IPC (52e7e92)
+
+### Other Changes
+- unify Liquid Glass for Drop Shelf and refine Dock pill proportions (48c4c01)
+- add stock Dock suppression, crash watchdog, and shortcut tap tests (02dec55)
+
+### Contributors
+- @williamcachamwri
+
 ## [1.0.12] - 2026-12-22
 
 ### Features

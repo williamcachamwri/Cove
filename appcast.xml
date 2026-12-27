@@ -6,6 +6,22 @@
     <description>Cove native macOS Liquid Glass Dock updates</description>
     <language>en</language>
     <item>
+      <title>Version 2.0.0</title>
+      <sparkle:version>366</sparkle:version>
+      <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 27 Dec 2026 08:58:31 +0000</pubDate>
+      <description><![CDATA[
+        <style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h3 { font-size: 14px; margin: 12px 0 6px; } ul { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; }</style>
+        <h3>✨ Features</h3><ul><li>add Glass Ripple motion, keyboard type-ahead focus, Liquid Glass previews, and benchmark (c52be9e)</li><li>add extreme stock Dock.app suppression with crash-safe watchdog (c2fb995)</li></ul><h3>🐛 Bug Fixes</h3><ul><li>ignore full-screen Dock backdrop in minimize hit-test and bound AX timeouts (a6a7cce)</li><li>prevent stock Dock deadlock and offload suppression IPC (52e7e92)</li></ul><h3>🔧 Other Changes</h3><ul><li>unify Liquid Glass for Drop Shelf and refine Dock pill proportions (48c4c01)</li><li>add stock Dock suppression, crash watchdog, and shortcut tap tests (02dec55)</li></ul><h3>Contributors</h3><ul><li>@williamcachamwri</li></ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/williamcachamwri/Cove/releases/download/v2.0.0/Cove-v2.0.0-arm64.dmg"
+        sparkle:edSignature="dEgce5/EOB/tkCMqB5z8EgnJ5KVE+UNBR4mtuHm2skq8BIm4yql0rcywV8tSwELcTwl86H9Gkc0ICC8FtN7QDQ=="
+        length="6965497"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.0.12</title>
       <sparkle:version>358</sparkle:version>
       <sparkle:shortVersionString>1.0.12</sparkle:shortVersionString>
