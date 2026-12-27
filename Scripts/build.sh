@@ -47,6 +47,21 @@ link_flags=(-Fbuild/Sparkle -framework Sparkle -framework AppKit -framework Swif
 
 objects=()
 
+# 0. Compile integrated Zig ZApps engine into a static library (libzapps_core.a)
+zapps_lib="$out/obj/libzapps_core.a"
+if ! command -v zig >/dev/null; then
+  echo "error: zig compiler is required to build Cove's integrated ZApps engine (brew install zig)." >&2
+  exit 1
+fi
+case "$mode" in
+  Release) zig_opt="-OReleaseFast" ;;
+  *)       zig_opt="-ODebug" ;;
+esac
+zig build-lib Sources/ZigZApps/core.zig \
+  -target "aarch64-macos.${DEPLOYMENT_TARGET}" \
+  "$zig_opt" -lc -fPIC -femit-bin="$zapps_lib"
+objects+=("$zapps_lib")
+
 # 1. Compile SwiftUI Settings & Onboarding ONLY (Snapzy 1:1 UI) and generate ObjC header
 swift_sources=()
 while IFS= read -r src; do
@@ -163,6 +178,9 @@ if [[ ${2:-} == benchmark ]]; then
     "${test_objects[@]}" "${link_flags[@]}" "$test_rpath" -o "$out/DockMotionBenchmark"
   "$out/DockMotionBenchmark"
 elif [[ ${2:-} == test ]]; then
+  # 0. Zig ZApps Engine Unit Tests (SoA search, Unicode folding, categories, frecency, trackpad gesture)
+  zig test Sources/ZigZApps/core.zig -lc
+
   # 1. Pure C Geometry, AnimatedProperty & Genie Effect Tests
   xcrun clang "${c_flags[@]}" Tests/GeometryTests.c "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" "$out/obj/DKGenieEffect.o" -framework CoreGraphics -lm -o "$out/GeometryTests"
   "$out/GeometryTests"
@@ -195,6 +213,8 @@ elif [[ ${2:-} == test ]]; then
     "$out/obj/DKDockModel.o" "$out/obj/DKAppMenuProvider.o" "$out/obj/DKActions.o" \
     "$out/obj/DKStackController.o" "$out/obj/DKAppGroupController.o" "$out/obj/DKWindowPreviewController.o" "$out/obj/DKCalendarPeekController.o" "$out/obj/DKCalendarPillLayer.o" "$out/obj/DKWeatherMonitor.o" "$out/obj/DKWeatherPeekController.o" "$out/obj/DKWeatherPillLayer.o" "$out/obj/DKDropShelfController.o" "$out/obj/DKSystemObserver.o" \
     "$out/obj/DKSparkleUpdater.o" \
+    "$out/obj/ZAGlassView.o" "$out/obj/ZAIconCache.o" "$out/obj/ZAAppScanner.o" \
+    "$out/obj/ZATrackpadGestureMonitor.o" "$out/obj/ZALauncherPanel.o" "$out/obj/DKZAppsController.o" "$zapps_lib" \
     "$out/obj/DKDockSupportViews.o" "$out/obj/DKDockBarController.o" "$out/obj/DKDockBarController+Widgets.o" \
     "$out/obj/DKDockBarController+Layout.o" "$out/obj/DKDockBarController+Interaction.o" "$out/obj/DKDockBarController+SystemDelegates.o" \
     "${link_flags[@]}" "$test_rpath" -o "$out/GlassAndTileTests"

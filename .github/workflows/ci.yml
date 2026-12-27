@@ -44,6 +44,9 @@ jobs:
           path: build/Sparkle
           key: sparkle-2.11.0-arm64
 
+      - name: Install Zig toolchain (ZApps engine)
+        run: brew install zig
+
       - name: Fetch Sparkle 2 framework
         run: ./Scripts/fetch_sparkle.sh
 
