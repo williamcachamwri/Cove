@@ -314,6 +314,7 @@ private enum CoveSearchCatalog {
         .init(tab: .behavior, section: "Autohide & Motion", title: "Launch Cove at Login", keywords: ["launchd", "login", "startup", "boot", "launch agent"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Auto-Hide Delay", keywords: ["delay", "seconds"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Animate Opening Applications", keywords: ["bounce", "launch", "jump"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Glass Ripple", keywords: ["reflection", "light", "hover", "badge", "indicator", "animations"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Press Scale Feedback", keywords: ["click", "press", "spring"]),
 
         .init(tab: .miniPlayer, section: "Inline Now Playing", title: "Show Mini Player in Dock", keywords: ["music", "spotify", "sodamusic", "media", "audio", "heart", "like"]),
@@ -451,6 +452,7 @@ final class CoveSettingsStore: ObservableObject {
     @Published var launchAtLoginError: String? = nil
     @Published var autohideDelay: Double = 0.2
     @Published var launchAnimation: Bool = true
+    @Published var glassRipple = true
     @Published var pressScale: Bool = false
     @Published var showWindowPreviews: Bool = true
     @Published var showDropShelf: Bool = true
@@ -597,6 +599,7 @@ final class CoveSettingsStore: ObservableObject {
             launchAtLogin = DKPreferences.isLaunchAtLoginEnabled()
             autohideDelay = Double(p.autohideDelay)
             launchAnimation = p.launchAnimation
+            glassRipple = p.glassRipple
             pressScale = p.enablePressScale
             showWindowPreviews = p.showWindowPreviews
             showDropShelf = p.showDropShelf
@@ -924,6 +927,7 @@ final class CoveSettingsStore: ObservableObject {
         p.hideInFullscreen = hideInFullscreen
         p.autohideDelay = Float(autohideDelay)
         p.launchAnimation = launchAnimation
+        p.glassRipple = glassRipple
         p.enablePressScale = pressScale
         p.showWindowPreviews = showWindowPreviews
         p.showDropShelf = showDropShelf
@@ -4033,6 +4037,15 @@ struct CovePreferencesView: View {
                     Toggle("", isOn: $store.launchAnimation)
                         .labelsHidden()
                         .onChange(of: store.launchAnimation) { _, _ in store.applyAndSave() }
+                }
+
+                CoveSettingRow(
+                    title: "Glass Ripple",
+                    description: "Glide a reflection along the Dock, animate the active dot and badges, and show a countdown when dragging files."
+                ) {
+                    Toggle("Glass Ripple", isOn: $store.glassRipple)
+                        .labelsHidden()
+                        .onChange(of: store.glassRipple) { _, _ in store.applyAndSave() }
                 }
 
                 CoveSettingRow(

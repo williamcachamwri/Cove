@@ -65,6 +65,110 @@ void DKShowPoofAtScreenPoint(NSPoint screenPt) {
 }
 
 
+#pragma mark - Dock rim reflection
+
+// Two tapered glints on the screen-facing rim. The wider, dimmer reflection
+// trails the focal point. Pressing parts the pair, releasing joins it again.
+// The paths are built once. Only transforms and opacity change during a sweep.
+@implementation DKDockReflectionLayer {
+    CAShapeLayer *_crest;
+    CAShapeLayer *_wake;
+    DKSpringState _center;
+    DKSpringState _reveal;
+    DKSpringState _split;
+    DKOrientation _edge;
+}
+
+static CAShapeLayer *DKRimGlint(void) {
+    CAShapeLayer *layer = [CAShapeLayer layer];
+    layer.fillColor = NSColor.whiteColor.CGColor;
+    layer.bounds = CGRectMake(0, 0, 80, 4);
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, NULL, 0, 1);
+    CGPathAddCurveToPoint(path, NULL, 30, 1, 27, 3, 40, 3);
+    CGPathAddCurveToPoint(path, NULL, 53, 3, 50, 1, 80, 1);
+    CGPathAddCurveToPoint(path, NULL, 50, 0.8, 30, 0.8, 0, 1);
+    CGPathCloseSubpath(path);
+    layer.path = path;
+    CGPathRelease(path);
+    return layer;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        self.hidden = YES;
+        self.zPosition = -2;
+        _wake = DKRimGlint();
+        _crest = DKRimGlint();
+        [self addSublayer:_wake];
+        [self addSublayer:_crest];
+    }
+    return self;
+}
+
+- (BOOL)advanceInFloor:(CGRect)floor
+          cornerRadius:(CGFloat)radius
+            anchorRect:(CGRect)anchor
+           orientation:(DKOrientation)orientation
+               pressed:(BOOL)pressed
+                  dark:(BOOL)dark
+                 scale:(CGFloat)scale
+                 delta:(double)dt {
+    BOOL horizontal = orientation == DKOrientationBottom;
+    BOOL show = !CGRectIsEmpty(anchor);
+    CGFloat start = (horizontal ? CGRectGetMinX(floor) : CGRectGetMinY(floor)) + radius;
+    CGFloat end = (horizontal ? CGRectGetMaxX(floor) : CGRectGetMaxY(floor)) - radius;
+    if (end - start < 8 || (!show && (self.hidden || _edge != orientation))) {
+        self.hidden = YES;
+        return NO;
+    }
+    CGFloat target = show ? (horizontal ? CGRectGetMidX(anchor) : CGRectGetMidY(anchor)) : _center.pos;
+    target = MIN(end, MAX(start, target));
+    if (self.hidden || _edge != orientation) {
+        _edge = orientation;
+        _center = (DKSpringState){target, 0};
+        _reveal = _split = (DKSpringState){0, 0};
+        self.hidden = NO;
+    }
+    BOOL settled = DKSpringStepSubstepped(&_center, target, 1450, 72, dt, false);
+    if (fabs(_center.pos - target) < 0.08 && fabs(_center.vel) < 3) {
+        _center = (DKSpringState){target, 0};
+        settled = YES;
+    }
+    if (!DKSpringStepSubstepped(&_reveal, show ? 1 : 0, 780, 43, dt, true)) settled = NO;
+    if (!DKSpringStepSubstepped(&_split, pressed && show ? 1 : 0, 960, 41, dt, true)) settled = NO;
+    if (!show && _reveal.pos == 0) {
+        self.hidden = YES;
+        return NO;
+    }
+
+    CGFloat center = MIN(end, MAX(start, _center.pos));
+    CGFloat span = horizontal ? CGRectGetHeight(floor) : CGRectGetWidth(floor);
+    CGFloat width = MIN(82, span * 0.93) * (0.52 + 0.48 * _reveal.pos);
+    CGFloat lag = MAX(-width * 0.32, MIN(width * 0.32, _center.vel * 0.009));
+    CGFloat split = width * 0.23 * _split.pos;
+    CGFloat rim = horizontal ? CGRectGetMinY(floor) :
+        (orientation == DKOrientationLeft ? CGRectGetMinX(floor) : CGRectGetMaxX(floor));
+    self.position = horizontal ? CGPointMake(center, rim) : CGPointMake(rim, center);
+    self.opacity = (float)(_reveal.pos * (dark ? 0.87 : 0.74));
+    self.affineTransform = horizontal ? CGAffineTransformIdentity :
+        CGAffineTransformMake(0, 1, orientation == DKOrientationLeft ? 1 : -1, 0, 0, 0);
+    _crest.contentsScale = _wake.contentsScale = scale;
+    _wake.opacity = 0.32 + 0.46 * _split.pos;
+    CGFloat core = MIN(end - start, width * (0.84 - 0.33 * _split.pos));
+    CGFloat trail = MIN(end - start, width * (1.32 - 0.76 * _split.pos) + fabs(lag));
+    CGFloat x1 = MIN(end - core * 0.5, MAX(start + core * 0.5, center + split));
+    CGFloat x2 = MIN(end - trail * 0.5, MAX(start + trail * 0.5, center - split - lag));
+    _crest.position = CGPointMake(x1 - center, 2.0);
+    _wake.position = CGPointMake(x2 - center, 2.3);
+    _crest.affineTransform = CGAffineTransformMakeScale(core / 80, 0.8);
+    _wake.affineTransform = CGAffineTransformMakeScale(trail / 80, 1.05);
+    return !settled;
+}
+
+@end
+
 #pragma mark - Interactive Dock Host View
 
 @implementation DKTilesOverlayView

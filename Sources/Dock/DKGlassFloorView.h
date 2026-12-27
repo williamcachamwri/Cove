@@ -9,6 +9,7 @@ typedef NS_ENUM(NSInteger, DKGlassStyle) {
     DKGlassStyleTooltipPill = 1,
     DKGlassStyleLiquidSquircle = 2,
     DKGlassStyleAppIcon = 3,
+    DKGlassStyleDockPill = 4,
 };
 
 // 100% Pure Objective-C Liquid Glass floor using AppKit NSGlassEffectView (macOS 26+/27)

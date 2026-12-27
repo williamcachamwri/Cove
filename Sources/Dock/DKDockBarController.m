@@ -1,5 +1,19 @@
 #import "DKDockBarController+Private.h"
 
+// The nonactivating Dock must accept keystrokes only after explicit focus.
+// Merely making the host first responder does not make a borderless panel key.
+@interface DKDockPanel : NSPanel
+@property (nonatomic, weak) DKDockBarController *dock;
+@end
+
+@implementation DKDockPanel
+- (BOOL)canBecomeKeyWindow { return self.dock.isKeyboardFocusActive; }
+- (void)resignKeyWindow {
+    [super resignKeyWindow];
+    if (self.dock.isKeyboardFocusActive) [self.dock clearKeyboardFocus];
+}
+@end
+
 @implementation DKDockBarController
 
 - (DKFloatAnim *)fishAnimPtr {
@@ -402,10 +416,11 @@
 }
 
 - (void)createDockWindow {
-    NSPanel *win = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 600, 120)
+    DKDockPanel *win = [[DKDockPanel alloc] initWithContentRect:NSMakeRect(0, 0, 600, 120)
                                               styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
+    win.dock = self;
     win.opaque = NO;
     win.backgroundColor = NSColor.clearColor;
     win.hasShadow = NO;
@@ -444,28 +459,28 @@
 
     if (floor.usesNativeGlassEffectView) {
         DKGlassFloorView *msgGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
-        msgGlass.glassStyle = DKGlassStyleLiquidSquircle;
+        msgGlass.glassStyle = DKGlassStyleDockPill;
         msgGlass.hidden = YES;
         [glassHost addSubview:msgGlass];
         self.messagesGlassView = msgGlass;
         self.messagesPillLayer.usesExternalLiquidGlass = YES;
 
         DKGlassFloorView *calGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
-        calGlass.glassStyle = DKGlassStyleLiquidSquircle;
+        calGlass.glassStyle = DKGlassStyleDockPill;
         calGlass.hidden = YES;
         [glassHost addSubview:calGlass];
         self.calendarGlassView = calGlass;
         self.calendarPillLayer.usesExternalLiquidGlass = YES;
 
         DKGlassFloorView *weatherGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
-        weatherGlass.glassStyle = DKGlassStyleLiquidSquircle;
+        weatherGlass.glassStyle = DKGlassStyleDockPill;
         weatherGlass.hidden = YES;
         [glassHost addSubview:weatherGlass];
         self.weatherGlassView = weatherGlass;
         self.weatherPillLayer.usesExternalLiquidGlass = YES;
 
         DKGlassFloorView *mpGlass = [[DKGlassFloorView alloc] initWithFrame:NSZeroRect];
-        mpGlass.glassStyle = DKGlassStyleLiquidSquircle;
+        mpGlass.glassStyle = DKGlassStyleDockPill;
         mpGlass.hidden = YES;
         [glassHost addSubview:mpGlass];
         self.miniPlayerGlassView = mpGlass;
@@ -968,6 +983,7 @@
 }
 
 - (void)stop {
+    [self clearKeyboardFocus];
     [self sleepAnimationLoopIfIdle];
     [self stopMiniPlayerVisualTimer];
     [self.autoShowDelayTimer invalidate];
@@ -1058,7 +1074,6 @@
     [self cancelSpringLoading];
     [self clearExternalDragVisualState];
     [self setTrashShowingEjectState:NO];
-    [self clearKeyboardFocus];
     [self.windowPreviewController dismissAnimated:NO];
     [self.calendarPeekController stopInlineMonitoring];
     [self.calendarPeekController dismissAnimated:NO];
@@ -1093,6 +1108,7 @@
 - (void)handleSystemWillSleep:(nullable NSNotification *)note {
     (void)note;
     self.systemAsleepOrLocked = YES;
+    [self clearKeyboardFocus];
     [self cancelHoverOverlayTimers];
     [self.labelWindow hideTooltip];
     [self.windowPreviewController dismissAnimated:NO];
@@ -1225,6 +1241,7 @@
     if (self.bezelHUDLayer) {
         [wanted addObject:self.bezelHUDLayer];
     }
+    if (self.reflectionLayer) [wanted addObject:self.reflectionLayer];
     if (self.keyboardFocusRingLayer) {
         [wanted addObject:self.keyboardFocusRingLayer];
     }
@@ -1374,6 +1391,7 @@
     } else {
         self.pointerInsideDock = NO;
         self.hoveredTile = nil;
+        if (self.reflectionLayer && !self.reflectionLayer.hidden) [self wakeupAnimationLoop];
         [NSCursor.arrowCursor set];
         [self.labelWindow hideTooltip];
         [self stopFishing];
@@ -1460,6 +1478,10 @@
 }
 
 - (BOOL)shouldDockWindowCaptureMouseAtScreenPoint:(NSPoint)screenPt {
+    return [self shouldDockWindowCaptureMouseAtScreenPoint:screenPt hitRect:[self dockInteractiveScreenRect]];
+}
+
+- (BOOL)shouldDockWindowCaptureMouseAtScreenPoint:(NSPoint)screenPt hitRect:(NSRect)hitRect {
     if (self.autoHideAnim.now > 0.98f) {
         return NO;
     }
@@ -1480,7 +1502,6 @@
     if (!NSIsEmptyRect(bezelRect) && NSPointInRect(screenPt, bezelRect)) {
         return YES;
     }
-    NSRect hitRect = [self dockInteractiveScreenRect];
     if (NSIsEmptyRect(hitRect)) {
         return NO;
     }
@@ -1488,7 +1509,11 @@
 }
 
 - (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt {
-    BOOL shouldIgnore = ![self shouldDockWindowCaptureMouseAtScreenPoint:screenPt];
+    [self syncDockWindowMouseCaptureForScreenPoint:screenPt hitRect:[self dockInteractiveScreenRect]];
+}
+
+- (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt hitRect:(NSRect)hitRect {
+    BOOL shouldIgnore = ![self shouldDockWindowCaptureMouseAtScreenPoint:screenPt hitRect:hitRect];
     if (self.dockWindow.ignoresMouseEvents != shouldIgnore) {
         self.dockWindow.ignoresMouseEvents = shouldIgnore;
     }
@@ -1514,7 +1539,7 @@
 
 - (void)stopFishing {
     if (self.isMagnificationFrozen) return;
-    if (self.fishAnim.to <= 0.001f && self.fishAnim.now <= 0.001f) return;
+    if (self.fishAnim.to <= 0.001f) return;
     double nowMs = CACurrentMediaTime() * 1000.0;
     double dur = DKFisheyeDurationMs(self.lastLayout.tileSize, self.lastLayout.tileSize, self.lastLayout.currentFish, self.draggedTile != nil);
     DKFloatAnimAnimateTo(&_fishAnim, 0.0f, nowMs, dur);
@@ -1749,7 +1774,7 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop {
 }
 
 - (void)startAutoHide {
-    if (![self effectiveAutoHideEnabled]) return;
+    if (![self effectiveAutoHideEnabled] || self.keyboardFocusActive) return;
     if (self.isMagnificationFrozen ||
         self.stackController.isExpanded ||
         self.appGroupController.isExpanded ||
@@ -1785,7 +1810,7 @@ hasVisibleDesktopLayerOnScreen:(BOOL)hasVisibleDesktop {
 }
 
 - (void)scheduleAutoHideIfNeeded {
-    if (![self effectiveAutoHideEnabled] || !self.autoHideRevealed) return;
+    if (![self effectiveAutoHideEnabled] || !self.autoHideRevealed || self.keyboardFocusActive) return;
     if (self.autoHideGraceTimer) return;
     __weak typeof(self) weakSelf = self;
     self.autoHideGraceTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:NO block:^(NSTimer * _Nonnull timer) {

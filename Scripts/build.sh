@@ -13,7 +13,7 @@ case "$mode" in
   Debug)   flags=(-O0); swift_flags=(-Onone) ;;
   ASan)    flags=(-O1 -fsanitize=address -fno-omit-frame-pointer); swift_flags=(-Onone -sanitize=address) ;;
   TSan)    flags=(-O1 -fsanitize=thread -fno-omit-frame-pointer);  swift_flags=(-Onone -sanitize=thread) ;;
-  *) echo "Usage: $0 [Release|Debug|ASan|TSan] [test]" >&2; exit 1 ;;
+  *) echo "Usage: $0 [Release|Debug|ASan|TSan] [test|benchmark]" >&2; exit 1 ;;
 esac
 
 # Compile Liquid Glass AppIcon if Assets.car is missing or stale
@@ -150,13 +150,29 @@ codesign --verify --deep --strict "$app"
 team_id=$(codesign -dv "$app" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2; exit}')
 echo "[$mode] Built and verified: $app ($(file -b "$exe"), signed: $sign_id, team: ${team_id:-none})"
 
-if [[ ${2:-} == test ]]; then
+if [[ ${2:-} == test || ${2:-} == benchmark ]]; then
   test_rpath="-Wl,-rpath,$PWD/build/Sparkle"
+  test_objects=()
+  for obj in "${objects[@]}"; do
+    [[ "$obj" == "$out/obj/main.o" ]] || test_objects+=("$obj")
+  done
+fi
+
+if [[ ${2:-} == benchmark ]]; then
+  xcrun clang "${objc_flags[@]}" Tests/DockMotionBenchmark.m \
+    "${test_objects[@]}" "${link_flags[@]}" "$test_rpath" -o "$out/DockMotionBenchmark"
+  "$out/DockMotionBenchmark"
+elif [[ ${2:-} == test ]]; then
   # 1. Pure C Geometry, AnimatedProperty & Genie Effect Tests
   xcrun clang "${c_flags[@]}" Tests/GeometryTests.c "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" "$out/obj/DKGenieEffect.o" -framework CoreGraphics -lm -o "$out/GeometryTests"
   "$out/GeometryTests"
 
-  # 2. Model & DockMenus.plist Actions Tests
+  # 2. Deterministic Dock motion and input tests, including headless hosts.
+  xcrun clang "${objc_flags[@]}" Tests/DockMotionTests.m \
+    "${test_objects[@]}" "${link_flags[@]}" "$test_rpath" -o "$out/DockMotionTests"
+  "$out/DockMotionTests"
+
+  # 3. Model & DockMenus.plist Actions Tests
   xcrun clang "${objc_flags[@]}" Tests/ModelAndActionsTests.m \
     "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" \
     "$out/obj/DKStockDockSuppressor.o" "$out/obj/DKPreferences.o" "$out/obj/DKIconAppearanceMonitor.o" "$out/obj/DKTrashMonitor.o" \
@@ -166,7 +182,7 @@ if [[ ${2:-} == test ]]; then
   "$out/ModelAndActionsTests" "$tmpdir"
   rm -rf "$tmpdir"
 
-  # 3. Native NSGlassEffectView, TileLayer, MiniPlayer, Messages, SwiftUI Settings/Onboarding & Genie Tests
+  # 4. Native NSGlassEffectView, TileLayer, MiniPlayer, Messages, SwiftUI Settings/Onboarding & Genie Tests
   xcrun clang "${objc_flags[@]}" Tests/GlassAndTileTests.m \
     "$swift_obj" \
     "$out/obj/DKAnimatedProperty.o" "$out/obj/DKGeometry.o" "$out/obj/DKGenieEffect.o" \
@@ -184,11 +200,7 @@ if [[ ${2:-} == test ]]; then
     "${link_flags[@]}" "$test_rpath" -o "$out/GlassAndTileTests"
   "$out/GlassAndTileTests"
 
-  # 4. Recovery, input handling, media stream and database regressions.
-  test_objects=()
-  for obj in "${objects[@]}"; do
-    [[ "$obj" == "$out/obj/main.o" ]] || test_objects+=("$obj")
-  done
+  # 5. Recovery, input handling, media stream and database regressions.
   xcrun clang "${objc_flags[@]}" Tests/HardeningRegressionTests.m \
     "${test_objects[@]}" "${link_flags[@]}" "$test_rpath" -o "$out/HardeningRegressionTests"
   "$out/HardeningRegressionTests"

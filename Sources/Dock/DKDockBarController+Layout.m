@@ -7,10 +7,36 @@
 - (void)onDisplayLinkTick:(CADisplayLink *)link {
     (void)link;
     [self renderFrameAtMs:CACurrentMediaTime() * 1000.0];
+    self.completedDisplayTicks++;
 }
 
 - (void)relayoutImmediate {
     [self renderFrameAtMs:CACurrentMediaTime() * 1000.0];
+}
+
+- (CGRect)reflectionAnchorAtPoint:(CGPoint)point orientation:(DKOrientation)orientation {
+    if (self.isMagnificationFrozen || self.draggedTile || self.draggedWidgetPill ||
+        self.draggingSeparatorResize || self.autoHideAnim.now > 0.2f) return CGRectZero;
+
+    DKTile *tile = self.keyboardFocusActive ? self.focusedTile : (self.pressedTile ?: self.hoveredTile);
+    BOOL horizontal = orientation == DKOrientationBottom;
+    BOOL mouse = !self.keyboardFocusActive && !self.pressedTile;
+    if (mouse) {
+        if (!self.pointerInsideDock || self.pointerInsideBezelHUD) return CGRectZero;
+        // Wide widget cards follow the pointer directly. Regular icons bias
+        // the reflection toward their magnified center.
+        if (self.pointerInsideMiniPlayer || self.pointerInsideMessagesPill ||
+            self.pointerInsideCalendarPill || self.pointerInsideWeatherPill) {
+            return CGRectMake(point.x - 0.5, point.y - 0.5, 1, 1);
+        }
+    }
+    if (!tile || tile.layer.hidden || tile.exiting || tile.layer.isSpacer) return CGRectZero;
+    CGRect rect = tile.currentFrame;
+    if (mouse) {
+        if (horizontal) rect.origin.x += 0.32 * (point.x - CGRectGetMidX(rect));
+        else rect.origin.y += 0.32 * (point.y - CGRectGetMidY(rect));
+    }
+    return rect;
 }
 
 - (void)renderFrameAtMs:(double)nowMs {
@@ -144,6 +170,8 @@
     if (count == 0) return;
 
     DKPreferences *prefs = self.model.preferences;
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    BOOL ripple = prefs.glassRipple && !reduceMotion && !self.systemAsleepOrLocked;
     BOOL includeMiniPlayer = prefs.showMiniPlayer && (self.miniPlayerSpringPos > 0.002 || self.miniPlayerTarget > 0.5);
     float mpSqueeze = (float)fmin(1.0, fmax(0.0, self.miniPlayerSpringPos));
 
@@ -345,9 +373,15 @@
     size_t suppressedCount = (suppressMsgTile ? 1 : 0) + (suppressCalTile ? 1 : 0) + (suppressWeatherTile ? 1 : 0);
     size_t totalSlots = (count - suppressedCount) + (includeMiniPlayer ? 1 : 0) + (includeMessagesPill ? 1 : 0) + (includeCalendarPill ? 1 : 0) + (includeWeatherPill ? 1 : 0) + (includeDragGap ? 1 : 0);
 
-    DKTileLayoutInput *inputs = (DKTileLayoutInput *)calloc(totalSlots, sizeof(DKTileLayoutInput));
-    DKTileLayoutOutput *outputs = (DKTileLayoutOutput *)calloc(totalSlots, sizeof(DKTileLayoutOutput));
-    if (!inputs || !outputs) {
+    // Keep scratch space local so a synchronous screen-change callback can
+    // safely re-enter layout. A large imported Dock still has a heap fallback.
+    enum { inlineSlots = 64 };
+    DKTileLayoutInput localInputs[inlineSlots] = {0};
+    DKTileLayoutOutput localOutputs[inlineSlots];
+    BOOL overflow = totalSlots > inlineSlots;
+    DKTileLayoutInput *inputs = overflow ? calloc(totalSlots, sizeof(*inputs)) : localInputs;
+    DKTileLayoutOutput *outputs = overflow ? calloc(totalSlots, sizeof(*outputs)) : localOutputs;
+    if (overflow && (!inputs || !outputs)) {
         free(inputs);
         free(outputs);
         return;
@@ -474,7 +508,7 @@
     lp.screenHeight = (float)sf.size.height;
     lp.desiredTileSize = prefs.tileSize;
     lp.actualLargeSize = prefs.largeSize;
-    lp.magnificationOn = prefs.magnification && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    lp.magnificationOn = prefs.magnification && !reduceMotion;
     BOOL frozen = self.isMagnificationFrozen;
     NSPoint effectiveMouse = frozen ? self.frozenMouseScreenPt : self.lastScreenMouse;
     lp.fishNow = self.fishAnim.now;
@@ -501,7 +535,7 @@
 
     // Compute animation-free, fisheye-free steady-state centers in local dockWindow coords for every tile
     // so live drag-reorder & widget-pill reorder never ping-pong or flicker while neighbors slide!
-    {
+    if (self.draggedTile || self.draggedWidgetPill != DKDraggedWidgetPillNone) {
         BOOL isHoriz = (prefs.orientation == DKOrientationBottom);
         BOOL primaryInc = (isHoriz && !lp.isRTL);
         CGFloat stageSpan = isHoriz ? sf.size.width : sf.size.height;
@@ -511,7 +545,10 @@
         CGFloat barRight = barLeft + (CGFloat)res.barWidth;
         CGFloat winOriginPrimary = isHoriz ? winRect.origin.x : winRect.origin.y;
 
-        NSMutableArray<NSNumber *> *steadyCenters = [NSMutableArray arrayWithCapacity:count];
+        if (self.lastSteadyTileCenters.length != count * sizeof(CGFloat)) {
+            self.lastSteadyTileCenters = [NSMutableData dataWithLength:count * sizeof(CGFloat)];
+        }
+        CGFloat *steadyCenters = self.lastSteadyTileCenters.mutableBytes;
         double steadyU = 0.0;
         for (size_t i = 0; i < count; ++i) {
             if (includeDragGap && i == dragGapIdx) {
@@ -527,7 +564,7 @@
                          (suppressCalTile && i == (size_t)calTileIdx) ||
                          (suppressWeatherTile && i == (size_t)weatherTileIdx);
             if (isSup) {
-                [steadyCenters addObject:@(-1e9)];
+                steadyCenters[i] = -1e9;
                 continue;
             }
             double span = (double)(st.scaleAnim.to * st.squeezeAnim.to);
@@ -544,11 +581,12 @@
             CGFloat localCenter = primaryInc
                 ? (CGFloat)(barLeft + midU * (double)res.tileSize - winOriginPrimary)
                 : (CGFloat)(barRight - midU * (double)res.tileSize - winOriginPrimary);
-            [steadyCenters addObject:@(localCenter)];
+            steadyCenters[i] = localCenter;
             steadyU += span;
         }
-        self.lastSteadyTileCenters = steadyCenters;
         self.lastSteadyPrimaryIncreasing = primaryInc;
+    } else if (self.lastSteadyTileCenters) {
+        self.lastSteadyTileCenters = nil;
     }
 
     // Update Liquid Glass floor view in host-local coordinates
@@ -628,7 +666,7 @@
     BOOL laidOutCalendarPill = NO;
     BOOL laidOutWeatherPill = NO;
     BOOL useLiveGlassIcons = useNativeGlass && iconMon.requiresGlassBackground;
-    NSMutableSet<NSString *> *activeGroupTileIDs = useNativeGlass ? [NSMutableSet set] : nil;
+    NSMutableSet<NSString *> *activeGroupTileIDs = nil;
     NSMutableSet<NSString *> *activeIconGlassIDs = useLiveGlassIcons ? [NSMutableSet set] : nil;
     for (size_t i = 0; i < count; ++i) {
         if (includeDragGap && i == dragGapIdx) {
@@ -732,6 +770,11 @@
             ? DKFloatRectHeight(res.floorFrame)
             : DKFloatRectWidth(res.floorFrame);
         t.layer.floorThickness = floorCross;
+        t.layer.glassRipple = ripple;
+        // Leave the light on the floor while its icon lifts away.
+        t.layer.indicatorLift = (ripple && t.bounceHeight > 0)
+            ? DKBounceLiftPoints(t.bounceHeight, outputs[outIdx].visualSize,
+                                 inputs[outIdx].notifyBounce, lp.autoHideNow, res.autoHideOffset) : 0;
         [t.layer layoutForTileRect:localTileRect
                          tileInset:tileInsetVal
                       baseTileSize:res.tileSize
@@ -754,6 +797,7 @@
                 t.usesExternalLiquidGlass = YES;
                 [t refreshIconForDarkAppearance:dark trashFull:NO];
             }
+            if (!activeGroupTileIDs) activeGroupTileIDs = [NSMutableSet set];
             [activeGroupTileIDs addObject:t.identifier];
             DKGlassFloorView *gv = self.appGroupGlassViews[t.identifier];
             if (!gv) {
@@ -1043,6 +1087,24 @@
         }
     }
 
+    if (ripple && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
+        CGPoint localMouse = CGPointMake(effectiveMouse.x - winRect.origin.x, effectiveMouse.y - winRect.origin.y);
+        CGRect rect = [self reflectionAnchorAtPoint:localMouse orientation:prefs.orientation];
+        if (!CGRectIsEmpty(rect) && !self.reflectionLayer) {
+            self.reflectionLayer = [DKDockReflectionLayer layer];
+            [self.hostView.tilesContainerLayer addSublayer:self.reflectionLayer];
+        }
+        if ([self.reflectionLayer advanceInFloor:localFloor cornerRadius:res.floorCornerRadius
+                                      anchorRect:rect orientation:prefs.orientation
+                                         pressed:self.pressedTile != nil dark:floorDark scale:scale
+                                           delta:self.displayLink.paused ? 1.0 / 120 : dt]) {
+            anyAnimating = YES;
+            if (self.displayLink.paused) [self wakeupAnimationLoop];
+        }
+    } else if (self.reflectionLayer) {
+        [self.reflectionLayer removeFromSuperlayer];
+        self.reflectionLayer = nil;
+    }
     [CATransaction commit];
 
     // Sync exact local hit rect + dynamic WindowServer click-through AFTER fresh tile frames are laid out
@@ -1053,10 +1115,19 @@
     self.hostView.bezelHUDHitRect = (self.bezelHUDSpringPos > 0.12 && !CGRectIsEmpty(self.bezelHUDCurrentFrame))
         ? NSRectFromCGRect(self.bezelHUDCurrentFrame)
         : NSZeroRect;
-    [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
+    [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation hitRect:screenHit];
 
     // Keep tooltip pinned to hovered tile, hovered unread Messages avatar, or vertical Mini Player
-    if (self.hoveredMessagesAvatarIndex >= 0 &&
+    if (self.keyboardFocusActive) {
+        DKTile *focused = self.focusedTile;
+        if (!focused || focused.exiting || focused.layer.hidden || focused.hiddenForMinimizeAnimation ||
+            ![tiles containsObject:focused]) {
+            [self clearKeyboardFocus];
+        } else {
+            if (!ripple) [self.keyboardFocusRingLayer removeAnimationForKey:@"dkFocusSlide"];
+            [self layoutKeyboardFocusForTile:focused animate:NO];
+        }
+    } else if (self.hoveredMessagesAvatarIndex >= 0 &&
         (NSUInteger)self.hoveredMessagesAvatarIndex < self.messagesPillLayer.threads.count &&
         self.messagesPillSpringPos > 0.5 && !self.isMagnificationFrozen && !self.draggedTile && !self.stackController.isExpanded && self.autoHideAnim.now < 0.2f) {
         DKUnreadMessageThread *th = self.messagesPillLayer.threads[(NSUInteger)self.hoveredMessagesAvatarIndex];
@@ -1106,8 +1177,10 @@
         [self.labelWindow hideTooltip];
     }
 
-    free(inputs);
-    free(outputs);
+    if (overflow) {
+        free(inputs);
+        free(outputs);
+    }
 
     // Prune any unpinned/recent tiles whose 500ms Dock.app death collapse just finished
     if ([self.model hasExitingTiles]) {

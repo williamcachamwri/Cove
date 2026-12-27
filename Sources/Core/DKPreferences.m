@@ -231,6 +231,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
         _minimizeToApplication = NO;
         _showHidden = NO;
         _enablePressScale = NO;
+        _glassRipple = YES;
         _persistentApps = @[];
         _persistentOthers = @[];
     }
@@ -384,6 +385,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     if ([d objectForKey:@"has-completed-onboarding"]) self.hasCompletedOnboarding = [d boolForKey:@"has-completed-onboarding"];
     if ([d objectForKey:@"minimize-to-application"]) self.minimizeToApplication = [d boolForKey:@"minimize-to-application"];
     if ([d objectForKey:@"showhidden"]) self.showHidden = [d boolForKey:@"showhidden"];
+    self.glassRipple = ![d objectForKey:@"glass-ripple"] || [d boolForKey:@"glass-ripple"];
     if ([d objectForKey:@"press-scale"]) self.enablePressScale = [d boolForKey:@"press-scale"];
 
     NSArray *rawApps = [d arrayForKey:@"persistent-apps"];
@@ -484,6 +486,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
     [d setBool:self.hasCompletedOnboarding forKey:@"has-completed-onboarding"];
     [d setBool:self.minimizeToApplication forKey:@"minimize-to-application"];
     [d setBool:self.showHidden forKey:@"showhidden"];
+    [d setBool:self.glassRipple forKey:@"glass-ripple"];
     [d setBool:self.enablePressScale forKey:@"press-scale"];
 
     NSMutableArray *apps = [NSMutableArray arrayWithCapacity:self.persistentApps.count];
@@ -952,6 +955,7 @@ static NSArray<NSString *> *DKBuiltinProfileNames(void) {
         @"showRecents": @(self.showRecents),
         @"privacyShieldMode": @(self.privacyShieldMode),
         @"autohide": @(self.autohide),
+        @"glassRipple": @(self.glassRipple),
     };
 }
 
@@ -979,6 +983,7 @@ static NSArray<NSString *> *DKBuiltinProfileNames(void) {
         }
         self.persistentOthers = others;
     }
+    if ([snap[@"glassRipple"] isKindOfClass:[NSNumber class]]) self.glassRipple = [snap[@"glassRipple"] boolValue];
     if ([snap[@"showMiniPlayer"] isKindOfClass:[NSNumber class]]) self.showMiniPlayer = [snap[@"showMiniPlayer"] boolValue];
     if ([snap[@"showMessagesPill"] isKindOfClass:[NSNumber class]]) self.showMessagesPill = [snap[@"showMessagesPill"] boolValue];
     if ([snap[@"showCalendarWidget"] isKindOfClass:[NSNumber class]]) self.showCalendarWidget = [snap[@"showCalendarWidget"] boolValue];

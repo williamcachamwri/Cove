@@ -47,6 +47,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong, readonly) CALayer *separatorLineLayer;
 
 @property (nonatomic, assign) BOOL showsIndicator;
+@property (nonatomic, assign) BOOL glassRipple;
+@property (nonatomic, assign) CGFloat indicatorLift;
 @property (nonatomic, assign) BOOL activeFrontmost;
 @property (nonatomic, assign) BOOL dimmedForHiddenApp;
 @property (nonatomic, assign) BOOL pressed;
@@ -57,6 +59,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) CGFloat floorThickness;
 
 - (void)setIconImage:(nullable NSImage *)image;
+- (void)showSpringLoadProgressForDuration:(NSTimeInterval)duration;
+- (void)clearSpringLoadProgress;
 // Exact 0x10007faf0 press transform (scale + lift along orientation normal)
 - (void)setPressScale:(CGFloat)scale liftFraction:(CGFloat)liftFraction orientation:(DKOrientation)orientation;
 - (void)setPressedDimmed:(BOOL)pressed animated:(BOOL)animated;

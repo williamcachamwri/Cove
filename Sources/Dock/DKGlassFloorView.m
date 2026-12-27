@@ -128,7 +128,46 @@ static BOOL DKTuneBackdropLayer(CALayer *layer, BOOL darkAppearance, DKGlassStyl
         BOOL clearGlass = (tintAmount <= 0.05);
         NSDictionary<NSString *, id> *optics = nil;
 
-        if (style == DKGlassStyleLiquidSquircle) {
+        if (style == DKGlassStyleDockPill) {
+            // Sub-surface Liquid Glass carved inside the Dock floor (Messages, Weather, Calendar,
+            // Mini Player): zero muddy double-blur, soft luminous lift + crisp shallow specular rim
+            // so embedded pills unify into the Dock's crystal glass instead of reading like dark stickers.
+            CGFloat dim = (minDim > 1.0) ? minDim : 52.0;
+            CGFloat refractH = MIN(13.0, MAX(7.0, dim * 0.22));
+            CGFloat refractAmt = MIN(22.0, MAX(12.0, dim * 0.38));
+            CGFloat blurR = clearGlass ? 0.0 : (tintAmount * 1.4);
+            CGFloat blurOp = clearGlass ? 0.0 : MIN(0.32, tintAmount * 0.35);
+            CGColorRef fillColor = darkAppearance
+                ? [NSColor colorWithSRGBRed:0.92 green:0.95 blue:1.00 alpha:0.095].CGColor
+                : [NSColor colorWithSRGBRed:1.00 green:1.00 blue:1.00 alpha:0.24].CGColor;
+            optics = @{
+                @"inputBlurRadius": @(blurR),
+                @"inputBlurOpacity0": @(blurOp),
+                @"inputBlurOpacity1": @(blurOp),
+                @"inputBlurOpacity2": @(blurOp),
+                @"inputBlurOpacity3": @(blurOp),
+                @"inputBlurFillBlurRadius": @0.0,
+                @"inputBlurFillDarkenOpacity": @0.0,
+                @"inputBlurFillLightenOpacity": @(darkAppearance ? 0.045 : 0.0),
+                @"inputInnerRefractionAmount": @(-refractAmt),
+                @"inputInnerRefractionHeight": @(refractH),
+                @"inputRefractionOpacity": @0.72,
+                @"inputFaceColorMatrixWhite": @1.00,
+                @"inputFaceColorMatrixBlack": @(darkAppearance ? 0.045 : 0.14),
+                @"inputFaceColorMatrixSaturation": @1.16,
+                @"inputFaceColorMatrixMaxLuma": @1.00,
+                @"inputFaceColorMatrixFillColor": (__bridge id)fillColor,
+                @"inputShadowAmount": @0.0,
+                @"inputShadowHeight": @0.0,
+                @"inputShadowOpacity": @0.0,
+                @"inputRingShadowOpacity": @0.0,
+                @"inputKeyFillHighlightAmount": @0.38,
+                @"inputKeyFillHighlightHeight": @0.50,
+                @"inputKeyFillHighlightColorBias": @0.24,
+                @"inputKeyFillHighlightAngle": @1.5707963,
+                @"inputKeyFillHighlightEffectOffset": @0.0,
+            };
+        } else if (style == DKGlassStyleLiquidSquircle) {
             // 1:1 Image 2 thick-bevel prismatic Liquid Glass (shared by App Group 3x3 grid,
             // App Group 2x2 Dock tile, Messages pill, and Mini Player):
             // crystal lens refraction along the rounded bezel, vibrant saturation, zero muddy fog!
@@ -292,8 +331,28 @@ static void DKTuneSDFHighlightLayer(CALayer *layer, BOOL darkAppearance, DKGlass
     if (!eff || ![NSStringFromClass([eff class]) isEqualToString:@"CASDFKeyFillHighlightEffect"]) {
         return;
     }
+    BOOL isPill = (style == DKGlassStyleDockPill);
     BOOL isSquircle = (style == DKGlassStyleLiquidSquircle);
     BOOL isTip = (style == DKGlassStyleTooltipPill);
+    if (isPill) {
+        layer.opacity = darkAppearance ? 0.58f : 0.68f;
+        CGColorRef kc = [NSColor colorWithWhite:1.0 alpha:darkAppearance ? 0.72 : 0.88].CGColor;
+        CGColorRef fc = [NSColor colorWithWhite:1.0 alpha:darkAppearance ? 0.36 : 0.52].CGColor;
+        DKSetEffectPropertyIfPresent(eff, @"keyColor", (__bridge id)kc);
+        DKSetEffectPropertyIfPresent(eff, @"fillColor", (__bridge id)fc);
+        DKSetEffectPropertyIfPresent(eff, @"keyHeight", @0.9);
+        DKSetEffectPropertyIfPresent(eff, @"fillHeight", @0.9);
+        DKSetEffectPropertyIfPresent(eff, @"keyAmount", @0.40);
+        DKSetEffectPropertyIfPresent(eff, @"fillAmount", @0.24);
+        DKSetEffectPropertyIfPresent(eff, @"curvature", @0.82);
+        DKSetEffectPropertyIfPresent(eff, @"keyAngle", @0.785398);
+        DKSetEffectPropertyIfPresent(eff, @"fillAngle", @3.926991);
+        DKSetEffectPropertyIfPresent(eff, @"keySpread", @1.85);
+        DKSetEffectPropertyIfPresent(eff, @"fillSpread", @1.85);
+        DKSetEffectPropertyIfPresent(eff, @"diffuseHeightScale", @3.6);
+        DKSetEffectPropertyIfPresent(eff, @"diffuseAmountScale", @0.16);
+        return;
+    }
     if (isSquircle) {
         layer.opacity = darkAppearance ? 0.72f : 0.78f;
         CGColorRef kc = [NSColor colorWithWhite:1.0 alpha:darkAppearance ? 0.72 : 0.88].CGColor;
@@ -383,6 +442,8 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 @property (nonatomic, strong) CAShapeLayer *rimMaskLayer;
 @property (nonatomic, strong, nullable) DKAppIconForegroundView *appIconForegroundView;
 @property (nonatomic, assign) CGFloat appIconPadding;
+@property (nonatomic, assign) BOOL foregroundMatchesColors;
+@property (nonatomic, assign) BOOL foregroundPrefersHDR;
 @property (nonatomic, assign, readwrite) BOOL usesNativeGlassEffectView;
 @property (nonatomic, assign, readwrite) BOOL opticsTuned;
 @property (nonatomic, assign) BOOL refreshQueued;
@@ -802,6 +863,10 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
             effectiveTint = [NSColor colorWithSRGBRed:0.055 green:0.062 blue:0.080 alpha:0.60];
         }
         DKSetGlassEffectTintColor(self.glassView, effectiveTint);
+    } else if (self.glassStyle == DKGlassStyleDockPill) {
+        DKSetGlassEffectStyle(self.glassView, DKRuntimeGlassEffectStyleClear);
+        self.glassView.appearance = [NSAppearance appearanceNamed:(self.darkAppearance ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+        DKSetGlassEffectTintColor(self.glassView, self.glassTintColor);
     } else if (self.glassStyle == DKGlassStyleLiquidSquircle) {
         // App Group tiles & pills harmonize seamlessly with Tinted Light icon glassTintColor when set!
         self.glassView.appearance = self.glassTintColor
@@ -891,10 +956,20 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
         self.appIconForegroundView = fgv;
     }
     DKAppIconForegroundView *fgv = self.appIconForegroundView;
-    fgv.hidden = NO;
-    fgv.frame = NSInsetRect(self.bounds, -self.appIconPadding, -self.appIconPadding);
+    NSRect frame = NSInsetRect(self.bounds, -self.appIconPadding, -self.appIconPadding);
+    if (!NSEqualRects(fgv.frame, frame)) fgv.frame = frame;
 
+    // A fisheye sweep changes the foreground's size, not its color pipeline.
+    // Backing scale and the pressed filter have dedicated change handlers.
     CALayer *fg = fgv.layer;
+    if (!fgv.hidden && fg.contents == (__bridge id)cgImage &&
+        (fg.compositingFilter == filterName || [filterName isEqual:fg.compositingFilter]) &&
+        self.foregroundMatchesColors == allowsColorMatching && self.foregroundPrefersHDR == prefersHDR) {
+        return;
+    }
+    fgv.hidden = NO;
+    self.foregroundMatchesColors = allowsColorMatching;
+    self.foregroundPrefersHDR = prefersHDR;
     fg.contents = (__bridge id)cgImage;
     fg.compositingFilter = filterName;
     if ([fg respondsToSelector:sel_registerName("setAllowsColorMatching:")]) {
@@ -1152,6 +1227,8 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 @property (nonatomic, strong) DKGlassFloorView *glassBg;
 @property (nonatomic, strong, readwrite) NSTextField *titleField;
 @property (nonatomic, strong, readwrite) NSTextField *subtitleField;
+@property (nonatomic, assign) NSSize measuredSize;
+@property (nonatomic, assign) BOOL opticsRefreshPending;
 @end
 
 @implementation DKLabelWindow
@@ -1235,46 +1312,60 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     BOOL dark = [[(self.effectiveAppearance ?: NSApp.effectiveAppearance)
                   bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]]
                  isEqualToString:NSAppearanceNameDarkAqua];
-    self.glassBg.darkAppearance = dark;
-    self.hasShadow = (!self.glassBg.usesNativeGlassEffectView ||
-                      NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency);
-    self.titleField.textColor = dark
-        ? [NSColor colorWithWhite:1.0 alpha:0.95]
-        : [NSColor colorWithWhite:0.08 alpha:0.94];
-    self.subtitleField.textColor = dark
-        ? [NSColor colorWithWhite:1.0 alpha:0.70]
-        : [NSColor colorWithWhite:0.08 alpha:0.65];
-
-    self.titleField.stringValue = title;
-    [self.titleField sizeToFit];
-    NSSize titleSz = self.titleField.frame.size;
-    CGFloat maxW = 420.0;
-    CGFloat textW = MIN(maxW, ceil(titleSz.width) + 4.0);
-    CGFloat textH = ceil(titleSz.height);
-
-    BOOL hasSub = (subtitle.length > 0);
-    CGFloat subH = 0.0;
-    if (hasSub) {
-        self.subtitleField.hidden = NO;
-        self.subtitleField.stringValue = subtitle;
-        [self.subtitleField sizeToFit];
-        NSSize subSz = self.subtitleField.frame.size;
-        textW = MIN(maxW, MAX(textW, ceil(subSz.width) + 4.0));
-        subH = ceil(subSz.height) + 1.0;
-    } else {
-        self.subtitleField.hidden = YES;
+    BOOL nativeGlass = self.glassBg.usesNativeGlassEffectView;
+    BOOL shadow = !nativeGlass || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency;
+    BOOL showing = self.isVisible;
+    BOOL appearanceChanged = !showing || self.glassBg.darkAppearance != dark || self.hasShadow != shadow;
+    if (appearanceChanged) {
+        self.glassBg.darkAppearance = dark;
+        self.hasShadow = shadow;
+        self.titleField.textColor = dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.95]
+            : [NSColor colorWithWhite:0.08 alpha:0.94];
+        self.subtitleField.textColor = dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.70]
+            : [NSColor colorWithWhite:0.08 alpha:0.65];
     }
 
-    // Exact era-calibrated tooltip geometry:
-    // - macOS 26/27 (ECCartoucheGlassLayerController): minH=26pt, radius=13pt capsule
-    // - macOS 14/15 (ECCartoucheBackdropLayerController @ 0x10007a420): minH=24pt, radius=4pt
-    BOOL nativeGlass = self.glassBg.usesNativeGlassEffectView;
-    CGFloat minH = [DKLabelWindow minimumHeightForNativeGlass:nativeGlass];
+    // Only the anchor normally changes while magnifying. Reuse text metrics
+    // and move the panel without forcing display or reordering it every frame.
+    BOOL hasSub = subtitle.length > 0;
+    BOOL contentChanged = NSIsEmptyRect(self.glassBg.frame) || self.measuredSize.width == 0 ||
+                          ![self.titleField.stringValue isEqualToString:title] ||
+                          ![self.subtitleField.stringValue isEqualToString:subtitle ?: @""];
+    CGFloat textH = 0, subH = 0;
     CGFloat padX = nativeGlass ? 13.0 : 10.0;
     CGFloat padY = hasSub ? 5.0 : 4.0;
-    CGFloat w = ceil(textW + 2.0 * padX);
-    CGFloat h = MAX(minH, ceil(textH + subH + 2.0 * padY));
+    if (contentChanged) {
+        self.titleField.stringValue = title;
+        [self.titleField sizeToFit];
+        NSSize titleSz = self.titleField.frame.size;
+        CGFloat maxW = 420.0;
+        CGFloat textW = MIN(maxW, ceil(titleSz.width) + 4.0);
+        textH = ceil(titleSz.height);
 
+        if (hasSub) {
+            self.subtitleField.hidden = NO;
+            self.subtitleField.stringValue = subtitle;
+            [self.subtitleField sizeToFit];
+            NSSize subSz = self.subtitleField.frame.size;
+            textW = MIN(maxW, MAX(textW, ceil(subSz.width) + 4.0));
+            subH = ceil(subSz.height) + 1.0;
+        } else {
+            self.subtitleField.hidden = YES;
+            self.subtitleField.stringValue = @"";
+        }
+
+        // Exact era-calibrated tooltip geometry:
+        // - macOS 26/27 (ECCartoucheGlassLayerController): minH=26pt, radius=13pt capsule
+        // - macOS 14/15 (ECCartoucheBackdropLayerController @ 0x10007a420): minH=24pt, radius=4pt
+        CGFloat minH = [DKLabelWindow minimumHeightForNativeGlass:nativeGlass];
+        CGFloat w = ceil(textW + 2.0 * padX);
+        CGFloat h = MAX(minH, ceil(textH + subH + 2.0 * padY));
+        self.measuredSize = NSMakeSize(w, h);
+    }
+    CGFloat w = self.measuredSize.width;
+    CGFloat h = self.measuredSize.height;
     CGFloat gap = nativeGlass ? 16.0 : 12.0;
     CGFloat x = 0.0, y = 0.0;
     if (orientation == DKOrientationBottom) {
@@ -1295,30 +1386,38 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
     if (y < sf.origin.y + 8.0) y = sf.origin.y + 8.0;
     if (y + h > NSMaxY(sf) - 32.0) y = NSMaxY(sf) - 32.0 - h;
 
-    [self setFrame:NSMakeRect(x, y, w, h) display:YES];
-    self.glassBg.cornerRadius = [DKLabelWindow preferredCornerRadiusForHeight:h
-                                                                  hasSubtitle:hasSub
-                                                                  nativeGlass:nativeGlass];
-    self.glassBg.frame = NSMakeRect(0, 0, w, h);
+    // A new label changes size and position together. Send one window update.
+    NSRect target = NSMakeRect(x, y, w, h);
+    if (!NSEqualRects(self.frame, target)) [self setFrame:target display:NO];
+    if (contentChanged) {
+        self.glassBg.cornerRadius = [DKLabelWindow preferredCornerRadiusForHeight:h
+                                                                      hasSubtitle:hasSub
+                                                                      nativeGlass:nativeGlass];
+        self.glassBg.frame = NSMakeRect(0, 0, w, h);
 
-    if (hasSub) {
-        self.titleField.frame = NSMakeRect(padX, padY + subH, w - 2.0 * padX, textH);
-        self.subtitleField.frame = NSMakeRect(padX, padY, w - 2.0 * padX, subH);
-    } else {
-        self.titleField.frame = NSMakeRect(padX, floor((h - textH) * 0.5) - 0.5, w - 2.0 * padX, textH);
+        if (hasSub) {
+            self.titleField.frame = NSMakeRect(padX, padY + subH, w - 2.0 * padX, textH);
+            self.subtitleField.frame = NSMakeRect(padX, padY, w - 2.0 * padX, subH);
+        } else {
+            self.titleField.frame = NSMakeRect(padX, floor((h - textH) * 0.5) - 0.5, w - 2.0 * padX, textH);
+        }
     }
-
-    [self orderFrontRegardless];
+    if (!showing) [self orderFrontRegardless];
+    if (!appearanceChanged && !contentChanged) return;
     [self.glassBg refreshOptics];
     [self invalidateShadow];
+    if (self.opticsRefreshPending) return;
+    self.opticsRefreshPending = YES;
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-        [weakSelf.glassBg refreshOptics];
+        DKLabelWindow *panel = weakSelf;
+        panel.opticsRefreshPending = NO;
+        if (panel.isVisible) [panel.glassBg refreshOptics];
     });
 }
 
 - (void)hideTooltip {
-    [self orderOut:nil];
+    if (self.isVisible) [self orderOut:nil];
 }
 
 @end

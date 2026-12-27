@@ -137,7 +137,7 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
 @property (nonatomic, strong) NSMutableArray<DKTile *> *minimizedWindowTiles;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *minimizedHiddenPIDs;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *doNotAddToRecentsPIDs;
-@property (nonatomic, strong) NSMutableArray<DKTile *> *composedTiles;
+@property (nonatomic, copy) NSArray<DKTile *> *composedTiles;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DKFolderWatcherEntry *> *folderWatchersByTileID;
 @property (nonatomic, strong, nullable) NSTimer *calendarTimer;
 @property (nonatomic, strong, nullable) NSTimer *clockTimer;
@@ -169,7 +169,7 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
         _minimizedWindowTiles = [NSMutableArray array];
         _minimizedHiddenPIDs = [NSMutableSet set];
         _doNotAddToRecentsPIDs = [NSMutableSet set];
-        _composedTiles = [NSMutableArray array];
+        _composedTiles = @[];
         _folderWatchersByTileID = [NSMutableDictionary dictionary];
         _observedRunningApps = [NSMutableArray array];
         _lastCalendarDay = [NSCalendar.currentCalendar component:NSCalendarUnitDay fromDate:NSDate.date];
@@ -206,7 +206,7 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
 }
 
 - (NSArray<DKTile *> *)allTiles {
-    return [self.composedTiles copy];
+    return self.composedTiles;
 }
 
 - (void)start {
@@ -728,9 +728,9 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
 }
 
 - (void)recomposeTilesAndNotifyAnimate:(BOOL)animate slidePositions:(BOOL)slidePositions {
-    [self.composedTiles removeAllObjects];
-    [self.composedTiles addObject:self.finderTile];
-    [self.composedTiles addObjectsFromArray:self.pinnedAppTiles];
+    NSMutableArray<DKTile *> *composition = [NSMutableArray array];
+    [composition addObject:self.finderTile];
+    [composition addObjectsFromArray:self.pinnedAppTiles];
 
     // Running unpinned apps + recents section + exiting middle tiles (animating 500ms Dock.app collapse)
     NSMutableArray<DKTile *> *middleApps = [NSMutableArray array];
@@ -771,16 +771,19 @@ static NSSet<NSString *> *DKSnapshotVisibleFilenamesAtPath(NSString *folderPath)
             [self.recentSeparatorTile animateScaleTo:0.0f atMs:nowMs durationMs:DK_APP_DEATH_ANIM_MS];
             [self.recentSeparatorTile animateBlendTo:0.0f atMs:nowMs durationMs:DK_APP_DEATH_ANIM_MS];
         }
-        [self.composedTiles addObject:self.recentSeparatorTile];
-        [self.composedTiles addObjectsFromArray:middleApps];
+        [composition addObject:self.recentSeparatorTile];
+        [composition addObjectsFromArray:middleApps];
     } else {
         self.recentSeparatorTile = nil;
     }
 
-    [self.composedTiles addObject:self.mainSeparatorTile];
-    [self.composedTiles addObjectsFromArray:self.otherTiles];
-    [self.composedTiles addObjectsFromArray:self.minimizedWindowTiles];
-    [self.composedTiles addObject:self.trashTile];
+    [composition addObject:self.mainSeparatorTile];
+    [composition addObjectsFromArray:self.otherTiles];
+    [composition addObjectsFromArray:self.minimizedWindowTiles];
+    [composition addObject:self.trashTile];
+    // Publish one immutable snapshot per composition. Layout, hit testing and
+    // accessibility can all read it without copying the array on every frame.
+    self.composedTiles = composition;
 
     // Update target steady-state positionUnit on every tile (cumulative steady scale * squeeze).
     // For reorders (slidePositions == YES), slide positionUnitAnim over DK_MOVE_SPEED_MS (270ms).

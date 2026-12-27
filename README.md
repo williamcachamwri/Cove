@@ -76,6 +76,7 @@ Cove is a native user-space replacement Dock for Apple Silicon Macs. It uses App
 - **Native Liquid Glass Dock (macOS 14–27)**
   - Implements stock `Dock.app` layout geometry, sine-integrated fisheye magnification, live macOS 26/27 Clear & Tinted icon appearance sync, press-and-hold menus, fullscreen auto-hide, drag-to-Trash file deletion, and LaunchServices menu-bar app tracking.
   - Zero-idle-CPU animation loop: springs, slides, and bounces sleep completely once settled, and transparent pixels outside the Dock pass clicks straight through.
+  - **[Glass Ripple](assets/GlassRipple.mp4)** is on by default. Turn it off in **Settings → Behavior → Autohide & Motion**. A reflection follows the pointer and parts on press. The active app gets a wider indicator, badge counts roll, and a file drag shows how long until its target opens. These effects share the Dock’s animation loop or use Core Animation and respect Reduce Motion. The preview uses a simulated glass backdrop.
 - **Dock-Anchored Liquid Glass Notch & Live Activities**
   - Hardware Volume, Brightness (with elongating sun rays), Keyboard Backlight, Input Source, Caps Lock, Bluetooth battery, and MagSafe status rise seamlessly from the center of the Dock floor with rolling odometer digits.
   - Persistent Layer-2 Live Activities keep active Microphone privacy (with one-click Mute) and live Downloads / Finder transfers pinned cleanly until complete, with direct handoff to the Drop Shelf.
@@ -115,6 +116,11 @@ macOS 14.0 or later on Apple Silicon (`arm64`). Liquid Glass renders natively on
 | Action | Shortcut |
 | --- | --- |
 | Open Cove Settings | `⌘,` |
+| Measure Dock performance while Cove Settings is active | `⇧⌘P` |
+| Focus the Dock and find an app | `⌃F3`, then type the start of its name. Repeat the first letter to cycle through matches. |
+| Move forward or back while focused | `Tab` / `⇧Tab`, or the arrows along the Dock |
+| Jump between running apps while focused | `⌥` + arrow along the Dock |
+| Open the selected item or leave the Dock | `Return` / `Esc` |
 | Toggle Auto-Hide Dock | `⌥⌘D` |
 | Minimize frontmost window into Cove | `⌘M` |
 | Slow-motion Genie / Scale / Suck | `⇧` + Minimize |
@@ -156,6 +162,10 @@ Run AddressSanitizer and release-workflow security tests with:
 ./Scripts/build.sh ASan test
 python3 -m unittest Tests/test_release_security.py
 ```
+
+For live measurements, open Cove Settings and press `⇧⌘P`. Choose **Automatic Sweep** to exercise the hover handler on the live Dock without moving the system cursor, or **My Mouse** to use real pointer input after the beep. Cove samples a 4-second baseline and 10 seconds of movement. FPS counts completed Dock display-link callbacks. An idle Dock can report zero. CPU is relative to one core, and RAM is the process’s physical footprint sampled every 200 ms. The measurement stops automatically.
+
+Run `./Scripts/build.sh Release benchmark` to measure fisheye layout, then compare moving labels with Glass Ripple off and on. The benchmark reports median and 95th-percentile main-thread times over 480 frames using fixed screen geometry. It excludes GPU work and display refresh.
 
 ## Contributing
 

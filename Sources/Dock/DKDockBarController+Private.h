@@ -33,6 +33,18 @@ extern void DKShowPoofAtScreenPoint(NSPoint screenPt);
 - (BOOL)dockViewHandleKeyDown:(NSEvent *)event;
 @end
 
+@interface DKDockReflectionLayer : CALayer
+// Returns YES only while the reflection is moving.
+- (BOOL)advanceInFloor:(CGRect)floor
+          cornerRadius:(CGFloat)radius
+            anchorRect:(CGRect)anchor
+           orientation:(DKOrientation)orientation
+               pressed:(BOOL)pressed
+                  dark:(BOOL)dark
+                 scale:(CGFloat)scale
+                 delta:(double)dt;
+@end
+
 // Dedicated NSView sitting strictly ABOVE DKGlassFloorView in AppKit's view z-order
 // so NSGlassEffectView's CABackdropLayer NEVER samples or refracts the Dock icons.
 @interface DKTilesOverlayView : NSView
@@ -107,6 +119,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, copy, nullable) NSString *slsLockNotifName;
 @property (nonatomic, copy, nullable) NSString *slsUnlockNotifName;
 @property (nonatomic, strong) DKLabelWindow *labelWindow;
+@property (nonatomic, strong, nullable) DKDockReflectionLayer *reflectionLayer;
 
 // Inline Mini Player spring reveal/collapse & interaction state
 @property (nonatomic, assign) double miniPlayerSpringPos;
@@ -189,7 +202,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign) float lastCalUnits;
 @property (nonatomic, assign) float lastWeatherUnits;
 @property (nonatomic, assign) float lastMsgUnits;
-@property (nonatomic, copy) NSArray<NSNumber *> *lastSteadyTileCenters;
+@property (nonatomic, strong, nullable) NSMutableData *lastSteadyTileCenters; // CGFloat per tile, only during a drag
 @property (nonatomic, assign) BOOL lastSteadyPrimaryIncreasing;
 
 // Live system observer snapshots (badges + progress + modal/attention bounce PIDs)
@@ -296,6 +309,9 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 @property (nonatomic, assign, readwrite, getter=isKeyboardFocusActive) BOOL keyboardFocusActive;
 @property (nonatomic, assign) BOOL dontAcceptMouseEnterExit;
 @property (nonatomic, weak, nullable) DKTile *focusedTile;
+@property (nonatomic, assign) NSPoint pointerAtKeyboardFocus;
+@property (nonatomic, copy, nullable) NSString *typeAhead;
+@property (nonatomic, assign) NSTimeInterval lastTypeTime;
 @property (nonatomic, strong, nullable) CALayer *keyboardFocusRingLayer;
 @property (nonatomic, strong, nullable) id globalKeyMonitor;
 @property (nonatomic, strong, nullable) id localKeyMonitor;
@@ -303,6 +319,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 
 // CADisplayLink frame-synchronized animation pump (mirrors DockAnimationThread)
 @property (nonatomic, strong, nullable) CADisplayLink *displayLink;
+@property (nonatomic, assign) uint64_t completedDisplayTicks;
 @property (nonatomic, assign) BOOL framePending;
 - (DKFloatAnim *)fishAnimPtr;
 - (DKFloatAnim *)autoHideAnimPtr;
@@ -337,6 +354,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (NSRect)dockInteractiveScreenRect;
 - (BOOL)shouldDockWindowCaptureMouseAtScreenPoint:(NSPoint)screenPt;
 - (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt;
+- (void)syncDockWindowMouseCaptureForScreenPoint:(NSPoint)screenPt hitRect:(NSRect)hitRect;
 - (void)menuDidClose:(NSMenu *)menu;
 - (void)startFishing;
 - (void)stopFishing;
@@ -625,6 +643,7 @@ typedef NS_ENUM(NSInteger, DKDraggedWidgetPill) {
 - (DKTileAccessibilityElement *)accessibilityElementForTile:(DKTile *)tile;
 - (void)ensureKeyboardFocusRingLayer;
 - (void)updateKeyboardFocusVisual;
+- (void)layoutKeyboardFocusForTile:(DKTile *)tile animate:(BOOL)animate;
 - (void)focusDockWithKeyboard;
 - (void)clearKeyboardFocus;
 - (BOOL)handleKeyboardEvent:(NSEvent *)event;

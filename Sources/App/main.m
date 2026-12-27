@@ -5,6 +5,7 @@
 #import "DKDockBarController.h"
 #import "DKSystemHUDMonitor.h"
 #import "DKSparkleUpdater.h"
+#import "DKDockPerformanceRun.h"
 #import "CoveSwiftUI-Swift.h"
 
 static NSString * const kDKAutomationOpenURLNotification = @"com.william.cove.automation.openURL";
@@ -133,6 +134,13 @@ static NSArray<NSURL *> *DKAutomationURLsFromArguments(NSArray<NSString *> *args
     autoHideItem.target = self;
     [appMenu addItem:autoHideItem];
 
+    NSMenuItem *measure = [[NSMenuItem alloc] initWithTitle:@"Measure Dock Performance…"
+                                                     action:@selector(measureDockPerformance:)
+                                              keyEquivalent:@"p"];
+    measure.keyEquivalentModifierMask = NSEventModifierFlagShift | NSEventModifierFlagCommand;
+    measure.target = self;
+    [appMenu addItem:measure];
+
     [appMenu addItem:NSMenuItem.separatorItem];
     NSMenuItem *minItem = [[NSMenuItem alloc] initWithTitle:@"Minimize"
                                                      action:@selector(performMiniaturize:)
@@ -169,6 +177,11 @@ static NSArray<NSURL *> *DKAutomationURLsFromArguments(NSArray<NSString *> *args
 - (void)checkForUpdatesMenuAction:(id)sender { (void)sender; [DKSparkleUpdater.sharedUpdater checkForUpdates]; }
 - (void)openOnboardingMenuAction:(id)sender { (void)sender; [self showOnboardingWindow]; }
 - (void)toggleAutoHideMenuAction:(id)sender { (void)sender; [self.controller toggleAutoHide]; }
+
+- (void)measureDockPerformance:(id)sender {
+    (void)sender;
+    [DKDockPerformanceRun showForDock:self.controller];
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
@@ -486,7 +499,9 @@ static NSArray<NSURL *> *DKAutomationURLsFromArguments(NSArray<NSString *> *args
         });
     }
 
-    if ([args containsObject:@"--open-settings"]) {
+    if ([args containsObject:@"--measure-dock"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf measureDockPerformance:nil]; });
+    } else if ([args containsObject:@"--open-settings"]) {
         [self showSettingsWindow];
         for (NSString *a in args) {
             if ([a hasPrefix:@"--settings-tab="]) {

@@ -845,7 +845,11 @@
             tile.kind == DKTileKindAppGroup);
 }
 
+static const NSTimeInterval DKSpringBlinkInterval = 0.075;
+static const NSUInteger DKSpringBlinkSteps = 6;
+
 - (void)cancelSpringLoading {
+    [self.springTargetTile.layer clearSpringLoadProgress];
     [self.springHoverTimer invalidate];
     self.springHoverTimer = nil;
     [self.springBlinkTimer invalidate];
@@ -883,6 +887,8 @@
 
     __weak typeof(self) weakSelf = self;
     NSTimeInterval delay = MAX(0.15, MIN(2.0, self.springingDelay));
+    // Follow the existing dwell and three blinks without another timer.
+    [tile.layer showSpringLoadProgressForDuration:delay + DKSpringBlinkSteps * DKSpringBlinkInterval];
     self.springHoverTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer * _Nonnull timer) {
         (void)timer;
         __strong typeof(weakSelf) s = weakSelf;
@@ -903,7 +909,7 @@
     // Exact Dock.app DRAGTimerInfo (0x10006d204 cmp w0, #0x3): 3 visual blink cycles before spring open.
     __weak typeof(self) weakSelf = self;
     __weak DKTile *weakTile = tile;
-    self.springBlinkTimer = [NSTimer scheduledTimerWithTimeInterval:0.075 repeats:YES block:^(NSTimer * _Nonnull timer) {
+    self.springBlinkTimer = [NSTimer scheduledTimerWithTimeInterval:DKSpringBlinkInterval repeats:YES block:^(NSTimer * _Nonnull timer) {
         __strong typeof(weakSelf) s = weakSelf;
         __strong DKTile *t = weakTile;
         if (!s || !t || t != s.springTargetTile) {
@@ -914,7 +920,7 @@
         BOOL dim = (s.springBlinkStep % 2 == 1);
         [t.layer setPressedDimmed:dim animated:NO];
         if (t.identifier) s.iconGlassViews[t.identifier].appIconPressed = dim;
-        if (s.springBlinkStep >= 6) { // 3 full on/off blinks
+        if (s.springBlinkStep >= DKSpringBlinkSteps) { // 3 full on/off blinks
             [timer invalidate];
             s.springBlinkTimer = nil;
             [t.layer setPressedDimmed:NO animated:NO];
@@ -933,6 +939,7 @@
 
 - (void)executeSpringActionForTile:(DKTile *)tile {
     if (!tile) return;
+    [tile.layer clearSpringLoadProgress];
     self.springCompletedTile = tile;
     self.springTargetTile = nil;
 
@@ -1011,7 +1018,7 @@
             t.kind == DKTileKindSpacer) {
             continue;
         }
-        if (t.layer.hidden) continue;
+        if (t.layer.hidden || t.exiting || t.hiddenForMinimizeAnimation) continue;
         [list addObject:t];
     }
     return list;
@@ -1052,12 +1059,35 @@
     }
     DKTile *t = self.focusedTile;
     [self ensureKeyboardFocusRingLayer];
+    BOOL ripple = self.model.preferences.glassRipple && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    [self layoutKeyboardFocusForTile:t animate:ripple];
+    if (ripple) [self wakeupAnimationLoop];
+    DKTileAccessibilityElement *axEl = [self accessibilityElementForTile:t];
+    NSAccessibilityPostNotification(axEl, NSAccessibilityFocusedUIElementChangedNotification);
+}
+
+// Auto-show, bounce and widget reveals can move a focused tile without changing
+// focus. Track its live frame without posting repeated VoiceOver notifications.
+- (void)layoutKeyboardFocusForTile:(DKTile *)t animate:(BOOL)animate {
+    CALayer *ring = self.keyboardFocusRingLayer;
     CGRect f = CGRectInset(t.currentFrame, -3.0, -3.0);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.keyboardFocusRingLayer.frame = f;
-    self.keyboardFocusRingLayer.cornerRadius = MAX(8.0, MIN(f.size.width, f.size.height) * 0.24);
-    self.keyboardFocusRingLayer.hidden = CGRectIsEmpty(t.currentFrame);
+    if (animate && !ring.hidden && !CGRectIsEmpty(t.currentFrame)) {
+        CGPoint current = (ring.presentationLayer ?: ring).position;
+        CGPoint target = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+        // An additive offset preserves tracking when the tile itself moves.
+        CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"position"];
+        slide.additive = YES;
+        slide.fromValue = [NSValue valueWithPoint:NSMakePoint(current.x - target.x, current.y - target.y)];
+        slide.toValue = [NSValue valueWithPoint:NSZeroPoint];
+        slide.duration = 0.16;
+        slide.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.18 :0.85 :0.24 :1];
+        [ring addAnimation:slide forKey:@"dkFocusSlide"];
+    }
+    ring.frame = f;
+    ring.cornerRadius = MAX(8.0, MIN(f.size.width, f.size.height) * 0.24);
+    ring.hidden = CGRectIsEmpty(t.currentFrame);
     [CATransaction commit];
 
     NSScreen *screen = [self targetScreen];
@@ -1070,14 +1100,17 @@
                         orientation:self.model.preferences.orientation
                              screen:screen];
     }
-    DKTileAccessibilityElement *axEl = [self accessibilityElementForTile:t];
-    NSAccessibilityPostNotification(axEl, NSAccessibilityFocusedUIElementChangedNotification);
 }
 
 - (void)focusDockWithKeyboard {
     NSArray<DKTile *> *tiles = [self focusableTiles];
     if (tiles.count == 0) return;
 
+    [self.autoHideGraceTimer invalidate];
+    self.autoHideGraceTimer = nil;
+    [self cancelHoverOverlayTimers];
+    self.pointerAtKeyboardFocus = NSEvent.mouseLocation;
+    self.typeAhead = nil;
     self.keyboardFocusActive = YES;
     self.dontAcceptMouseEnterExit = YES;
     if ([self effectiveAutoHideEnabled] && !self.autoHideRevealed) {
@@ -1087,6 +1120,7 @@
         self.focusedTile = tiles.firstObject;
     }
     [self.dockWindow makeFirstResponder:self.hostView];
+    if (self.dockWindow.isVisible) [self.dockWindow makeKeyWindow];
     [self updateKeyboardFocusVisual];
 }
 
@@ -1095,7 +1129,11 @@
     self.keyboardFocusActive = NO;
     self.dontAcceptMouseEnterExit = NO;
     self.focusedTile = nil;
+    self.typeAhead = nil;
     self.keyboardFocusRingLayer.hidden = YES;
+    [self.keyboardFocusRingLayer removeAnimationForKey:@"dkFocusSlide"];
+    if (self.dockWindow.isKeyWindow) [self.dockWindow resignKeyWindow];
+    if (self.reflectionLayer && !self.systemAsleepOrLocked) [self wakeupAnimationLoop];
     [self.labelWindow hideTooltip];
     if ([self effectiveAutoHideEnabled] && !self.pointerInsideDock) {
         [self scheduleAutoHideIfNeeded];
@@ -1121,26 +1159,26 @@
         [self clearKeyboardFocus];
         return YES;
     }
-    // Navigation arrows matching Dock orientation
-    if ((isBottom && kc == 123) || (!isBottom && kc == 126)) { // Prev (Left / Up)
-        NSUInteger next = (idx == 0) ? (tiles.count - 1) : (idx - 1);
-        self.focusedTile = tiles[next];
-        [self updateKeyboardFocusVisual];
-        return YES;
-    }
-    if ((isBottom && kc == 124) || (!isBottom && kc == 125)) { // Next (Right / Down)
-        NSUInteger next = (idx + 1) % tiles.count;
-        self.focusedTile = tiles[next];
-        [self updateKeyboardFocusVisual];
-        return YES;
-    }
-    if (kc == 115) { // Home
-        self.focusedTile = tiles.firstObject;
-        [self updateKeyboardFocusVisual];
-        return YES;
-    }
-    if (kc == 119) { // End
-        self.focusedTile = tiles.lastObject;
+    BOOL previous = isBottom ? kc == 123 : kc == 126;
+    BOOL next = isBottom ? kc == 124 : kc == 125;
+    BOOL tab = kc == 48 && !(mods & (NSEventModifierFlagControl | NSEventModifierFlagCommand | NSEventModifierFlagOption));
+    if (previous || next || tab || kc == 115 || kc == 119) {
+        self.typeAhead = nil;
+        if (kc == 115 || kc == 119) {
+            self.focusedTile = kc == 115 ? tiles.firstObject : tiles.lastObject;
+        } else {
+            BOOL reverse = tab ? (mods & NSEventModifierFlagShift) != 0 : previous;
+            if (!tab && isBottom && NSApp.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft) {
+                reverse = !reverse;
+            }
+            NSUInteger step = reverse ? tiles.count - 1 : 1;
+            for (NSUInteger i = 0; i < tiles.count; ++i) {
+                idx = (idx + step) % tiles.count;
+                if ((mods & NSEventModifierFlagOption) && !tiles[idx].running) continue;
+                self.focusedTile = tiles[idx];
+                break;
+            }
+        }
         [self updateKeyboardFocusVisual];
         return YES;
     }
@@ -1161,7 +1199,36 @@
         [self.actions performPrimaryActionForTile:t modifierFlags:mods];
         return YES;
     }
-    return NO;
+    if (mods & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)) return NO;
+    NSString *key = event.charactersIgnoringModifiers;
+    if (event.timestamp - self.lastTypeTime > 0.85) self.typeAhead = nil;
+    NSString *prefix = self.typeAhead ?: @"";
+    if (kc == 51) {
+        if (!prefix.length) return NO;
+        NSRange last = [prefix rangeOfComposedCharacterSequenceAtIndex:prefix.length - 1];
+        prefix = [prefix substringToIndex:last.location];
+    } else if (key.length && [key rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet].location != NSNotFound) {
+        // A repeated initial cycles through matches, e.g. Safari → Settings.
+        if ([prefix caseInsensitiveCompare:key] != NSOrderedSame) {
+            prefix = [prefix stringByAppendingString:key];
+        }
+    } else {
+        return NO;
+    }
+    self.lastTypeTime = event.timestamp;
+    self.typeAhead = prefix;
+    if (!prefix.length) return YES;
+    BOOL cycle = kc != 51 && [prefix caseInsensitiveCompare:key] == NSOrderedSame;
+    for (NSUInteger i = 0; i < tiles.count; ++i) {
+        DKTile *candidate = tiles[(idx + i + (cycle ? 1 : 0)) % tiles.count];
+        if ([candidate.label rangeOfString:prefix options:NSAnchoredSearch | NSCaseInsensitiveSearch |
+                                                  NSDiacriticInsensitiveSearch | NSWidthInsensitiveSearch].location != NSNotFound) {
+            self.focusedTile = candidate;
+            [self updateKeyboardFocusVisual];
+            break;
+        }
+    }
+    return YES;
 }
 
 @end

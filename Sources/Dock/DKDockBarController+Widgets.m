@@ -643,7 +643,8 @@
 - (void)handleGlobalMouseMoved:(NSPoint)screenPt {
     // Always sync click-through FIRST (even while magnification is frozen for Fan Stack / Hover Preview!)
     // so transparent regions above/beside the Dock NEVER block clicks in Qishui, Safari, or other apps.
-    [self syncDockWindowMouseCaptureForScreenPoint:screenPt];
+    NSRect interactiveRect = [self dockInteractiveScreenRect];
+    [self syncDockWindowMouseCaptureForScreenPoint:screenPt hitRect:interactiveRect];
     if (self.appGroupController.isExpanded) {
         [self.appGroupController updateRadialMousePassthroughAtScreenPoint:screenPt];
     }
@@ -732,7 +733,6 @@
         self.roamCandidateScreen = nil;
     }
 
-    NSRect interactiveRect = [self dockInteractiveScreenRect];
     BOOL inPreviewBridge = [self.windowPreviewController containsOrBridgesScreenPoint:screenPt];
     BOOL inStackBridge = [self.stackController containsOrBridgesScreenPoint:screenPt];
     BOOL inCalendarBridge = [self.calendarPeekController containsOrBridgesScreenPoint:screenPt];

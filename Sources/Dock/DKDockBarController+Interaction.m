@@ -130,7 +130,9 @@
         return;
     }
     if (self.dontAcceptMouseEnterExit && self.keyboardFocusActive) {
-        if (hypot(screenPt.x - self.lastScreenMouse.x, screenPt.y - self.lastScreenMouse.y) < 12.0) {
+        // The global monitor already wrote this event into lastScreenMouse.
+        NSPoint start = self.pointerAtKeyboardFocus;
+        if (hypot(screenPt.x - start.x, screenPt.y - start.y) < 12.0) {
             return;
         }
         [self clearKeyboardFocus];
@@ -294,7 +296,8 @@
         }
 
         DKTile *labelTile = (hit && hit.kind != DKTileKindSeparator && hit.kind != DKTileKindRecentSeparator && hit.kind != DKTileKindSpacer) ? hit : nil;
-        if (labelTile != self.hoveredTile) {
+        BOOL tileChanged = (labelTile != self.hoveredTile);
+        if (tileChanged) {
             self.hoveredTile = labelTile;
             [self.hoverPreviewDwellTimer invalidate];
             self.hoverPreviewDwellTimer = nil;
@@ -391,7 +394,13 @@
                 }
             }
         }
-        [self relayoutImmediate];
+        // Keep entry/tooltip changes immediate. Coalesce high-rate mouse
+        // samples within a tile to the next display frame, using the last point.
+        if (!tileChanged && labelTile && self.displayLink && !self.systemAsleepOrLocked) {
+            [self wakeupAnimationLoop];
+        } else {
+            [self relayoutImmediate];
+        }
     } else if (self.pointerInsideDock) {
         [self dockViewMouseExited];
     }
@@ -402,6 +411,7 @@
     [self syncDockWindowMouseCaptureForScreenPoint:NSEvent.mouseLocation];
     if (self.isMagnificationFrozen || self.draggedTile || self.draggedWidgetPill != DKDraggedWidgetPillNone || self.draggingSeparatorResize) return;
     self.pointerInsideDock = NO;
+    if (self.reflectionLayer && !self.reflectionLayer.hidden) [self wakeupAnimationLoop];
     self.pointerInsideMessagesPill = NO;
     self.pointerInsideCalendarPill = NO;
     self.calendarPillLayer.hovered = NO;
@@ -513,6 +523,7 @@
 }
 
 - (void)dockViewMouseDown:(NSEvent *)event {
+    if (self.keyboardFocusActive) [self clearKeyboardFocus];
     [self cancelLongPressMenuTimer];
     self.longPressMenuOpened = NO;
     self.mouseDownEvent = nil;
@@ -608,6 +619,7 @@
     }
 
     self.pressedTile = hit;
+    if (self.model.preferences.glassRipple) [self wakeupAnimationLoop];
     self.mouseDownEvent = event;
     [self cancelHoverOverlayTimers];
     if (self.windowPreviewController.isVisible) {
@@ -1405,7 +1417,7 @@
     NSPoint localPt = [self.dockWindow convertPointFromScreen:screenPt];
     BOOL isHoriz = (prefs.orientation == DKOrientationBottom);
     CGFloat pointerPrimary = isHoriz ? localPt.x : localPt.y;
-    BOOL primaryInc = (self.lastSteadyTileCenters.count == count) ? self.lastSteadyPrimaryIncreasing : isHoriz;
+    BOOL primaryInc = (self.lastSteadyTileCenters.length == count * sizeof(CGFloat)) ? self.lastSteadyPrimaryIncreasing : isHoriz;
     CGFloat effTile = MAX(24.0, (CGFloat)self.lastLayout.tileSize);
     CGFloat hyst = MAX(5.0, effTile * 0.14);
 
@@ -1428,11 +1440,11 @@
     if (curIdx > count) curIdx = count;
 
     // Directional steady-state crossing with hysteresis (zero ping-pong even for 3-4 unit wide pills!)
-    NSArray<NSNumber *> *steady = (self.lastSteadyTileCenters.count == count) ? self.lastSteadyTileCenters : nil;
+    const CGFloat *steady = (self.lastSteadyTileCenters.length == count * sizeof(CGFloat)) ? self.lastSteadyTileCenters.bytes : NULL;
     NSUInteger targetIdx = curIdx;
     // Advance forward past tiles at index >= curIdx
     for (NSUInteger j = curIdx; j < count; ++j) {
-        CGFloat mid = steady ? steady[j].doubleValue : (isHoriz ? CGRectGetMidX(tiles[j].currentFrame) : CGRectGetMidY(tiles[j].currentFrame));
+        CGFloat mid = steady ? steady[j] : (isHoriz ? CGRectGetMidX(tiles[j].currentFrame) : CGRectGetMidY(tiles[j].currentFrame));
         if (mid < -1e8) {
             continue; // skip suppressed tile slot
         }
@@ -1446,7 +1458,7 @@
     // Retreat backward past tiles at index < curIdx (only if we didn't advance forward)
     if (targetIdx == curIdx && curIdx > 1) {
         for (NSInteger j = (NSInteger)curIdx - 1; j >= 1; --j) {
-            CGFloat mid = steady ? steady[(NSUInteger)j].doubleValue : (isHoriz ? CGRectGetMidX(tiles[(NSUInteger)j].currentFrame) : CGRectGetMidY(tiles[(NSUInteger)j].currentFrame));
+            CGFloat mid = steady ? steady[j] : (isHoriz ? CGRectGetMidX(tiles[(NSUInteger)j].currentFrame) : CGRectGetMidY(tiles[(NSUInteger)j].currentFrame));
             if (mid < -1e8) {
                 continue;
             }
@@ -1776,18 +1788,20 @@
                     if (curIdx != NSNotFound && minIdx <= maxIdx && maxIdx < count && curIdx >= minIdx && curIdx <= maxIdx) {
                         BOOL isHoriz = (self.model.preferences.orientation == DKOrientationBottom);
                         CGFloat pointerPrimary = isHoriz ? localPt.x : localPt.y;
-                        BOOL primaryInc = (self.lastSteadyTileCenters.count == count) ? self.lastSteadyPrimaryIncreasing : isHoriz;
+                        BOOL primaryInc = (self.lastSteadyTileCenters.length == count * sizeof(CGFloat)) ? self.lastSteadyPrimaryIncreasing : isHoriz;
                         CGFloat effTile = MAX(24.0, (CGFloat)self.lastLayout.tileSize);
                         CGFloat hyst = MAX(5.0, effTile * 0.14);
 
-                        CGFloat *centers = (CGFloat *)calloc(count, sizeof(CGFloat));
-                        if (centers) {
-                            BOOL useSteady = (self.lastSteadyTileCenters.count == count);
-                            for (NSUInteger i = 0; i < count; ++i) {
-                                centers[i] = useSteady
-                                    ? self.lastSteadyTileCenters[i].doubleValue
-                                    : (isHoriz ? CGRectGetMidX(tiles[i].currentFrame) : CGRectGetMidY(tiles[i].currentFrame));
+                        const CGFloat *centers = self.lastSteadyTileCenters.bytes;
+                        CGFloat *fallback = NULL;
+                        if (self.lastSteadyTileCenters.length != count * sizeof(CGFloat)) {
+                            fallback = calloc(count, sizeof(*fallback));
+                            for (NSUInteger i = 0; fallback && i < count; ++i) {
+                                fallback[i] = isHoriz ? CGRectGetMidX(tiles[i].currentFrame) : CGRectGetMidY(tiles[i].currentFrame);
                             }
+                            centers = fallback;
+                        }
+                        if (centers) {
                             NSUInteger targetIdx = [DKDockBarController steadyDragReorderTargetIndexForCurrentIndex:curIdx
                                                                                                       pointerPrimary:pointerPrimary
                                                                                                          slotCenters:centers
@@ -1796,7 +1810,7 @@
                                                                                                             maxIndex:maxIdx
                                                                                                           hysteresis:hyst
                                                                                                    primaryIncreasing:primaryInc];
-                            free(centers);
+                            free(fallback);
                             if (targetIdx != curIdx) {
                                 [self.model moveTile:self.draggedTile toOverallIndex:targetIdx];
                             }
@@ -1988,6 +2002,7 @@
 
     if (pressed) {
         [pressed.layer setPressedDimmed:NO animated:YES];
+        if (self.reflectionLayer) [self wakeupAnimationLoop];
         if (pressed.identifier) self.iconGlassViews[pressed.identifier].appIconPressed = NO;
         if (self.model.preferences.enablePressScale) {
             [pressed endPressScaleAtMs:CACurrentMediaTime() * 1000.0];
@@ -2132,6 +2147,7 @@
 }
 
 - (void)dockViewRightMouseDown:(NSEvent *)event {
+    if (self.keyboardFocusActive) [self clearKeyboardFocus];
     [self cancelLongPressMenuTimer];
     NSPoint localPt = event.locationInWindow;
     NSPoint screenPt = [self.dockWindow convertPointToScreen:localPt];

@@ -11,7 +11,12 @@
 
 #pragma mark - DKIndicatorLayer
 
-@implementation DKIndicatorLayer
+@implementation DKIndicatorLayer {
+    BOOL _wasFrontmost;
+    BOOL _wasDark;
+    BOOL _wasExtended;
+    DKOrientation _lastEdge;
+}
 
 - (instancetype)init {
     self = [super init];
@@ -28,16 +33,40 @@
 }
 
 - (void)updateIndicatorForTileSize:(float)tileSize darkAppearance:(BOOL)dark activeFrontmost:(BOOL)activeFrontmost {
-    // Exact 0x10000ab48 threshold at 33.0f
-    self.tier = DKIndicatorTierForSize(tileSize);
-    CGFloat dot = (self.tier == DKIndicatorTierNormal) ? 4.0 : 3.0;
-    self.bounds = CGRectMake(0, 0, dot, dot);
-    self.cornerRadius = dot * 0.5;
-    if (dark) {
-        self.backgroundColor = [NSColor colorWithWhite:1.0 alpha:(activeFrontmost ? 0.96 : 0.48)].CGColor;
+    [self updateIndicatorForTileSize:tileSize darkAppearance:dark activeFrontmost:activeFrontmost
+                        orientation:DKOrientationBottom glassRipple:NO];
+}
+
+- (void)updateIndicatorForTileSize:(float)tileSize darkAppearance:(BOOL)dark activeFrontmost:(BOOL)active
+                      orientation:(DKOrientation)edge glassRipple:(BOOL)ripple {
+    DKIndicatorTier tier = DKIndicatorTierForSize(tileSize);
+    BOOL extended = ripple && active;
+    if (_tier == tier && _wasDark == dark && _wasFrontmost == active &&
+        _wasExtended == extended && _lastEdge == edge) return;
+
+    CGFloat dot = tier == DKIndicatorTierNormal ? 4.0 : 3.0;
+    CGFloat length = extended ? dot * 2.75 : dot;
+    CGSize size = edge == DKOrientationBottom ? CGSizeMake(length, dot) : CGSizeMake(dot, length);
+    if (ripple && _tier == tier && _lastEdge == edge && _wasExtended != extended) {
+        // Animate only the long axis so the end caps stay round, even on reversal.
+        CABasicAnimation *stretch = [CABasicAnimation animationWithKeyPath:@"bounds.size"];
+        stretch.fromValue = [NSValue valueWithSize:(self.presentationLayer ?: self).bounds.size];
+        stretch.toValue = [NSValue valueWithSize:size];
+        stretch.duration = 0.18;
+        stretch.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.18 :0.85 :0.24 :1];
+        [self addAnimation:stretch forKey:@"dkActiveIndicator"];
     } else {
-        self.backgroundColor = [NSColor colorWithWhite:0.08 alpha:(activeFrontmost ? 0.88 : 0.44)].CGColor;
+        [self removeAnimationForKey:@"dkActiveIndicator"];
     }
+    self.bounds = (CGRect){CGPointZero, size};
+    self.cornerRadius = dot * 0.5;
+    self.backgroundColor = [NSColor colorWithWhite:dark ? 1.0 : 0.08
+                                             alpha:dark ? (active ? 0.96 : 0.48) : (active ? 0.88 : 0.44)].CGColor;
+    _tier = tier;
+    _wasDark = dark;
+    _wasFrontmost = active;
+    _wasExtended = extended;
+    _lastEdge = edge;
 }
 
 @end
@@ -49,7 +78,9 @@
 @property (nonatomic, strong) CALayer *fillLayer;
 @end
 
-@implementation DKProgressLayer
+@implementation DKProgressLayer {
+    BOOL _trackDark;
+}
 
 - (instancetype)init {
     self = [super init];
@@ -72,12 +103,15 @@
 }
 
 - (void)setProgress:(float)progress {
+    if (_progress == progress && (progress >= 0 || self.hidden)) return;
     _progress = progress;
     self.hidden = (progress < 0.0f && progress != -2.0f) || progress < -1.5f;
     [self setNeedsLayout];
 }
 
 - (void)updateAppearanceDark:(BOOL)dark {
+    if (_trackDark == dark && self.trackLayer.backgroundColor) return;
+    _trackDark = dark;
     if (dark) {
         self.trackLayer.backgroundColor = [NSColor colorWithWhite:0.10 alpha:0.72].CGColor;
         self.trackLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.25].CGColor;
@@ -115,10 +149,17 @@
 #pragma mark - DKStatusLabelLayer
 
 @interface DKStatusLabelLayer ()
+@property (nonatomic, assign) BOOL rollsCounts;
 @property (nonatomic, strong) CATextLayer *textLayer;
 @end
 
-@implementation DKStatusLabelLayer
+@implementation DKStatusLabelLayer {
+    CGFloat _measuredHeight;
+    BOOL _hasAppearance;
+    DKIconAppearanceStyle _style;
+    NSColor *_tint;
+    BOOL _dark, _highContrast, _reduceTransparency;
+}
 
 + (NSColor *)badgeBackgroundColorForStyle:(DKIconAppearanceStyle)style
                                 tintColor:(nullable NSColor *)tintColor
@@ -206,6 +247,14 @@
                   darkAppearance:(BOOL)dark
                     highContrast:(BOOL)highContrast
               reduceTransparency:(BOOL)reduceTransparency {
+    if (_hasAppearance && _style == style && (_tint == tintColor || [_tint isEqual:tintColor]) &&
+        _dark == dark && _highContrast == highContrast && _reduceTransparency == reduceTransparency) return;
+    _hasAppearance = YES;
+    _style = style;
+    _tint = tintColor;
+    _dark = dark;
+    _highContrast = highContrast;
+    _reduceTransparency = reduceTransparency;
     NSColor *textColor = NSColor.whiteColor;
     NSColor *bgColor = [DKStatusLabelLayer badgeBackgroundColorForStyle:style
                                                               tintColor:tintColor
@@ -218,6 +267,19 @@
 }
 
 - (void)setText:(nullable NSString *)text {
+    if (_text == text || [_text isEqualToString:text]) return;
+    // Core Animation stores CATransition under its reserved "transition" key.
+    [self.textLayer removeAnimationForKey:@"transition"];
+    if (self.rollsCounts && _text.integerValue > 0 && text.integerValue > 0 &&
+        _text.integerValue != text.integerValue && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        CATransition *roll = [CATransition animation];
+        roll.type = kCATransitionPush;
+        roll.subtype = text.integerValue > _text.integerValue ? kCATransitionFromBottom : kCATransitionFromTop;
+        roll.duration = 0.16;
+        roll.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        [self.textLayer addAnimation:roll forKey:@"transition"];
+    }
+    _measuredHeight = 0;
     _text = [text copy];
     self.hidden = (text.length == 0);
     self.textLayer.string = text ?: @"";
@@ -226,6 +288,8 @@
 - (void)layoutForTileSize:(CGFloat)tileSize scale:(CGFloat)scale {
     if (self.hidden || self.text.length == 0) return;
     CGFloat h = MAX(14.0, round(tileSize * 0.30));
+    if (_measuredHeight == h && self.contentsScale == scale) return;
+    _measuredHeight = h;
     CGFloat fontSize = MAX(9.5, round(h * 0.64));
     NSFont *font = [NSFont systemFontOfSize:fontSize weight:NSFontWeightMedium];
     NSSize textSz = [self.text sizeWithAttributes:@{ NSFontAttributeName: font }];
@@ -249,7 +313,22 @@
 @property (nonatomic, strong) CALayer *mergeHaloLayer;
 @end
 
-@implementation DKTileLayer
+@implementation DKTileLayer {
+    CAShapeLayer *_springOutline;
+    BOOL _hasPressTransform;
+    CGFloat _lastIconInset;
+}
+
+- (void)setGlassRipple:(BOOL)glassRipple {
+    if (_glassRipple == glassRipple) return;
+    _glassRipple = glassRipple;
+    _statusLabelLayer.rollsCounts = glassRipple;
+    if (!glassRipple) {
+        [self clearSpringLoadProgress];
+        [_statusLabelLayer.textLayer removeAnimationForKey:@"transition"];
+        [_indicatorLayer removeAnimationForKey:@"dkActiveIndicator"];
+    }
+}
 
 - (instancetype)init {
     self = [super init];
@@ -275,6 +354,7 @@
         [self addSublayer:_contentLayer];
 
         _mergeHaloLayer = [CALayer layer];
+        _mergeHaloLayer.actions = @{@"hidden": NSNull.null, @"opacity": NSNull.null};
         _mergeHaloLayer.hidden = YES;
         _mergeHaloLayer.opacity = 0.0f;
         _mergeHaloLayer.cornerCurve = kCACornerCurveContinuous;
@@ -297,6 +377,7 @@
             @"position": NSNull.null,
             @"frame": NSNull.null,
             @"contents": NSNull.null,
+            @"transform": NSNull.null,
             @"opacity": NSNull.null,
         };
         [_contentLayer addSublayer:_imageLayer];
@@ -325,6 +406,44 @@
     return self;
 }
 
+- (void)layoutSpringOutline {
+    // The halo border is painted above its children. Inset the stroke to
+    // leave the full countdown visible without changing the target bounds.
+    CGFloat inset = _mergeHaloLayer.borderWidth + _springOutline.lineWidth * 0.5;
+    CGRect rect = CGRectInset(_mergeHaloLayer.bounds, inset, inset);
+    if (CGRectIsEmpty(rect)) return;
+    CGFloat r = MAX(0, MIN(_mergeHaloLayer.cornerRadius - inset, MIN(rect.size.width, rect.size.height) * 0.5));
+    CGPathRef path = CGPathCreateWithRoundedRect(rect, r, r, NULL);
+    _springOutline.frame = _mergeHaloLayer.bounds;
+    _springOutline.contentsScale = _mergeHaloLayer.contentsScale;
+    _springOutline.path = path;
+    CGPathRelease(path);
+}
+
+- (void)showSpringLoadProgressForDuration:(NSTimeInterval)duration {
+    if (!self.glassRipple || duration <= 0 || _springOutline) return;
+    _springOutline = [CAShapeLayer layer];
+    _springOutline.name = @"Spring load countdown";
+    _springOutline.fillColor = nil;
+    _springOutline.strokeColor = NSColor.controlAccentColor.CGColor;
+    _springOutline.lineWidth = 2;
+    _springOutline.lineCap = kCALineCapRound;
+    _springOutline.actions = @{@"path": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null};
+    [_mergeHaloLayer addSublayer:_springOutline];
+    [self layoutSpringOutline];
+    CABasicAnimation *draw = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+    draw.fromValue = @0;
+    draw.toValue = @1;
+    draw.duration = duration;
+    draw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    [_springOutline addAnimation:draw forKey:@"dkSpringLoad"];
+}
+
+- (void)clearSpringLoadProgress {
+    [_springOutline removeFromSuperlayer];
+    _springOutline = nil;
+}
+
 - (void)setIconImage:(nullable NSImage *)image {
     if (!image) {
         self.imageLayer.contents = nil;
@@ -350,9 +469,11 @@
 - (void)setPressScale:(CGFloat)scale liftFraction:(CGFloat)liftFraction orientation:(DKOrientation)orientation {
     // Exact 0x10007faf0: CATransform3DConcat(Scale(s, s, 1), Translation(tx, ty, 0))
     if (fabs(scale - 1.0) < 1e-4 && fabs(liftFraction) < 1e-4) {
-        self.contentLayer.sublayerTransform = CATransform3DIdentity;
+        if (_hasPressTransform) self.contentLayer.sublayerTransform = CATransform3DIdentity;
+        _hasPressTransform = NO;
         return;
     }
+    _hasPressTransform = YES;
     CGRect b = self.bounds;
     CGFloat tx = 0.0, ty = 0.0;
     if (orientation == DKOrientationBottom) {
@@ -453,7 +574,7 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
     }
     if (!reduceMotion) {
         CASpringAnimation *sc = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
-        sc.fromValue = @(mergeTargetHighlighted ? 1.0 : 1.12);
+        sc.fromValue = @((self.imageLayer.presentationLayer ?: self.imageLayer).transform.m11);
         sc.toValue = @(mergeTargetHighlighted ? 1.12 : 1.0);
         sc.stiffness = 380.0;
         sc.damping = 24.0;
@@ -465,18 +586,19 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
         [self.imageLayer addAnimation:sc forKey:@"dkMergeScale"];
 
         CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        op.fromValue = @(self.mergeHaloLayer.opacity);
+        op.fromValue = @((self.mergeHaloLayer.presentationLayer ?: self.mergeHaloLayer).opacity);
         op.toValue = @(mergeTargetHighlighted ? 1.0 : 0.0);
         op.duration = 0.16;
         self.mergeHaloLayer.opacity = mergeTargetHighlighted ? 1.0f : 0.0f;
         [self.mergeHaloLayer addAnimation:op forKey:@"dkMergeHaloOp"];
     } else {
+        [self.imageLayer removeAnimationForKey:@"dkMergeScale"];
+        [self.mergeHaloLayer removeAnimationForKey:@"dkMergeHaloOp"];
         self.imageLayer.transform = mergeTargetHighlighted ? CATransform3DMakeScale(1.08, 1.08, 1.0) : CATransform3DIdentity;
         self.mergeHaloLayer.opacity = mergeTargetHighlighted ? 1.0f : 0.0f;
     }
-    if (!mergeTargetHighlighted) {
-        self.mergeHaloLayer.hidden = YES;
-    }
+    // During the fade-out, opacity alone hides the halo once the animation ends.
+    if (!mergeTargetHighlighted && reduceMotion) self.mergeHaloLayer.hidden = YES;
 }
 
 - (void)layoutForTileRect:(CGRect)rect
@@ -487,7 +609,7 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
                     scale:(CGFloat)scale {
     self.orientation = orientation;
     self.contentsScale = scale;
-    self.frame = rect;
+    if (!CGRectEqualToRect(self.frame, rect)) self.frame = rect;
 
     if (self.isSeparator) {
         self.contentLayer.hidden = YES;
@@ -530,24 +652,32 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
 
     self.contentLayer.hidden = NO;
     CGRect localBounds = CGRectMake(0, 0, rect.size.width, rect.size.height);
-    self.contentLayer.frame = localBounds;
-
     CGFloat iconInset = MIN(inset, MIN(rect.size.width, rect.size.height) * 0.15);
     CGRect iconRect = CGRectInset(localBounds, iconInset, iconInset);
-    self.imageLayer.contentsScale = scale;
-    self.imageLayer.frame = iconRect;
-    CGRect haloRect = CGRectInset(iconRect, -4.0, -4.0);
-    self.mergeHaloLayer.frame = haloRect;
-    self.mergeHaloLayer.cornerRadius = round(MIN(haloRect.size.width, haloRect.size.height) * 0.25);
-    self.mergeHaloLayer.contentsScale = scale;
+    if (!CGSizeEqualToSize(self.contentLayer.bounds.size, rect.size) ||
+        _lastIconInset != iconInset || self.imageLayer.contentsScale != scale) {
+        _lastIconInset = iconInset;
+        self.contentLayer.frame = localBounds;
+        self.imageLayer.contentsScale = scale;
+        // Never set frame on a scaled merge target. It would cancel its zoom.
+        self.imageLayer.bounds = (CGRect){CGPointZero, iconRect.size};
+        self.imageLayer.position = CGPointMake(CGRectGetMidX(iconRect), CGRectGetMidY(iconRect));
+        CGRect haloRect = CGRectInset(iconRect, -4.0, -4.0);
+        self.mergeHaloLayer.frame = haloRect;
+        self.mergeHaloLayer.cornerRadius = round(MIN(haloRect.size.width, haloRect.size.height) * 0.25);
+        self.mergeHaloLayer.contentsScale = scale;
+        if (_springOutline) [self layoutSpringOutline];
+    }
 
     // Running process indicator dot centered neatly inside the floor's bottom/side margin
     // (distanceBottom is 7pt for <=47pt tiles, 10pt for >47pt tiles; keep dot well clear of the glass border)
     self.indicatorLayer.hidden = !self.showsIndicator;
     if (self.showsIndicator) {
-        [self.indicatorLayer updateIndicatorForTileSize:baseTileSize darkAppearance:dark activeFrontmost:self.activeFrontmost];
+        [self.indicatorLayer updateIndicatorForTileSize:baseTileSize darkAppearance:dark activeFrontmost:self.activeFrontmost
+                                           orientation:orientation glassRipple:self.glassRipple];
         self.indicatorLayer.contentsScale = scale;
         CGFloat dotOffset = (baseTileSize > 127.0f) ? 4.0 : ((baseTileSize > 47.0f) ? 3.5 : 2.0);
+        dotOffset += self.indicatorLift;
         if (orientation == DKOrientationBottom) {
             self.indicatorLayer.position = CGPointMake(rect.size.width * 0.5, -dotOffset);
         } else if (orientation == DKOrientationLeft) {
@@ -564,8 +694,11 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
         CGFloat ph = MAX(4.0, round(iconRect.size.height * 0.11));
         CGFloat px = iconRect.origin.x + (iconRect.size.width - pw) * 0.5;
         CGFloat py = iconRect.origin.y + iconRect.size.height * 0.08;
-        self.progressLayer.frame = CGRectMake(px, py, pw, ph);
-        [self.progressLayer setNeedsLayout];
+        CGRect progressRect = CGRectMake(px, py, pw, ph);
+        if (!CGRectEqualToRect(self.progressLayer.frame, progressRect)) {
+            self.progressLayer.frame = progressRect;
+            [self.progressLayer setNeedsLayout];
+        }
     }
 
     // Status label badge at top-right corner of icon (adapts to IconAppearance + Accessibility)

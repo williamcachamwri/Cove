@@ -1,5 +1,6 @@
 #import "DKWindowPreviewController.h"
 #import "DKGenieOverlayController.h"
+#import "DKGlassFloorView.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
@@ -119,17 +120,91 @@ static NSDictionary<NSNumber *, NSString *> *DKPreviewSpaceBadgesForWindowIDs(NS
     return badges;
 }
 
-#pragma mark - Horizontal ScrollView (Hidden Scrollers + Vertical-to-Horizontal Wheel)
+#pragma mark - Horizontal ScrollView (Hidden Scrollers + Vertical-to-Horizontal Wheel + Edge Fade)
 
 @interface DKPreviewHorizontalScrollView : NSScrollView
+@property (nonatomic, strong) CAGradientLayer *edgeFadeMask;
+@property (nonatomic, assign) BOOL fadeLeft;
+@property (nonatomic, assign) BOOL fadeRight;
+- (void)updateEdgeFadeMask;
 @end
 
 @implementation DKPreviewHorizontalScrollView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        _edgeFadeMask = [CAGradientLayer layer];
+        _edgeFadeMask.startPoint = CGPointMake(0.0, 0.5);
+        _edgeFadeMask.endPoint = CGPointMake(1.0, 0.5);
+        _edgeFadeMask.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null, @"frame": NSNull.null, @"locations": NSNull.null, @"colors": NSNull.null };
+        self.contentView.postsBoundsChangedNotifications = YES;
+        [NSNotificationCenter.defaultCenter addObserver:self
+                                               selector:@selector(clipBoundsDidChange:)
+                                                   name:NSViewBoundsDidChangeNotification
+                                                 object:self.contentView];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)clipBoundsDidChange:(NSNotification *)note {
+    (void)note;
+    [self updateEdgeFadeMask];
+}
+
+- (void)layout {
+    [super layout];
+    [self updateEdgeFadeMask];
+}
+
+- (void)updateEdgeFadeMask {
+    NSClipView *clip = self.contentView;
+    NSView *doc = self.documentView;
+    if (!clip || !doc || self.bounds.size.width < 12.0) return;
+
+    CGFloat maxX = MAX(0.0, doc.frame.size.width - clip.bounds.size.width);
+    if (maxX <= 1.0) {
+        if (self.layer.mask != nil) self.layer.mask = nil;
+        return;
+    }
+
+    CGFloat curX = clip.bounds.origin.x;
+    BOOL needLeft = (curX > 2.0);
+    BOOL needRight = (curX < maxX - 2.0);
+    CGFloat fadeFrac = MIN(0.12, 18.0 / MAX(1.0, self.bounds.size.width));
+
+    self.edgeFadeMask.frame = self.bounds;
+    if (!needLeft && !needRight) {
+        if (self.layer.mask != nil) self.layer.mask = nil;
+        return;
+    }
+    CGColorRef clearC = [NSColor colorWithWhite:1.0 alpha:0.0].CGColor;
+    CGColorRef solidC = [NSColor colorWithWhite:1.0 alpha:1.0].CGColor;
+    if (needLeft && needRight) {
+        self.edgeFadeMask.colors = @[(__bridge id)clearC, (__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
+        self.edgeFadeMask.locations = @[@0.0, @(fadeFrac), @(1.0 - fadeFrac), @1.0];
+    } else if (needLeft) {
+        self.edgeFadeMask.colors = @[(__bridge id)clearC, (__bridge id)solidC, (__bridge id)solidC];
+        self.edgeFadeMask.locations = @[@0.0, @(fadeFrac), @1.0];
+    } else {
+        self.edgeFadeMask.colors = @[(__bridge id)solidC, (__bridge id)solidC, (__bridge id)clearC];
+        self.edgeFadeMask.locations = @[@0.0, @(1.0 - fadeFrac), @1.0];
+    }
+    if (self.layer.mask != self.edgeFadeMask) {
+        self.layer.mask = self.edgeFadeMask;
+    }
+}
 
 - (void)scrollWheel:(NSEvent *)event {
     if (event.hasPreciseScrollingDeltas) {
         if (fabs(event.scrollingDeltaX) >= fabs(event.scrollingDeltaY)) {
             [super scrollWheel:event];
+            [self updateEdgeFadeMask];
             return;
         }
         CGFloat dy = event.scrollingDeltaY;
@@ -142,6 +217,7 @@ static NSDictionary<NSNumber *, NSString *> *DKPreviewSpaceBadgesForWindowIDs(NS
                 pt.x = MAX(0.0, MIN(maxX, pt.x - dy));
                 [clip scrollToPoint:pt];
                 [self reflectScrolledClipView:clip];
+                [self updateEdgeFadeMask];
                 return;
             }
         }
@@ -154,10 +230,12 @@ static NSDictionary<NSNumber *, NSString *> *DKPreviewSpaceBadgesForWindowIDs(NS
             pt.x = MAX(0.0, MIN(maxX, pt.x - event.deltaY * 24.0));
             [clip scrollToPoint:pt];
             [self reflectScrolledClipView:clip];
+            [self updateEdgeFadeMask];
             return;
         }
     }
     [super scrollWheel:event];
+    [self updateEdgeFadeMask];
 }
 
 @end
@@ -190,43 +268,12 @@ static NSImage *DKPreviewDownscaleCGImage(CGImageRef src, CGFloat maxPxW, CGFloa
     return img;
 }
 
-static NSImage *DKPreviewFallbackWindowCardImage(NSImage * _Nullable appIcon, NSSize sz, BOOL dark) {
-    NSImage *img = [NSImage imageWithSize:sz flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
-        NSGradient *grad = dark
-            ? [[NSGradient alloc] initWithStartingColor:[NSColor colorWithCalibratedWhite:0.17 alpha:1.0]
-                                            endingColor:[NSColor colorWithCalibratedWhite:0.11 alpha:1.0]]
-            : [[NSGradient alloc] initWithStartingColor:[NSColor colorWithCalibratedWhite:0.98 alpha:1.0]
-                                            endingColor:[NSColor colorWithCalibratedWhite:0.91 alpha:1.0]];
-        [grad drawInRect:dstRect angle:270.0];
+static const CGFloat DKPreviewHeight = 140;
+static const CGFloat DKPreviewInset = 5;
+static const CGFloat DKPreviewRadius = 9;
 
-        NSRect barRect = NSMakeRect(0, dstRect.size.height - 20.0, dstRect.size.width, 20.0);
-        [(dark ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.05] : [NSColor colorWithCalibratedWhite:0.0 alpha:0.04]) setFill];
-        NSRectFillUsingOperation(barRect, NSCompositingOperationSourceOver);
-
-        NSColor *dots[3] = {
-            [NSColor colorWithCalibratedRed:1.0 green:0.37 blue:0.34 alpha:0.80],
-            [NSColor colorWithCalibratedRed:1.0 green:0.74 blue:0.18 alpha:0.80],
-            [NSColor colorWithCalibratedRed:0.16 green:0.79 blue:0.25 alpha:0.80],
-        };
-        for (int i = 0; i < 3; ++i) {
-            [dots[i] setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(9.0 + i * 10.0, dstRect.size.height - 13.0, 6.0, 6.0)] fill];
-        }
-
-        if (appIcon) {
-            CGFloat icSz = 48.0;
-            NSRect icRect = NSMakeRect((dstRect.size.width - icSz) * 0.5,
-                                       (dstRect.size.height - 20.0 - icSz) * 0.5,
-                                       icSz, icSz);
-            [appIcon drawInRect:icRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:0.95];
-        }
-        return YES;
-    }];
-    return img;
-}
-
-static CGSize DKPreviewCardThumbnailSizeForInfo(DKPreviewWindowInfo *info) {
-    const CGFloat targetH = 140.0;
+static CGSize DKPreviewCardThumbnailSizeForInfo(DKPreviewWindowInfo *info, BOOL single) {
+    const CGFloat targetH = DKPreviewHeight;
     CGFloat aspect = 1.58; // classic MacBook 16:10 default
     if (info.thumbnail && info.thumbnail.size.width > 10.0 && info.thumbnail.size.height > 10.0) {
         aspect = info.thumbnail.size.width / info.thumbnail.size.height;
@@ -234,275 +281,220 @@ static CGSize DKPreviewCardThumbnailSizeForInfo(DKPreviewWindowInfo *info) {
         aspect = info.quartzBounds.size.width / info.quartzBounds.size.height;
     }
     CGFloat w = round(targetH * aspect);
-    w = MAX(172.0, MIN(264.0, w));
+    if (single && w > 264) return CGSizeMake(264, MAX(64, round(264 / aspect)));
+    w = MAX(96.0, MIN(264.0, w));
     return CGSizeMake(w, targetH);
 }
 
 @implementation DKPreviewWindowInfo
 @end
 
-#pragma mark - Sleek Corner Close Pill (macOS Crimson on Hover)
+#pragma mark - Window preview
 
-@interface DKPreviewCloseButton : NSView
-@property (nonatomic, assign) BOOL hovered;
-@property (nonatomic, copy, nullable) void (^onPress)(void);
-@property (nonatomic, strong) NSImageView *glyphView;
+// The Dock icon already identifies the app. Reserve a caption only when it
+// distinguishes windows or conveys information that the snapshot cannot.
+static BOOL DKNeedsCaption(DKPreviewWindowInfo *info) {
+    return info.minimized || info.spaceBadge.length ||
+        (info.title.length && ![info.title isEqualToString:info.appName]);
+}
+
+@interface DKPreviewClosePillButton : NSButton
+@property (nonatomic, assign) BOOL pointerHovering;
 @end
 
-@implementation DKPreviewCloseButton
+@implementation DKPreviewClosePillButton
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
     self = [super initWithFrame:frameRect];
     if (self) {
+        self.bordered = NO;
+        self.imagePosition = NSImageOnly;
         self.wantsLayer = YES;
         self.layer.cornerRadius = frameRect.size.height * 0.5;
         self.layer.borderWidth = 0.5;
         self.layer.shadowColor = NSColor.blackColor.CGColor;
-        self.layer.shadowOpacity = 0.35f;
-        self.layer.shadowRadius = 4.0;
+        self.layer.shadowOpacity = 0.28f;
+        self.layer.shadowRadius = 3.5;
         self.layer.shadowOffset = CGSizeMake(0.0, -1.0);
-
-        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:9.0 weight:NSFontWeightBold];
-        NSImage *xImg = [[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close Window"]
-                         imageWithSymbolConfiguration:cfg];
-        _glyphView = [[NSImageView alloc] initWithFrame:NSInsetRect(self.bounds, 4.5, 4.5)];
-        _glyphView.image = xImg;
-        _glyphView.imageScaling = NSImageScaleProportionallyDown;
-        _glyphView.contentTintColor = NSColor.whiteColor;
-        [self addSubview:_glyphView];
-
-        NSTrackingArea *ta = [[NSTrackingArea alloc] initWithRect:self.bounds
-                                                          options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
-                                                            owner:self
-                                                         userInfo:nil];
-        [self addTrackingArea:ta];
-        [self refreshStyle];
+        [self updateVisualStyle];
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
+            options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+            owner:self userInfo:nil]];
     }
     return self;
 }
 
-- (void)refreshStyle {
-    if (self.hovered) {
-        self.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:0.373 blue:0.341 alpha:0.98].CGColor; // authentic macOS #FF5F57
-        self.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.32].CGColor;
+- (void)updateVisualStyle {
+    if (self.pointerHovering) {
+        self.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:0.23 blue:0.19 alpha:0.94].CGColor;
+        self.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.30].CGColor;
     } else {
-        self.layer.backgroundColor = [NSColor colorWithWhite:0.08 alpha:0.72].CGColor;
-        self.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.24].CGColor;
+        self.layer.backgroundColor = [NSColor colorWithWhite:0.10 alpha:0.68].CGColor;
+        self.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
     }
 }
 
 - (void)mouseEntered:(NSEvent *)event {
     (void)event;
-    self.hovered = YES;
-    [self refreshStyle];
-    [NSCursor.pointingHandCursor set];
+    self.pointerHovering = YES;
+    [self updateVisualStyle];
 }
 
 - (void)mouseExited:(NSEvent *)event {
     (void)event;
-    self.hovered = NO;
-    [self refreshStyle];
-}
-
-- (void)mouseDown:(NSEvent *)event {
-    (void)event;
-    if (self.onPress) self.onPress();
+    self.pointerHovering = NO;
+    [self updateVisualStyle];
 }
 
 @end
 
-#pragma mark - Edge-to-Edge Retina Window Preview Item (Zero Nested Boxes)
-
 @interface DKPreviewCardView : NSView
 @property (nonatomic, strong) DKPreviewWindowInfo *info;
-@property (nonatomic, assign) BOOL dark;
-@property (nonatomic, assign) BOOL cardHovered;
-@property (nonatomic, assign) CGSize thumbSize;
-@property (nonatomic, strong) NSView *thumbShadowHost;
-@property (nonatomic, strong) NSView *thumbClipView;
 @property (nonatomic, strong) NSImageView *thumbImageView;
-@property (nonatomic, strong) NSImageView *appIconView;
-@property (nonatomic, strong) NSTextField *titleField;
-@property (nonatomic, strong, nullable) NSImageView *minimizedGlyphView;
-@property (nonatomic, strong) DKPreviewCloseButton *closeButton;
+@property (nonatomic, strong) CALayer *thumbRimLayer;
+@property (nonatomic, strong, nullable) NSTextField *captionField;
+@property (nonatomic, assign) NSRect snapshotFrame;
+@property (nonatomic, assign) BOOL darkAppearance;
+@property (nonatomic, assign) BOOL cardHovered;
+@property (nonatomic, strong) DKPreviewClosePillButton *closeButton;
 @property (nonatomic, copy, nullable) void (^onSelect)(DKPreviewWindowInfo *info);
 @property (nonatomic, copy, nullable) void (^onClose)(DKPreviewWindowInfo *info);
 @end
 
 @implementation DKPreviewCardView
 
-static const CGFloat kDKPreviewHeaderH   = 20.0;
-static const CGFloat kDKPreviewHeaderGap = 6.0;
-
-- (instancetype)initWithInfo:(DKPreviewWindowInfo *)info thumbSize:(CGSize)thumbSize dark:(BOOL)dark {
-    CGFloat totalW = thumbSize.width;
-    CGFloat totalH = thumbSize.height + kDKPreviewHeaderGap + kDKPreviewHeaderH;
-    self = [super initWithFrame:NSMakeRect(0, 0, totalW, totalH)];
-    if (self) {
-        _info = info;
-        _dark = dark;
-        _thumbSize = thumbSize;
-        self.wantsLayer = YES;
-        self.layer.masksToBounds = NO;
-
-        // Clean full-width minimal header directly above the thumbnail
-        CGFloat headerY = thumbSize.height + kDKPreviewHeaderGap;
-        _appIconView = [[NSImageView alloc] initWithFrame:NSMakeRect(2.0, headerY + 2.5, 15.0, 15.0)];
-        _appIconView.image = info.appIcon;
-        _appIconView.imageScaling = NSImageScaleProportionallyUpOrDown;
-        [self addSubview:_appIconView];
-
-        CGFloat rightReserve = info.minimized ? 20.0 : 4.0;
-        NSString *displayTitle = (info.title.length > 0) ? info.title : (info.appName ?: @"Window");
-        _titleField = [NSTextField labelWithString:displayTitle];
-        _titleField.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
-        _titleField.textColor = dark ? [NSColor colorWithWhite:0.96 alpha:0.94] : [NSColor colorWithWhite:0.10 alpha:0.92];
-        _titleField.lineBreakMode = NSLineBreakByTruncatingTail;
-        _titleField.maximumNumberOfLines = 1;
-        _titleField.frame = NSMakeRect(22.0, headerY + 1.5, MAX(40.0, totalW - 22.0 - rightReserve), 17.0);
-        [self addSubview:_titleField];
-
-        if (info.minimized) {
-            NSImageSymbolConfiguration *mcfg = [NSImageSymbolConfiguration configurationWithPointSize:10.0 weight:NSFontWeightSemibold];
-            NSImage *mImg = [[NSImage imageWithSystemSymbolName:@"arrow.down.right.and.arrow.up.left" accessibilityDescription:@"Minimized"]
-                             imageWithSymbolConfiguration:mcfg];
-            _minimizedGlyphView = [[NSImageView alloc] initWithFrame:NSMakeRect(totalW - 16.0, headerY + 3.0, 14.0, 14.0)];
-            _minimizedGlyphView.image = mImg;
-            _minimizedGlyphView.contentTintColor = dark
-                ? [NSColor colorWithWhite:0.86 alpha:0.65]
-                : [NSColor colorWithWhite:0.25 alpha:0.65];
-            [self addSubview:_minimizedGlyphView];
-        }
-
-        // Shadow host -> edge-to-edge clipped Retina window screenshot (ZERO gray well box!)
-        NSRect thumbRect = NSMakeRect(0.0, 0.0, thumbSize.width, thumbSize.height);
-        _thumbShadowHost = [[NSView alloc] initWithFrame:thumbRect];
-        _thumbShadowHost.wantsLayer = YES;
-        _thumbShadowHost.layer.masksToBounds = NO;
-        _thumbShadowHost.layer.shadowColor = NSColor.blackColor.CGColor;
-        _thumbShadowHost.layer.shadowOpacity = dark ? 0.42f : 0.22f;
-        _thumbShadowHost.layer.shadowRadius = 9.0;
-        _thumbShadowHost.layer.shadowOffset = CGSizeMake(0.0, -3.5);
-        [self addSubview:_thumbShadowHost];
-
-        _thumbClipView = [[NSView alloc] initWithFrame:_thumbShadowHost.bounds];
-        _thumbClipView.wantsLayer = YES;
-        _thumbClipView.layer.cornerRadius = 10.0;
-        _thumbClipView.layer.cornerCurve = kCACornerCurveContinuous;
-        _thumbClipView.layer.masksToBounds = YES;
-        _thumbClipView.layer.borderWidth = 0.5;
-        _thumbClipView.layer.borderColor = dark
-            ? [NSColor colorWithWhite:1.0 alpha:0.16].CGColor
-            : [NSColor colorWithWhite:0.0 alpha:0.14].CGColor;
-        [_thumbShadowHost addSubview:_thumbClipView];
-
-        _thumbImageView = [[NSImageView alloc] initWithFrame:_thumbClipView.bounds];
-        _thumbImageView.imageScaling = NSImageScaleAxesIndependently;
-        _thumbImageView.imageAlignment = NSImageAlignCenter;
-        _thumbImageView.image = info.thumbnail ?: DKPreviewFallbackWindowCardImage(info.appIcon, thumbSize, dark);
-        [_thumbClipView addSubview:_thumbImageView];
-
-        NSString *badgeText = info.spaceBadge.length > 0
-            ? info.spaceBadge
-            : (info.minimized ? NSLocalizedString(@"Minimized", nil) : nil);
-        if (badgeText.length > 0) {
-            NSFont *bf = [NSFont systemFontOfSize:9.5 weight:NSFontWeightSemibold];
-            NSSize bsz = [badgeText sizeWithAttributes:@{ NSFontAttributeName: bf }];
-            CGFloat bw = MIN(thumbSize.width - 16.0, ceil(bsz.width) + 12.0);
-            CGFloat bh = 16.0;
-            NSView *pill = [[NSView alloc] initWithFrame:NSMakeRect(7.0, 7.0, bw, bh)];
-            pill.wantsLayer = YES;
-            pill.layer.cornerRadius = bh * 0.5;
-            pill.layer.backgroundColor = [NSColor colorWithWhite:0.06 alpha:0.74].CGColor;
-            pill.layer.borderWidth = 0.5;
-            pill.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
-            NSTextField *bl = [NSTextField labelWithString:badgeText];
-            bl.font = bf;
-            bl.textColor = [NSColor colorWithWhite:0.97 alpha:0.95];
-            bl.alignment = NSTextAlignmentCenter;
-            bl.lineBreakMode = NSLineBreakByTruncatingTail;
-            bl.frame = NSMakeRect(4.0, 1.5, MAX(8.0, bw - 8.0), 13.0);
-            [pill addSubview:bl];
-            [_thumbClipView addSubview:pill];
-        }
-
-        // Hover-only compact corner close pill tucked cleanly inside top-right of thumbnail
-        __weak typeof(self) weakSelf = self;
-        _closeButton = [[DKPreviewCloseButton alloc] initWithFrame:NSMakeRect(thumbSize.width - 27.0, thumbSize.height - 27.0, 20.0, 20.0)];
-        _closeButton.alphaValue = 0.0;
-        _closeButton.onPress = ^{
-            __strong typeof(weakSelf) s = weakSelf;
-            if (s && s.onClose) s.onClose(s.info);
-        };
-        [_thumbShadowHost addSubview:_closeButton];
-
-        NSTrackingArea *ta = [[NSTrackingArea alloc] initWithRect:self.bounds
-                                                          options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
-                                                            owner:self
-                                                         userInfo:nil];
-        [self addTrackingArea:ta];
+- (instancetype)initWithInfo:(DKPreviewWindowInfo *)info
+                   thumbSize:(CGSize)size
+               captionHeight:(CGFloat)caption
+              darkAppearance:(BOOL)dark {
+    self = [super initWithFrame:NSMakeRect(0, 0, size.width, size.height + caption)];
+    if (!self) return nil;
+    _info = info;
+    _darkAppearance = dark;
+    self.wantsLayer = YES;
+    NSString *title = info.title.length ? info.title : (info.appName ?: @"Window");
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:title];
+    if (info.minimized) [parts addObject:NSLocalizedString(@"Minimized", nil)];
+    if (info.spaceBadge.length && ![parts containsObject:info.spaceBadge]) [parts addObject:info.spaceBadge];
+    NSString *label = [parts componentsJoinedByString:@" · "];
+    self.accessibilityLabel = label;
+    if (caption > 0) {
+        NSTextField *text = [NSTextField labelWithString:label];
+        text.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightMedium];
+        text.textColor = dark ? [NSColor colorWithWhite:1.0 alpha:0.86] : [NSColor colorWithWhite:0.08 alpha:0.84];
+        text.alignment = NSTextAlignmentCenter;
+        text.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        text.maximumNumberOfLines = 1;
+        text.frame = NSMakeRect(4, 1, size.width - 8, caption - 5);
+        [self addSubview:text];
+        _captionField = text;
     }
+
+    NSRect frame = NSMakeRect(0, caption, size.width, size.height);
+    _snapshotFrame = frame;
+    _thumbImageView = [[NSImageView alloc] initWithFrame:frame];
+    _thumbImageView.wantsLayer = YES;
+    _thumbImageView.layer.cornerCurve = kCACornerCurveContinuous;
+    _thumbImageView.layer.cornerRadius = DKPreviewRadius;
+    _thumbImageView.layer.masksToBounds = YES;
+    _thumbImageView.imageAlignment = NSImageAlignCenter;
+    _thumbImageView.imageScaling = NSImageScaleProportionallyUpOrDown;
+    _thumbImageView.accessibilityLabel = label;
+    [self addSubview:_thumbImageView];
+
+    // Crisp hairline rim + hover focus highlight overlay (prevents Dark Mode windows melting into dark glass)
+    _thumbRimLayer = [CALayer layer];
+    _thumbRimLayer.frame = NSRectToCGRect(frame);
+    _thumbRimLayer.cornerCurve = kCACornerCurveContinuous;
+    _thumbRimLayer.cornerRadius = DKPreviewRadius;
+    _thumbRimLayer.backgroundColor = NSColor.clearColor.CGColor;
+    [self.layer addSublayer:_thumbRimLayer];
+
+    if (info.thumbnail) {
+        [self updateThumbnailImage:info.thumbnail];
+    } else {
+        // Capture may be delayed or unavailable. Keep the placeholder honest.
+        _thumbImageView.frame = NSMakeRect(NSMidX(frame) - 22, NSMidY(frame) - 22, 44, 44);
+        _thumbImageView.image = info.appIcon ?: [NSImage imageWithSystemSymbolName:@"macwindow" accessibilityDescription:title];
+    }
+    [self applyBorderAndHoverStyle];
+
+    // Top-right close pill: avoids colliding with the window thumbnail's top-left traffic lights
+    NSImage *glyph = [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close Window"];
+    _closeButton = [[DKPreviewClosePillButton alloc] initWithFrame:NSMakeRect(NSMaxX(frame) - 25.0, NSMaxY(frame) - 25.0, 20.0, 20.0)];
+    _closeButton.image = glyph;
+    _closeButton.target = self;
+    _closeButton.action = @selector(closePreviewWindow:);
+    _closeButton.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:9.5 weight:NSFontWeightBold];
+    _closeButton.contentTintColor = NSColor.whiteColor;
+    _closeButton.alphaValue = 0;
+    [self addSubview:_closeButton];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
+        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+        owner:self userInfo:nil]];
     return self;
+}
+
+- (void)applyBorderAndHoverStyle {
+    BOOL hasSnapshot = (self.info.thumbnail != nil);
+    if (self.cardHovered) {
+        self.thumbRimLayer.borderWidth = 1.5;
+        self.thumbRimLayer.borderColor = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.56].CGColor
+            : [NSColor colorWithWhite:0.08 alpha:0.34].CGColor;
+        self.thumbRimLayer.backgroundColor = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.045].CGColor
+            : [NSColor colorWithWhite:1.0 alpha:0.08].CGColor;
+        self.captionField.textColor = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.98]
+            : [NSColor colorWithWhite:0.04 alpha:0.96];
+    } else {
+        self.thumbRimLayer.borderWidth = hasSnapshot ? 0.5 : 0.0;
+        self.thumbRimLayer.borderColor = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.18].CGColor
+            : [NSColor colorWithWhite:0.0 alpha:0.11].CGColor;
+        self.thumbRimLayer.backgroundColor = NSColor.clearColor.CGColor;
+        self.captionField.textColor = self.darkAppearance
+            ? [NSColor colorWithWhite:1.0 alpha:0.84]
+            : [NSColor colorWithWhite:0.08 alpha:0.82];
+    }
 }
 
 - (void)updateThumbnailImage:(NSImage *)image {
     if (!image) return;
     self.info.thumbnail = image;
+    self.thumbImageView.frame = self.snapshotFrame;
+    self.thumbImageView.image = image;
+    [self applyBorderAndHoverStyle];
+}
+
+- (void)setHovered:(BOOL)hovered {
+    self.cardHovered = hovered;
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0.0 : 0.12];
+    [self applyBorderAndHoverStyle];
+    [CATransaction commit];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-        ctx.duration = 0.14;
-        self.thumbImageView.image = image;
+        ctx.duration = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : 0.12;
+        self.closeButton.animator.alphaValue = hovered ? 1 : 0;
     }];
 }
 
-- (void)mouseEntered:(NSEvent *)event {
-    (void)event;
-    self.cardHovered = YES;
-    [NSCursor.pointingHandCursor set];
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-        ctx.duration = 0.12;
-        self.closeButton.animator.alphaValue = 1.0;
-    }];
-    [CATransaction begin];
-    [CATransaction setAnimationDuration:0.12];
-    self.thumbShadowHost.layer.transform = CATransform3DMakeTranslation(0.0, 1.5, 0.0);
-    self.thumbClipView.layer.borderWidth = 1.5;
-    self.thumbClipView.layer.borderColor = self.dark
-        ? [NSColor colorWithWhite:1.0 alpha:0.62].CGColor
-        : [NSColor.controlAccentColor colorWithAlphaComponent:0.86].CGColor;
-    [CATransaction commit];
-}
-
-- (void)mouseExited:(NSEvent *)event {
-    (void)event;
-    self.cardHovered = NO;
-    [NSCursor.arrowCursor set];
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-        ctx.duration = 0.14;
-        self.closeButton.animator.alphaValue = 0.0;
-    }];
-    [CATransaction begin];
-    [CATransaction setAnimationDuration:0.14];
-    self.thumbShadowHost.layer.transform = CATransform3DIdentity;
-    self.thumbClipView.layer.borderWidth = 0.5;
-    self.thumbClipView.layer.borderColor = self.dark
-        ? [NSColor colorWithWhite:1.0 alpha:0.16].CGColor
-        : [NSColor colorWithWhite:0.0 alpha:0.14].CGColor;
-    [CATransaction commit];
+- (void)mouseEntered:(NSEvent *)event { (void)event; [self setHovered:YES]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; [self setHovered:NO]; }
+- (void)closePreviewWindow:(id)sender {
+    (void)sender;
+    if (self.onClose) self.onClose(self.info);
 }
 
 - (void)mouseDown:(NSEvent *)event {
-    NSPoint localInShadow = [self.thumbShadowHost convertPoint:event.locationInWindow fromView:nil];
-    if (NSPointInRect(localInShadow, self.closeButton.frame)) {
-        return; // handled by closeButton
-    }
-    if (self.onSelect) {
-        self.onSelect(self.info);
-    }
+    (void)event;
+    if (self.onSelect) self.onSelect(self.info);
 }
 
 - (void)otherMouseUp:(NSEvent *)event {
-    if (event.buttonNumber == 2 && self.onClose) {
-        self.onClose(self.info);
+    if (event.buttonNumber == 2) { // Middle-click closes previewed window immediately
+        if (self.onClose) self.onClose(self.info);
         return;
     }
     [super otherMouseUp:event];
@@ -716,7 +708,7 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
         [result addObject:axInfo];
     }
 
-    // Populate non-current Space pill badges ("Desktop 2", "Full Screen") via SkyLight
+    // Populate non-current Space labels ("Desktop 2", "Full Screen") via SkyLight
     NSMutableArray<NSNumber *> *nonMinWIDs = [NSMutableArray array];
     for (DKPreviewWindowInfo *info in result) {
         if (!info.minimized && info.windowID != kCGNullWindowID) {
@@ -803,14 +795,16 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
     }
 
     NSRect vf = self.screen.visibleFrame;
-    CGFloat pad = 10.0;
-    CGFloat gap = 10.0;
-    CGFloat cardH = 140.0 + kDKPreviewHeaderGap + kDKPreviewHeaderH;
+    CGFloat pad = DKPreviewInset;
+    CGFloat gap = 6;
+    CGFloat caption = count > 1 || DKNeedsCaption(self.windows.firstObject) ? 21 : 0;
+    CGFloat cardH = DKPreviewHeight + caption;
 
     NSMutableArray<NSValue *> *cardSizes = [NSMutableArray arrayWithCapacity:count];
     CGFloat totalContentW = 0.0;
     for (NSUInteger i = 0; i < count; ++i) {
-        CGSize tsz = DKPreviewCardThumbnailSizeForInfo(self.windows[i]);
+        CGSize tsz = DKPreviewCardThumbnailSizeForInfo(self.windows[i], count == 1);
+        if (count == 1) cardH = tsz.height + caption;
         [cardSizes addObject:[NSValue valueWithSize:tsz]];
         totalContentW += tsz.width;
         if (i + 1 < count) totalContentW += gap;
@@ -878,24 +872,29 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
         if (s.onPointerExited) s.onPointerExited();
     };
 
-    // Single crisp native macOS frosted glass surface (deep obsidian Menu vibrancy in Dark Mode,
-    // airy Popover vibrancy in Light Mode — zero wavy warping, zero nested gray boxes)
-    NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
-    bg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    bg.material = dark ? NSVisualEffectMaterialMenu : NSVisualEffectMaterialPopover;
-    bg.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    bg.state = NSVisualEffectStateActive;
-    bg.wantsLayer = YES;
-    bg.layer.cornerRadius = 16.0;
-    bg.layer.cornerCurve = kCACornerCurveContinuous;
-    bg.layer.masksToBounds = YES;
-    bg.layer.borderWidth = 0.5;
-    bg.layer.borderColor = dark
-        ? [NSColor colorWithWhite:1.0 alpha:0.15].CGColor
-        : [NSColor colorWithWhite:0.0 alpha:0.10].CGColor;
-    [root addSubview:bg];
+    CGFloat outerRadius = DKPreviewRadius + pad;
+    DKGlassFloorView *glassBg = [[DKGlassFloorView alloc] initWithFrame:root.bounds];
+    glassBg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    glassBg.glassStyle = DKGlassStyleLiquidSquircle;
+    glassBg.darkAppearance = dark;
+    glassBg.cornerRadius = outerRadius;
+    [root addSubview:glassBg];
+
+    NSView *overlay = [[NSView alloc] initWithFrame:root.bounds];
+    overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    overlay.wantsLayer = YES;
+    overlay.layer.cornerRadius = outerRadius;
+    overlay.layer.cornerCurve = kCACornerCurveContinuous;
+    overlay.layer.masksToBounds = YES;
+    overlay.layer.backgroundColor = NSColor.clearColor.CGColor;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
+        overlay.layer.borderWidth = 1;
+        overlay.layer.borderColor = NSColor.separatorColor.CGColor;
+    }
+    [root addSubview:overlay positioned:NSWindowAbove relativeTo:glassBg];
 
     NSView *cardsHost = nil;
+    DKPreviewHorizontalScrollView *scrollView = nil;
     if (scrollable) {
         DKPreviewHorizontalScrollView *sv = [[DKPreviewHorizontalScrollView alloc] initWithFrame:NSMakeRect(pad, pad, visibleW, cardH)];
         sv.drawsBackground = NO;
@@ -905,13 +904,14 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
         sv.verticalScrollElasticity = NSScrollElasticityNone;
         NSView *doc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, totalContentW, cardH)];
         sv.documentView = doc;
-        [root addSubview:sv positioned:NSWindowAbove relativeTo:bg];
+        [overlay addSubview:sv];
         cardsHost = doc;
+        scrollView = sv;
     } else {
         NSView *holder = [[NSView alloc] initWithFrame:NSMakeRect(pad, pad, totalContentW, cardH)];
         holder.wantsLayer = YES;
         holder.layer.masksToBounds = NO;
-        [root addSubview:holder positioned:NSWindowAbove relativeTo:bg];
+        [overlay addSubview:holder];
         cardsHost = holder;
     }
 
@@ -920,7 +920,10 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
     for (NSUInteger i = 0; i < count; ++i) {
         DKPreviewWindowInfo *info = self.windows[i];
         CGSize tsz = [cardSizes[i] sizeValue];
-        DKPreviewCardView *card = [[DKPreviewCardView alloc] initWithInfo:info thumbSize:tsz dark:dark];
+        DKPreviewCardView *card = [[DKPreviewCardView alloc] initWithInfo:info
+                                                                thumbSize:tsz
+                                                            captionHeight:caption
+                                                           darkAppearance:dark];
         card.frame = NSMakeRect(cursorX, 0.0, card.frame.size.width, card.frame.size.height);
         cursorX += card.frame.size.width + gap;
         card.onSelect = ^(DKPreviewWindowInfo *selected) {
@@ -932,6 +935,7 @@ static const CGFloat kDKPreviewHeaderGap = 6.0;
         [cardsHost addSubview:card];
         self.cardByWindowID[@(info.windowID)] = card;
     }
+    [scrollView updateEdgeFadeMask];
 
     self.panel.contentView = root;
 
