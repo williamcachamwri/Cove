@@ -1006,7 +1006,9 @@ export fn za_spring_step(
 
 export fn za_gesture_reset(core_opt: ?*ZACore) void {
     const core = core_opt orelse return;
-    core.pinch_recognizer.reset();
+    // New device session. Unlike a finger lift, this must discard the old
+    // timestamp and cooldown even if the new device's clock starts earlier.
+    core.pinch_recognizer = .{};
 }
 
 export fn za_gesture_feed_frame(

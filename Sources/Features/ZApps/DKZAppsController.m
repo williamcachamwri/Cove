@@ -10,6 +10,7 @@ static const UInt32 kDKZAppsHotKeyID = 1;
 
 @interface DKZAppsController () {
     ZACore *_core;
+    BOOL _suspended;
     EventHotKeyRef _hotKeyRef;
     EventHandlerRef _hotKeyHandler;
 }
@@ -85,17 +86,19 @@ static OSStatus DKZAppsHotKeyHandler(EventHandlerCallRef nextHandler, EventRef t
     }
 
     self.launcher.trackpadPinchEnabled = pinchEnabled;
-    if (observeSystem) {
-        if (pinchEnabled) {
-            if (!self.gestureMonitor && _core) {
-                [self setupGestureMonitor];
-            }
-            self.gestureMonitor.enabled = YES;
-            [self.gestureMonitor start];
-        } else {
-            self.gestureMonitor.enabled = NO;
-            [self.gestureMonitor stop];
-        }
+    [self syncGestureMonitorAfterWake:NO];
+}
+
+- (void)syncGestureMonitorAfterWake:(BOOL)waking {
+    if (_suspended || !self.isActive || !self.observeSystem || !self.trackpadPinchEnabled) {
+        [self.gestureMonitor stop];
+        return;
+    }
+    if (!self.gestureMonitor) [self setupGestureMonitor];
+    if (waking) {
+        [self.gestureMonitor restartAfterWake];
+    } else {
+        [self.gestureMonitor start];
     }
 }
 
@@ -128,16 +131,7 @@ static OSStatus DKZAppsHotKeyHandler(EventHandlerCallRef nextHandler, EventRef t
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         s.trackpadPinchEnabled = enabled;
-        if (s.observeSystem) {
-            if (enabled) {
-                if (!s.gestureMonitor && s->_core) [s setupGestureMonitor];
-                s.gestureMonitor.enabled = YES;
-                [s.gestureMonitor start];
-            } else {
-                s.gestureMonitor.enabled = NO;
-                [s.gestureMonitor stop];
-            }
-        }
+        [s syncGestureMonitorAfterWake:NO];
         if (s.onTrackpadPinchToggled) s.onTrackpadPinchToggled(enabled);
     };
 
@@ -165,11 +159,7 @@ static OSStatus DKZAppsHotKeyHandler(EventHandlerCallRef nextHandler, EventRef t
         }];
         [self.scanner startWatching];
         [self registerGlobalHotKey];
-        if (pinchEnabled) {
-            [self setupGestureMonitor];
-            self.gestureMonitor.enabled = YES;
-            [self.gestureMonitor start];
-        }
+        [self syncGestureMonitorAfterWake:NO];
     }
 }
 
@@ -243,14 +233,15 @@ static OSStatus DKZAppsHotKeyHandler(EventHandlerCallRef nextHandler, EventRef t
 }
 
 - (void)handleSystemWillSleep {
+    _suspended = YES;
+    [self.gestureMonitor stop];
     [self.launcher dismissAnimated:NO];
-    [self.gestureMonitor syncPanelOpenState:NO];
 }
 
 - (void)handleSystemDidWake {
-    if (self.isActive && self.observeSystem && self.trackpadPinchEnabled) {
-        [self.gestureMonitor start];
-    }
+    // DKDockBarController already coalesces system, display and session wake events.
+    _suspended = NO;
+    [self syncGestureMonitorAfterWake:YES];
 }
 
 - (void)stop {

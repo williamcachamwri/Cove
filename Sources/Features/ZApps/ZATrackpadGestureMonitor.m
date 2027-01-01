@@ -1,79 +1,42 @@
 #import "ZATrackpadGestureMonitor.h"
+#import "ZAMultitouch.h"
 #import <AppKit/AppKit.h>
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <os/lock.h>
-#import <stdatomic.h>
 
 static NSString *const kZAPendingRestoreMultiFingerPinchKey = @"ZAPendingRestoreMultiFingerPinch";
 
-// Exact arm64 macOS 14-27 MultitouchSupport.framework MTTouch ABI (96 bytes, verified from MTGetPathFrame)
-typedef struct {
-    float x;
-    float y;
-} ZAMTPoint;
-
-typedef struct {
-    ZAMTPoint pos;
-    ZAMTPoint vel;
-} ZAMTVector;
-
-typedef struct {
-    int32_t frame;
-    double timestamp;
-    int32_t identifier;
-    int32_t state;
-    int32_t fingerID;
-    int32_t handID;
-    ZAMTVector normalized;
-    float size;
-    int32_t field9;
-    float angle;
-    float majorAxis;
-    float minorAxis;
-    ZAMTVector absoluteVector;
-    int32_t field14;
-    int32_t field15;
-    float density;
-} ZAMTTouch;
-
-_Static_assert(sizeof(ZAMTTouch) == 96, "ZAMTTouch must match MultitouchSupport 96-byte ABI");
-
-typedef void *ZAMTDeviceRef;
-typedef int (*ZAMTContactCallbackFn)(ZAMTDeviceRef device, ZAMTTouch *touches, int numTouches, double timestamp, int frame, void *refcon);
-
-typedef CFArrayRef (*MTDeviceCreateListFn)(void);
-typedef OSStatus (*MTDeviceStartFn)(ZAMTDeviceRef dev, int mode);
-typedef OSStatus (*MTDeviceStopFn)(ZAMTDeviceRef dev);
-typedef void (*MTRegisterContactFrameCallbackWithRefconFn)(ZAMTDeviceRef dev, ZAMTContactCallbackFn cb, void *refcon);
-typedef void (*MTUnregisterContactFrameCallbackFn)(ZAMTDeviceRef dev, ZAMTContactCallbackFn cb);
-typedef int (*MTDeviceGetSensorSurfaceDimensionsFn)(ZAMTDeviceRef dev, int *width, int *height);
-
-typedef struct {
+// The framework can deliver a callback after unregistering. Pass a unique
+// integer token, never a pointer into a device array that teardown can free.
+@interface ZAMTDeviceContext : NSObject {
+@public
+    uintptr_t token;
+    id device;
+    __weak ZATrackpadGestureMonitor *monitor;
     ZACore *core;
-    __unsafe_unretained ZATrackpadGestureMonitor *monitor;
-    os_unfair_lock *lock;
     double aspectRatio;
-    _Atomic(bool) panelOpenSnapshot;
-    _Atomic(bool) enabledSnapshot;
-} ZAMTDeviceContext;
+    BOOL panelOpen;
+    BOOL receivedFrame;
+}
+@end
+@implementation ZAMTDeviceContext
+@end
+
+// Lookup, feeding the shared Zig recognizer and invalidation are one critical
+// section. No framework start/stop call runs under this lock.
+static os_unfair_lock ZAContactLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSNumber *, ZAMTDeviceContext *> *ZAActiveContacts;
+static uintptr_t ZANextContactToken;
 
 @interface ZATrackpadGestureMonitor () {
     ZACore *_core;
-    os_unfair_lock _gestureLock;
     void *_mtHandle;
     void *_ppsHandle;
-    MTDeviceCreateListFn _fnCreateList;
-    MTDeviceStartFn _fnStart;
-    MTDeviceStopFn _fnStop;
-    MTRegisterContactFrameCallbackWithRefconFn _fnRegister;
-    MTUnregisterContactFrameCallbackFn _fnUnregister;
-    MTDeviceGetSensorSurfaceDimensionsFn _fnGetDims;
-
-    CFMutableArrayRef _devices;
-    ZAMTDeviceContext *_contexts;
-    NSUInteger _contextCount;
-    BOOL _running;
+    ZAMultitouchAPI _api;
+    NSMutableArray<ZAMTDeviceContext *> *_devices;
+    uint64_t _connectionGeneration;
+    BOOL _retryPending;
     BOOL _suppressedStockLaunchpad;
     BOOL _suppressedMultiFingerPinch;
     NSInteger _savedMultiFingerPinch;
@@ -91,11 +54,13 @@ static int ZAMTContactCallback(ZAMTDeviceRef device,
                                void *refcon) {
     (void)device;
     (void)frame;
-    ZAMTDeviceContext *ctx = (ZAMTDeviceContext *)refcon;
-    if (!ctx || !ctx->core) return 0;
-    if (!atomic_load_explicit(&ctx->enabledSnapshot, memory_order_relaxed)) return 0;
-
-    // Fast-path: extract stack-allocated ZATouchPoint array (zero heap allocs, < 50ns!)
+    os_unfair_lock_lock(&ZAContactLock);
+    ZAMTDeviceContext *ctx = ZAActiveContacts[@((uintptr_t)refcon)];
+    if (!ctx) {
+        os_unfair_lock_unlock(&ZAContactLock);
+        return 0;
+    }
+    ctx->receivedFrame = YES;
     ZATouchPoint pts[16];
     uint32_t count = (numTouches > 0) ? (uint32_t)(numTouches < 16 ? numTouches : 16) : 0;
     for (uint32_t i = 0; i < count; i++) {
@@ -105,27 +70,19 @@ static int ZAMTContactCallback(ZAMTDeviceRef device,
         pts[i].size = touches[i].size;
     }
 
-    bool panelOpen = atomic_load_explicit(&ctx->panelOpenSnapshot, memory_order_relaxed);
-    os_unfair_lock_lock(ctx->lock);
-    ZAGestureOutput out = za_gesture_feed_frame(ctx->core, pts, count, timestamp, ctx->aspectRatio, panelOpen);
-    os_unfair_lock_unlock(ctx->lock);
+    ZAGestureOutput out = za_gesture_feed_frame(ctx->core, pts, count, timestamp, ctx->aspectRatio, ctx->panelOpen);
+    if (out.phase == ZAGesturePhaseCommitted) ctx->panelOpen = out.is_opening;
+    if (out.phase == ZAGesturePhaseBegan && out.is_opening) {
+        // Enqueue suppression before stop can enqueue restoration.
+        [ctx->monitor suppressSystemMultiFingerPinchImmediately];
+    }
+    os_unfair_lock_unlock(&ZAContactLock);
     if (out.phase == ZAGesturePhaseIdle) return 0;
 
-    if (out.phase == ZAGesturePhaseCommitted) {
-        atomic_store_explicit(&ctx->panelOpenSnapshot, out.is_opening, memory_order_relaxed);
-    }
-
-    ZATrackpadGestureMonitor *mon = ctx->monitor;
-    if (out.phase == ZAGesturePhaseBegan && out.is_opening) {
-        // Begin disabling macOS Show Desktop right on first pinch frame so even an
-        // immediate pinch-in -> spread-out reversal never triggers Show Desktop!
-        [mon suppressSystemMultiFingerPinchImmediately];
-    }
-
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (mon.onGestureOutput) {
-            mon.onGestureOutput(out);
-        }
+        // Stop invalidates the weak link even if this output was already queued.
+        ZATrackpadGestureMonitor *mon = ctx->monitor;
+        if (mon.onGestureOutput) mon.onGestureOutput(out);
     });
     return 0;
 }
@@ -136,24 +93,20 @@ static int ZAMTContactCallback(ZAMTDeviceRef device,
     self = [super init];
     if (!self) return nil;
     _core = core;
-    _gestureLock = OS_UNFAIR_LOCK_INIT;
-    _enabled = YES;
+    _devices = [NSMutableArray array];
     _savedMultiFingerPinch = 2;
 
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
         DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
     _prefQueue = dispatch_queue_create("com.william.zapps.trackpadpref", attr);
 
-    [self loadDynamicFrameworks];
+    _api = [self loadMultitouchAPI];
     [self recoverInterruptedMultiFingerPinchIfNeeded];
 
-    NSNotificationCenter *wsNC = [NSWorkspace sharedWorkspace].notificationCenter;
-    [wsNC addObserver:self selector:@selector(handleSystemWake:) name:NSWorkspaceDidWakeNotification object:nil];
     return self;
 }
 
 - (void)dealloc {
-    [[NSWorkspace sharedWorkspace].notificationCenter removeObserver:self];
     [self stop];
     if (_mtHandle) {
         dlclose(_mtHandle);
@@ -165,17 +118,18 @@ static int ZAMTContactCallback(ZAMTDeviceRef device,
     }
 }
 
-- (void)loadDynamicFrameworks {
+- (ZAMultitouchAPI)loadMultitouchAPI {
+    ZAMultitouchAPI api = {0};
     _mtHandle = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_LAZY);
     if (_mtHandle) {
-        _fnCreateList = (MTDeviceCreateListFn)dlsym(_mtHandle, "MTDeviceCreateList");
-        _fnStart      = (MTDeviceStartFn)dlsym(_mtHandle, "MTDeviceStart");
-        _fnStop       = (MTDeviceStopFn)dlsym(_mtHandle, "MTDeviceStop");
-        _fnRegister   = (MTRegisterContactFrameCallbackWithRefconFn)dlsym(_mtHandle, "MTRegisterContactFrameCallbackWithRefcon");
-        _fnUnregister = (MTUnregisterContactFrameCallbackFn)dlsym(_mtHandle, "MTUnregisterContactFrameCallback");
-        _fnGetDims    = (MTDeviceGetSensorSurfaceDimensionsFn)dlsym(_mtHandle, "MTDeviceGetSensorSurfaceDimensions");
+        api.createList = (MTDeviceCreateListFn)dlsym(_mtHandle, "MTDeviceCreateList");
+        api.start = (MTDeviceStartFn)dlsym(_mtHandle, "MTDeviceStart");
+        api.stop = (MTDeviceStopFn)dlsym(_mtHandle, "MTDeviceStop");
+        api.registerCallback = (MTRegisterContactFrameCallbackWithRefconFn)dlsym(_mtHandle, "MTRegisterContactFrameCallbackWithRefcon");
+        api.unregisterCallback = (MTUnregisterContactFrameCallbackFn)dlsym(_mtHandle, "MTUnregisterContactFrameCallback");
+        api.getDimensions = (MTDeviceGetSensorSurfaceDimensionsFn)dlsym(_mtHandle, "MTDeviceGetSensorSurfaceDimensions");
     }
-    // PreferencePanesSupport is lazy-loaded inside sharedMTTGestureBackEnd only when ZApps opens!
+    return api;
 }
 
 #pragma mark - Live WindowServer MultiFingerPinch (Show Desktop) Arbitration
@@ -277,23 +231,11 @@ static OSStatus ZACoreDockSetPref(NSString *key, BOOL value) {
 
 #pragma mark - Panel State Sync & Lifecycle
 
-- (void)setEnabled:(BOOL)enabled {
-    _enabled = enabled;
-    for (NSUInteger i = 0; i < _contextCount; i++) {
-        atomic_store_explicit(&_contexts[i].enabledSnapshot, enabled, memory_order_relaxed);
-    }
-    if (enabled && !_running) {
-        [self start];
-    } else if (!enabled && _running) {
-        [self stop];
-    }
-}
-
 - (void)syncPanelOpenState:(BOOL)isOpen {
-    for (NSUInteger i = 0; i < _contextCount; i++) {
-        atomic_store_explicit(&_contexts[i].panelOpenSnapshot, isOpen, memory_order_relaxed);
-    }
-    if (!_running || !_enabled) return;
+    if (!_devices.count) return;
+    os_unfair_lock_lock(&ZAContactLock);
+    for (ZAMTDeviceContext *ctx in _devices) ctx->panelOpen = isOpen;
+    os_unfair_lock_unlock(&ZAContactLock);
 
     // While ZApps is visible, push MultiFingerPinch=0 live into WindowServer via
     // MTTGestureBackEnd (on background queue so zero main-thread hitch!).
@@ -318,84 +260,99 @@ static OSStatus ZACoreDockSetPref(NSString *key, BOOL value) {
 }
 
 - (void)start {
-    if (_running || !_enabled) return;
-    if (!_fnCreateList || !_fnStart || !_fnRegister) return;
+    if (_devices.count || _retryPending) return;
+    [self connectAttempt:0 afterWake:NO];
+}
 
-    CFArrayRef list = _fnCreateList();
-    if (!list) return;
-    CFIndex n = CFArrayGetCount(list);
-    if (n <= 0) {
-        CFRelease(list);
-        return;
-    }
+- (void)restartAfterWake {
+    [self stop];
+    // The built-in trackpad can appear after the display and user session.
+    [self scheduleAttempt:0 afterWake:YES delay:0.35];
+}
 
-    _devices = CFArrayCreateMutableCopy(kCFAllocatorDefault, n, list);
-    CFRelease(list);
-
-    _contextCount = (NSUInteger)n;
-    _contexts = calloc(_contextCount, sizeof(ZAMTDeviceContext));
-
-    BOOL panelOpen = self.queryIsPanelOpen ? self.queryIsPanelOpen() : NO;
-    za_gesture_reset(_core);
-
-    for (CFIndex i = 0; i < n; i++) {
-        ZAMTDeviceRef dev = (ZAMTDeviceRef)CFArrayGetValueAtIndex(_devices, i);
-        double aspect = 1.48;
-        if (_fnGetDims) {
-            int w = 0, h = 0;
-            if (_fnGetDims(dev, &w, &h) == 0 && w > 0 && h > 0) {
-                aspect = (double)w / (double)h;
-            }
+- (void)scheduleAttempt:(NSUInteger)attempt afterWake:(BOOL)waking delay:(NSTimeInterval)delay {
+    _retryPending = YES;
+    uint64_t generation = _connectionGeneration;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || generation != s->_connectionGeneration) return;
+        s->_retryPending = NO;
+        if (s->_devices.count) {
+            // A handle can start successfully before it can deliver contacts.
+            // Leave a working session alone, especially during an active pinch.
+            os_unfair_lock_lock(&ZAContactLock);
+            BOOL live = NO;
+            for (ZAMTDeviceContext *ctx in s->_devices) live |= ctx->receivedFrame;
+            os_unfair_lock_unlock(&ZAContactLock);
+            if (live) return;
+            [s stop];
         }
-        ZAMTDeviceContext *ctx = &_contexts[i];
+        [s connectAttempt:attempt afterWake:waking];
+    });
+}
+
+- (void)connectAttempt:(NSUInteger)attempt afterWake:(BOOL)waking {
+    if (!_api.createList || !_api.start || !_api.stop || !_api.registerCallback || !_api.unregisterCallback) return;
+    NSArray *list = CFBridgingRelease(_api.createList());
+    BOOL panelOpen = self.queryIsPanelOpen && self.queryIsPanelOpen();
+    za_gesture_reset(_core);
+    for (id device in list) {
+        ZAMTDeviceRef dev = (__bridge void *)device;
+        ZAMTDeviceContext *ctx = [ZAMTDeviceContext new];
+        ctx->token = ++ZANextContactToken;
+        ctx->device = device;
         ctx->core = _core;
         ctx->monitor = self;
-        ctx->lock = &_gestureLock;
-        ctx->aspectRatio = aspect;
-        atomic_init(&ctx->panelOpenSnapshot, panelOpen);
-        atomic_init(&ctx->enabledSnapshot, _enabled);
+        ctx->panelOpen = panelOpen;
+        int w = 0, h = 0;
+        ctx->aspectRatio = (_api.getDimensions && _api.getDimensions(dev, &w, &h) == 0 && w > 0 && h > 0)
+            ? (double)w / (double)h : 1.48;
 
-        _fnRegister(dev, ZAMTContactCallback, ctx);
-        _fnStart(dev, 0);
+        _api.registerCallback(dev, ZAMTContactCallback, (void *)ctx->token);
+        if (_api.start(dev, 0) != noErr) {
+            _api.unregisterCallback(dev, ZAMTContactCallback);
+            continue;
+        }
+        [_devices addObject:ctx];
+        os_unfair_lock_lock(&ZAContactLock);
+        if (!ZAActiveContacts) ZAActiveContacts = [NSMutableDictionary dictionary];
+        ZAActiveContacts[@(ctx->token)] = ctx;
+        os_unfair_lock_unlock(&ZAContactLock);
     }
 
-    _running = YES;
-    [self setStockLaunchpadGestureSuppressed:YES];
-    if (panelOpen) {
-        [self suppressSystemMultiFingerPinchImmediately];
+    if (_devices.count) {
+        [self setStockLaunchpadGestureSuppressed:YES];
+        if (panelOpen) [self suppressSystemMultiFingerPinchImmediately];
+    }
+    // Bounded recovery, with no background polling once the session is live.
+    static const NSTimeInterval delays[] = {0.5, 1.5, 3, 6};
+    if (attempt < sizeof(delays) / sizeof(delays[0]) && (!_devices.count || (waking && attempt < 3))) {
+        [self scheduleAttempt:attempt + 1 afterWake:waking delay:delays[attempt]];
     }
 }
 
 - (void)stop {
-    if (!_running) return;
-    _running = NO;
+    ++_connectionGeneration;
+    ++_restoreGeneration;
+    _retryPending = NO;
+    if (!_devices.count) return;
+
+    os_unfair_lock_lock(&ZAContactLock);
+    for (ZAMTDeviceContext *ctx in _devices) {
+        [ZAActiveContacts removeObjectForKey:@(ctx->token)];
+        ctx->monitor = nil;
+    }
+    os_unfair_lock_unlock(&ZAContactLock);
+
+    for (ZAMTDeviceContext *ctx in _devices) {
+        ZAMTDeviceRef dev = (__bridge void *)ctx->device;
+        _api.unregisterCallback(dev, ZAMTContactCallback);
+        _api.stop(dev);
+    }
+    [_devices removeAllObjects];
     [self restoreSystemMultiFingerPinchSync:YES];
     [self setStockLaunchpadGestureSuppressed:NO];
-
-    if (_devices) {
-        CFIndex n = CFArrayGetCount(_devices);
-        for (CFIndex i = 0; i < n; i++) {
-            ZAMTDeviceRef dev = (ZAMTDeviceRef)CFArrayGetValueAtIndex(_devices, i);
-            if (_fnUnregister) _fnUnregister(dev, ZAMTContactCallback);
-            if (_fnStop) _fnStop(dev);
-        }
-        CFRelease(_devices);
-        _devices = NULL;
-    }
-    if (_contexts) {
-        free(_contexts);
-        _contexts = NULL;
-        _contextCount = 0;
-    }
-}
-
-- (void)handleSystemWake:(NSNotification *)note {
-    (void)note;
-    if (!_enabled) return;
-    [self stop];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (self.enabled) [self start];
-    });
 }
 
 @end

@@ -16,6 +16,9 @@
 #import "DKDropShelfController.h"
 #import "DKStockDockSuppressor.h"
 #import "DKPreferences.h"
+#import "DKZAppsController.h"
+#import "ZATrackpadGestureMonitor.h"
+#import "ZAMultitouch.h"
 
 // Private white-box declarations for focused regression testing without changing any public headers.
 @interface DKWindowMinimizeManager (HardeningTest)
@@ -898,11 +901,154 @@ static void testStockDockExtremeSuppressionAndWatchdog(void) {
     printf("  Extreme Stock Dock suppression (7-key zero-deadlock matrix, drift guard, crash EOF watchdog & Opt+Cmd+D/Ctrl+F3 tap) tests passed\n");
 }
 
+// Replace only the hardware boundary. The monitor, controller, Zig recognizer
+// and main-queue delivery run as they do when the lid closes and reopens.
+static int deviceScans, failedStarts, deviceStops;
+static ZAMTContactCallbackFn contactCallback;
+static void *contactToken;
+
+static CFArrayRef testTrackpads(void) {
+    deviceScans++;
+    return CFBridgingRetain(deviceScans == 2 ? @[] : @[@"Trackpad"]);
+}
+
+static OSStatus startTrackpad(ZAMTDeviceRef device, int mode) {
+    assert(device && mode == 0);
+    if (deviceScans == 3) {
+        failedStarts++;
+        return -1;
+    }
+    return noErr;
+}
+
+static OSStatus stopTrackpad(ZAMTDeviceRef device) {
+    assert(device);
+    deviceStops++;
+    return noErr;
+}
+
+static void registerContacts(ZAMTDeviceRef device, ZAMTContactCallbackFn callback, void *refcon) {
+    assert(device && !contactCallback);
+    contactCallback = callback;
+    contactToken = refcon;
+}
+
+static void unregisterContacts(ZAMTDeviceRef device, ZAMTContactCallbackFn callback) {
+    assert(device && callback == contactCallback);
+    contactCallback = NULL;
+}
+
+@interface ZATestTrackpad : ZATrackpadGestureMonitor
+@end
+@implementation ZATestTrackpad
+- (ZAMultitouchAPI)loadMultitouchAPI {
+    return (ZAMultitouchAPI){testTrackpads, startTrackpad, stopTrackpad, registerContacts, unregisterContacts, NULL};
+}
+- (void)setStockLaunchpadGestureSuppressed:(BOOL)suppress { (void)suppress; }
+- (void)suppressSystemMultiFingerPinchImmediately {}
+- (void)recoverInterruptedMultiFingerPinchIfNeeded {}
+@end
+
+@interface DKZAppsController (WakeTest)
+@property (nonatomic, strong) ZATrackpadGestureMonitor *gestureMonitor;
+@property (nonatomic, assign, readwrite) BOOL isActive;
+@property (nonatomic, assign, readwrite) BOOL trackpadPinchEnabled;
+@property (nonatomic, assign) BOOL observeSystem;
+@end
+
+static void sendPinch(ZAMTContactCallbackFn callback, void *token) {
+    ZAMTTouch touches[4] = {0};
+    for (int frame = 0; frame < 3; ++frame) {
+        float radius = frame < 2 ? 0.25f : 0.10f;
+        for (int i = 0; i < 4; ++i) {
+            touches[i].state = 4;
+            touches[i].size = 1;
+            touches[i].normalized.pos = (ZAMTPoint){0.5f + (i & 1 ? radius : -radius),
+                                                     0.5f + (i & 2 ? radius : -radius)};
+        }
+        callback(NULL, touches, 4, 1 + frame * 0.01, frame, token);
+    }
+    callback(NULL, NULL, 0, 1.03, 3, token);
+}
+
+static void testTrackpadWakeRecovery(void) {
+    ZACore *core = za_core_create(NULL, false);
+    assert(core);
+    DKZAppsController *controller = [DKZAppsController new];
+    controller.isActive = controller.observeSystem = controller.trackpadPinchEnabled = YES;
+    ZATestTrackpad *monitor = [[ZATestTrackpad alloc] initWithCore:core];
+    controller.gestureMonitor = monitor;
+    __block int commits = 0;
+    monitor.onGestureOutput = ^(ZAGestureOutput output) {
+        if (output.phase == ZAGesturePhaseCommitted && output.is_opening) commits++;
+    };
+    [monitor start];
+    assert(contactCallback);
+    ZAMTContactCallbackFn previous = contactCallback;
+    void *oldToken = contactToken;
+    sendPinch(previous, oldToken); // Output is still queued when sleep starts.
+    [controller handleSystemWillSleep];
+    assert(!contactCallback && deviceStops == 1);
+    [controller handleSystemDidWake];
+    [controller handleSystemDidWake];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!contactCallback && deadline.timeIntervalSinceNow > 0) {
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    assert(failedStarts == 1 && contactCallback && commits == 0);
+    sendPinch(previous, oldToken); // Late hardware callback from the previous session.
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(commits == 0);
+    sendPinch(contactCallback, contactToken);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(commits == 1);
+
+    [controller handleSystemWillSleep];
+    [controller handleSystemDidWake];
+    [controller syncWithEnabled:YES trackpadPinchEnabled:NO observeSystem:YES];
+    int scans = deviceScans;
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.8]];
+    assert(!contactCallback && deviceScans == scans);
+    [controller stop];
+    za_core_destroy(core);
+    printf("  ZApps trackpad wake, reconnect, stale frame and cancellation tests passed\n");
+}
+
+static void testGestureResetAfterWake(void) {
+    ZACore *core = za_core_create(NULL, false);
+    assert(core);
+    const ZATouchPoint spread[] = {
+        {0.2, 0.2, 4, 1}, {0.2, 0.8, 4, 1}, {0.8, 0.2, 4, 1}, {0.8, 0.8, 4, 1}
+    };
+    const ZATouchPoint pinch[] = {
+        {0.4, 0.4, 4, 1}, {0.4, 0.6, 4, 1}, {0.6, 0.4, 4, 1}, {0.6, 0.6, 4, 1}
+    };
+    for (int session = 0; session < 2; ++session) {
+        // A reconnected device can start on a different clock from the last commit.
+        double t = session == 0 ? 120.0 : 1.0;
+        za_gesture_reset(core);
+        for (int close = 0; close <= 1; ++close) {
+            const ZATouchPoint *initial = close ? pinch : spread;
+            const ZATouchPoint *final = close ? spread : pinch;
+            za_gesture_feed_frame(core, initial, 4, t, 1.48, close);
+            za_gesture_feed_frame(core, initial, 4, t + 0.01, 1.48, close);
+            ZAGestureOutput began = za_gesture_feed_frame(core, final, 4, t + 0.02, 1.48, close);
+            assert(began.phase == ZAGesturePhaseBegan && began.is_opening == !close);
+            ZAGestureOutput end = za_gesture_feed_frame(core, NULL, 0, t + 0.03, 1.48, close);
+            assert(end.phase == ZAGesturePhaseCommitted && end.is_opening == !close);
+            t += 0.5;
+        }
+    }
+    za_core_destroy(core);
+}
+
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        testGestureResetAfterWake();
+        testTrackpadWakeRecovery();
         testMinimizeInput();
         testWindowRecoverySafety();
         testNowPlayingHardening();
