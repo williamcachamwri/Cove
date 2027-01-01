@@ -5,7 +5,7 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Snapzy 1:1 Radius & Shared Geometry Tokens
+// MARK: - Shared geometry
 
 enum CoveRadius {
     static let ornament: CGFloat = 4
@@ -29,7 +29,7 @@ enum CoveRadius {
 }
 
 /// Crisp white vector silhouette of Cove's approved v4 emblem (floating pearl orb nestled
-/// above the sweeping cove basin arc). Shared by the About sidebar tile and Welcome bloom.
+/// above the sweeping cove basin arc). Used in the onboarding animation.
 struct CoveBrandMarkView: View {
     var body: some View {
         GeometryReader { geo in
@@ -71,114 +71,7 @@ private struct CoveBasinArcShape: Shape {
     }
 }
 
-// MARK: - Snapzy 1:1 Icon Tint & Glossy Dark Squircle Tile
-
-/// Exact Snapzy `PreferencesIconTint`: pastel-band hue gradient washed toward white at the top
-/// and settling into rich chroma at the bottom on a near-black glossy squircle tile.
-struct CovePreferencesIconTint: Equatable {
-    var hue: Double
-    var saturation: Double = 0.60
-
-    static let blue = CovePreferencesIconTint(hue: 214)
-    static let periwinkle = CovePreferencesIconTint(hue: 238)
-    static let graphite = CovePreferencesIconTint(hue: 225, saturation: 0.07)
-
-    static var silver: LinearGradient {
-        LinearGradient(
-            colors: [Color(white: 0.98), Color(white: 0.76)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    var gradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color(hue: wrapped(hue - 3), saturation: saturation * 0.55, brightness: 1.0),
-                Color(hue: wrapped(hue + 3), saturation: saturation, brightness: 0.86),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    private func wrapped(_ degrees: Double) -> Double {
-        (degrees.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360) / 360
-    }
-}
-
-/// Exact Snapzy `PreferencesIconTile`: near-black glossy tile (`0.18 → 0.05`) with top-lit white
-/// hairline rim on `22pt` sidebar rows and 4-stop Icon Composer specular rim on large heroes.
-struct CovePreferencesIconTile<Glyph: View>: View {
-    var size: CGFloat
-    var tint: CovePreferencesIconTint = .blue
-    var duotone = false
-    @ViewBuilder let glyph: () -> Glyph
-
-    private var isLarge: Bool { size > 36 }
-
-    var body: some View {
-        let shape = isLarge ? CoveRadius.rect(size * 0.24) : CoveRadius.controlRect(forHeight: size)
-        styledGlyph
-            .frame(width: size, height: size)
-            .background {
-                shape.fill(
-                    LinearGradient(
-                        colors: [Color(white: 0.18), Color(white: 0.05)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            }
-            .overlay {
-                if isLarge {
-                    specularRim(shape)
-                } else {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.24), Color.white.opacity(0.04)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.5
-                    )
-                }
-            }
-    }
-
-    @ViewBuilder
-    private var styledGlyph: some View {
-        if duotone {
-            glyph().foregroundStyle(CovePreferencesIconTint.silver, tint.gradient)
-        } else {
-            glyph().foregroundStyle(tint.gradient)
-        }
-    }
-
-    private func specularRim(_ shape: RoundedRectangle) -> some View {
-        let rimWidth = size * 0.022
-        return ZStack {
-            shape.strokeBorder(
-                LinearGradient(
-                    stops: [
-                        .init(color: Color.white.opacity(0.55), location: 0.0),
-                        .init(color: Color.white.opacity(0.16), location: 0.30),
-                        .init(color: Color.white.opacity(0.05), location: 0.55),
-                        .init(color: Color.white.opacity(0.32), location: 1.0),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: rimWidth
-            )
-            shape
-                .inset(by: rimWidth)
-                .strokeBorder(Color.black.opacity(0.55), lineWidth: 0.75)
-        }
-    }
-}
-
-// MARK: - Navigation & Preferences Model (Snapzy 1:1 Architecture)
+// MARK: - Navigation and preferences
 
 public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
     case appearance
@@ -193,15 +86,11 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
 
     public var id: String { rawValue }
 
-    /// Unlabelled whitespace-separated sidebar groups (exact Snapzy `PreferencesTab.groups`).
     static let groups: [[CovePreferencesTab]] = [
         [.appearance, .behavior, .appGroups],
         [.miniPlayer, .messages, .calendar, .weather],
-        [.permissions],
-        [.about],
+        [.permissions, .about]
     ]
-
-    static let sidebarOrder: [CovePreferencesTab] = groups.flatMap { $0 }
 
     var title: String {
         switch self {
@@ -219,8 +108,8 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
 
     var symbol: String {
         switch self {
-        case .appearance:  return "menubar.dock.rectangle"
-        case .behavior:    return "sparkles"
+        case .appearance:  return "paintpalette"
+        case .behavior:    return "switch.2"
         case .appGroups:   return "square.grid.2x2.fill"
         case .miniPlayer:  return "music.note"
         case .messages:    return "message.fill"
@@ -228,20 +117,6 @@ public enum CovePreferencesTab: String, CaseIterable, Identifiable, Hashable {
         case .weather:     return "cloud.sun.fill"
         case .permissions: return "lock.shield.fill"
         case .about:       return "info.circle.fill"
-        }
-    }
-
-    var iconTint: CovePreferencesIconTint {
-        switch self {
-        case .appearance:  return .blue
-        case .behavior:    return CovePreferencesIconTint(hue: 282, saturation: 0.55)
-        case .appGroups:   return CovePreferencesIconTint(hue: 196, saturation: 0.62)
-        case .miniPlayer:  return CovePreferencesIconTint(hue: 350, saturation: 0.62)
-        case .messages:    return CovePreferencesIconTint(hue: 150, saturation: 0.60)
-        case .calendar:    return CovePreferencesIconTint(hue: 4, saturation: 0.68)
-        case .weather:     return CovePreferencesIconTint(hue: 204, saturation: 0.66)
-        case .permissions: return CovePreferencesIconTint(hue: 18, saturation: 0.64)
-        case .about:       return .blue
         }
     }
 }
@@ -281,64 +156,67 @@ struct CovePreferencesSearchGroup: Identifiable {
 
 private enum CoveSearchCatalog {
     static let entries: [CovePreferencesSearchEntry] = [
-        .init(tab: .appearance, section: "Dock Style", title: "Dock Style", keywords: ["glass", "snow", "winter", "christmas", "tide", "ocean", "water", "bloom", "flower", "garden", "dusk", "city", "pixel", "retro", "cat", "night", "theme", "scene", "animated", "background"]),
+        .init(tab: .appearance, section: "Dock Style", title: "Dock Style", keywords: ["glass", "snow", "winter", "christmas", "tide", "ocean", "water", "bloom", "flower", "garden", "dusk", "city", "pixel", "retro", "cat", "night", "minecraft", "blocks", "voxel", "theme", "scene", "animated", "background"]),
         .init(tab: .appearance, section: "Position & Size", title: "Position on Screen", keywords: ["left", "bottom", "right", "edge", "orientation"]),
         .init(tab: .appearance, section: "Position & Size", title: "Display", keywords: ["monitor", "screen", "roaming", "multi-monitor", "primary", "pinned"]),
         .init(tab: .appearance, section: "Position & Size", title: "Icon Size", keywords: ["tile", "scale", "pixels", "pt"]),
         .init(tab: .appearance, section: "Position & Size", title: "Magnification", keywords: ["fisheye", "hover", "zoom", "wave"]),
         .init(tab: .appearance, section: "Position & Size", title: "Magnified Size", keywords: ["large", "zoom", "max"]),
-        .init(tab: .appearance, section: "Position & Size", title: "Automatically Hide and Show Dock", keywords: ["autohide", "auto hide", "hide", "show", "edge"]),
-        .init(tab: .appearance, section: "Indicators & Apps", title: "Show Indicators for Open Apps", keywords: ["dot", "running", "active"]),
-        .init(tab: .appearance, section: "Indicators & Apps", title: "Show Suggested and Recent Apps", keywords: ["recents", "history"]),
-        .init(tab: .appearance, section: "Indicators & Apps", title: "Dim Hidden Application Icons", keywords: ["hidden", "opacity", "blur", "dim"]),
-        .init(tab: .appearance, section: "Indicators & Apps", title: "Festive Finder Icon", keywords: ["christmas", "santa", "hat", "scarf", "finder", "holiday", "noel"]),
+        .init(tab: .appearance, section: "Position & Size", title: "Automatically hide and show the Dock", keywords: ["autohide", "auto hide", "hide", "show", "edge"]),
+        .init(tab: .appearance, section: "Indicators & Apps", title: "Show indicators for open apps", keywords: ["dot", "running", "active"]),
+        .init(tab: .appearance, section: "Indicators & Apps", title: "Show suggested and recent apps", keywords: ["recents", "history"]),
+        .init(tab: .appearance, section: "Indicators & Apps", title: "Dim hidden application icons", keywords: ["hidden", "opacity", "blur", "dim"]),
+        .init(tab: .appearance, section: "Indicators & Apps", title: "Festive Finder icon", keywords: ["christmas", "santa", "hat", "scarf", "finder", "holiday", "noel"]),
         .init(tab: .appearance, section: "Dock Profiles", title: "Active Profile", keywords: ["profile", "work", "focus", "presentation", "layout", "preset", "cove://"]),
+        .init(tab: .appearance, section: "Dock Profiles", title: "Save Current Layout", keywords: ["profile", "preset"]),
 
         .init(tab: .appGroups, section: "Opening Style", title: "Default Group Style", keywords: ["group", "folder", "glass", "grid", "radial", "arc", "fan", "ios", "pages"]),
         .init(tab: .appGroups, section: "Dock Groups", title: "Dock Groups", keywords: ["group", "bundle", "folder", "apps", "add", "delete", "rename", "ungroup"]),
 
-        .init(tab: .behavior, section: "App Launcher (ZApps)", title: "Use ZApps Instead of macOS Apps", keywords: ["zapps", "apps", "launchpad", "launcher", "zig", "spotlight", "option space", "finder"]),
-        .init(tab: .behavior, section: "App Launcher (ZApps)", title: "4–5 Finger Trackpad Pinch", keywords: ["zapps", "trackpad", "pinch", "spread", "gesture", "multitouch"]),
+        .init(tab: .behavior, section: "App Launcher (ZApps)", title: "Use ZApps as the app launcher", keywords: ["zapps", "apps", "launchpad", "launcher", "zig", "spotlight", "option space", "finder"]),
+        .init(tab: .behavior, section: "App Launcher (ZApps)", title: "Trackpad pinch", keywords: ["4–5 finger", "4 finger", "5 finger", "zapps", "trackpad", "pinch", "spread", "gesture", "multitouch"]),
 
-        .init(tab: .behavior, section: "Dock Tools", title: "Dock-Anchored System HUD", keywords: ["volume", "brightness", "backlight", "osd", "bezel", "hud", "notch", "speaker", "sun", "input", "telex", "caps lock", "bluetooth", "airpods", "battery", "magsafe", "microphone", "mic", "mute", "downloads", "finder", "drop shelf"]),
-        .init(tab: .behavior, section: "Dock Tools", title: "Input Source & Caps Lock", keywords: ["keyboard", "language", "vietnamese", "telex", "abc", "input", "caps lock"]),
-        .init(tab: .behavior, section: "Dock Tools", title: "Bluetooth & Battery Events", keywords: ["bluetooth", "airpods", "headphones", "battery", "charging", "magsafe", "power"]),
-        .init(tab: .behavior, section: "Dock Tools", title: "Live Microphone Privacy", keywords: ["microphone", "mic", "mute", "unmute", "privacy", "call", "zoom", "meet"]),
-        .init(tab: .behavior, section: "Dock Tools", title: "Downloads & Finder Progress", keywords: ["downloads", "safari", "finder", "copy", "progress", "drop shelf", "activity"]),
-        .init(tab: .behavior, section: "Dock Tools", title: "External Display DDC/CI", keywords: ["ddc", "ci", "hdmi", "displayport", "usb-c", "external", "monitor", "brightness", "volume"]),
+        .init(tab: .behavior, section: "App Launcher (ZApps)", title: "Open ZApps", keywords: ["shortcut", "option space"]),
+        .init(tab: .behavior, section: "System HUD", title: "Show system controls in the Dock", keywords: ["volume", "brightness", "backlight", "osd", "bezel", "hud", "notch", "speaker", "sun", "input", "telex", "caps lock", "bluetooth", "airpods", "battery", "magsafe", "microphone", "mic", "mute", "downloads", "finder", "drop shelf"]),
+        .init(tab: .behavior, section: "System HUD", title: "Input source & Caps Lock", keywords: ["keyboard", "language", "vietnamese", "telex", "abc", "input", "caps lock"]),
+        .init(tab: .behavior, section: "System HUD", title: "Bluetooth & battery events", keywords: ["bluetooth", "airpods", "headphones", "battery", "charging", "magsafe", "power"]),
+        .init(tab: .behavior, section: "System HUD", title: "Show microphone controls", keywords: ["microphone", "mic", "mute", "unmute", "privacy", "call", "zoom", "meet"]),
+        .init(tab: .behavior, section: "System HUD", title: "Downloads & Finder progress", keywords: ["downloads", "safari", "finder", "copy", "progress", "drop shelf", "activity"]),
+        .init(tab: .behavior, section: "System HUD", title: "External display DDC/CI", keywords: ["ddc", "ci", "hdmi", "displayport", "usb-c", "external", "monitor", "brightness", "volume"]),
+        .init(tab: .behavior, section: "System HUD", title: "Preview System HUD", keywords: ["volume", "brightness", "microphone", "input"]),
         .init(tab: .behavior, section: "Dock Tools", title: "Privacy Shield", keywords: ["privacy", "shield", "screen share", "stream", "redact", "messages", "calendar", "zoom"]),
-        .init(tab: .behavior, section: "Dock Tools", title: "Hover Window Previews", keywords: ["expose", "thumbnails", "windows", "preview", "close", "hover"]),
-        .init(tab: .behavior, section: "Dock Tools", title: "Drop Shelf on File Drag", keywords: ["yoink", "dropover", "shelf", "drag", "drop", "files", "hold"]),
-        .init(tab: .behavior, section: "Dock Tools", title: "Open Folder Stacks on Hover", keywords: ["downloads", "stack", "fan", "grid", "quicklook", "hover"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Hover window previews", keywords: ["expose", "thumbnails", "windows", "preview", "close", "hover"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Show Drop Shelf when dragging files", keywords: ["yoink", "dropover", "shelf", "drag", "drop", "files", "hold"]),
+        .init(tab: .behavior, section: "Dock Tools", title: "Open folder stacks on hover", keywords: ["downloads", "stack", "fan", "grid", "quicklook", "hover"]),
         .init(tab: .behavior, section: "Window Minimize", title: "Minimize Effect", keywords: ["genie", "scale", "suck", "metal", "animation"]),
-        .init(tab: .behavior, section: "Window Minimize", title: "Minimize Windows into App Icon", keywords: ["fold", "collapse"]),
-        .init(tab: .behavior, section: "Autohide & Motion", title: "Completely Suppress macOS Dock", keywords: ["suppress", "block", "hide", "stock", "apple", "dock.app", "background", "opt+cmd+d"]),
-        .init(tab: .behavior, section: "Autohide & Motion", title: "Automatically Hide and Show Cove", keywords: ["autohide", "edge"]),
-        .init(tab: .behavior, section: "Autohide & Motion", title: "Auto-Hide in Fullscreen", keywords: ["fullscreen", "video", "game", "hide"]),
-        .init(tab: .behavior, section: "Autohide & Motion", title: "Launch Cove at Login", keywords: ["launchd", "login", "startup", "boot", "launch agent"]),
+        .init(tab: .behavior, section: "Window Minimize", title: "Minimize windows into app icon", keywords: ["fold", "collapse"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Hide the macOS Dock while Cove is running", keywords: ["suppress", "block", "hide", "stock", "apple", "dock.app", "background", "opt+cmd+d"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Automatically hide and show Cove", keywords: ["autohide", "edge"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Auto-hide in fullscreen", keywords: ["fullscreen", "video", "game", "hide"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Launch Cove at login", keywords: ["launchd", "login", "startup", "boot", "launch agent"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Auto-Hide Delay", keywords: ["delay", "seconds"]),
-        .init(tab: .behavior, section: "Autohide & Motion", title: "Animate Opening Applications", keywords: ["bounce", "launch", "jump"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Animate opening applications", keywords: ["bounce", "launch", "jump"]),
         .init(tab: .behavior, section: "Autohide & Motion", title: "Glass Ripple", keywords: ["reflection", "light", "hover", "badge", "indicator", "animations"]),
-        .init(tab: .behavior, section: "Autohide & Motion", title: "Press Scale Feedback", keywords: ["click", "press", "spring"]),
+        .init(tab: .behavior, section: "Autohide & Motion", title: "Enlarge icons when clicked", keywords: ["click", "press", "spring"]),
 
         .init(tab: .miniPlayer, section: "Inline Now Playing", title: "Show Mini Player in Dock", keywords: ["music", "spotify", "sodamusic", "media", "audio", "heart", "like"]),
         .init(tab: .miniPlayer, section: "Inline Now Playing", title: "Now Playing", keywords: ["track", "artist", "artwork", "paused"]),
 
-        .init(tab: .messages, section: "Unread Contact Avatars", title: "Show Unread Messages Pill", keywords: ["imessage", "sms", "avatars", "pill"]),
+        .init(tab: .messages, section: "Unread Contact Avatars", title: "Show unread Messages in the Dock", keywords: ["imessage", "sms", "avatars", "pill"]),
         .init(tab: .messages, section: "Unread Contact Avatars", title: "Maximum Avatars", keywords: ["count", "limit", "contacts"]),
-        .init(tab: .messages, section: "Unread Contact Avatars", title: "Preview Unread Pill on Dock", keywords: ["sample", "test", "preview"]),
+        .init(tab: .messages, section: "Unread Contact Avatars", title: "Preview unread messages in the Dock", keywords: ["sample", "test", "preview"]),
 
-        .init(tab: .calendar, section: "Calendar Integration", title: "Enable Calendar Widget", keywords: ["calendar", "schedule", "events", "quick peek", "dock"]),
+        .init(tab: .calendar, section: "Calendar Integration", title: "Enable Calendar widget", keywords: ["calendar", "schedule", "events", "quick peek", "dock"]),
         .init(tab: .calendar, section: "Calendar Integration", title: "Display Style", keywords: ["popover", "hover", "inline", "dock", "pill", "capsule"]),
-        .init(tab: .calendar, section: "Display Details", title: "Show Event Countdown", keywords: ["countdown", "next", "upcoming", "timer"]),
-        .init(tab: .calendar, section: "Display Details", title: "Show Lunar Date", keywords: ["lunar", "am lich", "chinese", "vietnamese"]),
-        .init(tab: .calendar, section: "Display Details", title: "Preview Sample Events on Dock", keywords: ["sample", "preview", "test", "calendar"]),
+        .init(tab: .calendar, section: "Display Details", title: "Show event countdown", keywords: ["countdown", "next", "upcoming", "timer"]),
+        .init(tab: .calendar, section: "Display Details", title: "Show lunar date", keywords: ["lunar", "am lich", "chinese", "vietnamese"]),
+        .init(tab: .calendar, section: "Display Details", title: "Preview sample events on Dock", keywords: ["sample", "preview", "test", "calendar"]),
 
-        .init(tab: .weather, section: "Weather Integration", title: "Enable Weather Widget", keywords: ["weather", "forecast", "temperature", "rain", "uv", "dock"]),
+        .init(tab: .weather, section: "Weather Integration", title: "Enable Weather widget", keywords: ["weather", "forecast", "temperature", "rain", "uv", "dock"]),
         .init(tab: .weather, section: "Weather Integration", title: "Display Style", keywords: ["weather", "popover", "hover", "inline", "dock", "pill", "capsule"]),
         .init(tab: .weather, section: "Forecast & Location", title: "Temperature Unit", keywords: ["celsius", "fahrenheit", "unit", "auto", "degrees"]),
         .init(tab: .weather, section: "Forecast & Location", title: "Location", keywords: ["city", "automatic", "custom", "gps", "search"]),
-        .init(tab: .weather, section: "Forecast & Location", title: "Preview Sample Weather on Dock", keywords: ["sample", "preview", "weather", "test"]),
+        .init(tab: .weather, section: "Forecast & Location", title: "Preview sample weather in the Dock", keywords: ["sample", "preview", "weather", "test"]),
 
         .init(tab: .permissions, section: "Permissions", title: "Accessibility", keywords: ["event tap", "genie", "tcc", "like"]),
         .init(tab: .permissions, section: "Permissions", title: "Screen Recording", keywords: ["capture", "window", "snapshot", "genie"]),
@@ -347,6 +225,7 @@ private enum CoveSearchCatalog {
         .init(tab: .permissions, section: "Permissions", title: "Location Services", keywords: ["weather", "location", "gps", "city", "corelocation"]),
         .init(tab: .permissions, section: "Permissions", title: "Contacts", keywords: ["photos", "avatars", "names"]),
 
+        .init(tab: .about, section: "About", title: "Software Updates", keywords: ["sparkle", "downloads", "version"]),
         .init(tab: .about, section: "About", title: "Guided Setup", keywords: ["onboarding", "welcome", "tour"]),
         .init(tab: .about, section: "About", title: "macOS Dock Layout", keywords: ["import", "sync", "plist"]),
     ]
@@ -356,7 +235,7 @@ private enum CoveSearchCatalog {
         guard !q.isEmpty else { return [] }
 
         var groups: [CovePreferencesSearchGroup] = []
-        for tab in CovePreferencesTab.sidebarOrder {
+        for tab in CovePreferencesTab.allCases {
             let tabMatches = tab.title.lowercased().contains(q)
             let settingMatches = entries.filter { entry in
                 entry.tab == tab && (
@@ -482,9 +361,6 @@ final class CoveSettingsStore: ObservableObject {
     private var previewMicMuted: Bool = false
 
     @Published var showMiniPlayer: Bool = true
-    @Published var nowPlayingSummary: String = "Idle — play audio in any app to reveal the Mini Player"
-    @Published var nowPlayingStateLabel: String = "Idle"
-    @Published var nowPlayingIsActive: Bool = false
 
     @Published var showMessagesPill: Bool = true
     @Published var maxMessagesAvatars: Int = 2
@@ -899,22 +775,11 @@ final class CoveSettingsStore: ObservableObject {
             let srcSuffix = (wSnap.sourceName?.isEmpty == false) ? " · \(wSnap.sourceName!)" : ""
             weatherLiveSummary = "\(wSnap.cityName) · \(tempStr) \(wSnap.conditionName)\(srcSuffix)"
         } else if !weatherUseCustomCity && !locationGranted {
-            weatherLiveSummary = "Grant Location Services below or pick a Custom City (zero IP tracking)"
+            weatherLiveSummary = "Allow location access or choose a city."
         } else {
-            let backend = DKWeatherMonitor.isAppleWeatherKitEntitled() ? "Apple WeatherKit" : "CoreLocation + coarse city grid"
-            weatherLiveSummary = "Private local forecast (\(backend))"
+            weatherLiveSummary = weatherUseCustomCity ? weatherCustomCity : "Using your current location."
         }
 
-        if let snap = controller?.nowPlayingMonitor.currentSnapshot, snap.hasVisibleMetadata {
-            let right = !snap.artist.isEmpty ? snap.artist : (snap.preferredBundleIdentifier ?? "Now Playing")
-            nowPlayingSummary = "\(snap.displayTitle) — \(right)"
-            nowPlayingStateLabel = snap.playing ? "Playing" : "Paused"
-            nowPlayingIsActive = true
-        } else {
-            nowPlayingSummary = "Idle — play audio in any app to reveal the Mini Player"
-            nowPlayingStateLabel = "Idle"
-            nowPlayingIsActive = false
-        }
         isCheckingPermissions = false
     }
 
@@ -1188,6 +1053,10 @@ final class CoveSettingsStore: ObservableObject {
     }
 
     func requestLocation() {
+        if locationGranted {
+            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices")
+            return
+        }
         DKWeatherMonitor.requestLocationAccess { [weak self] granted in
             Task { @MainActor in
                 guard let self else { return }
@@ -1218,6 +1087,10 @@ final class CoveSettingsStore: ObservableObject {
     }
 
     func requestCalendar() {
+        if calendarGranted {
+            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
+            return
+        }
         DKCalendarPeekController.requestCalendarAccess { [weak self] granted in
             Task { @MainActor in
                 guard let self else { return }
@@ -1234,7 +1107,7 @@ final class CoveSettingsStore: ObservableObject {
 
     func requestContacts() {
         let st = CNContactStore.authorizationStatus(for: .contacts)
-        if st == .denied || st == .restricted {
+        if contactsGranted || st == .denied || st == .restricted {
             openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts")
             return
         }
@@ -1253,129 +1126,192 @@ final class CoveSettingsStore: ObservableObject {
     }
 }
 
-// MARK: - Snapzy 1:1 SettingRow (Compact Single-Line Row + Hover ⓘ Hint)
+// MARK: - Settings controls
 
-private enum CoveSettingRowDescriptionStyle {
-    case hint
-    case subtitle
+private extension View {
+    func settingsForm() -> some View {
+        formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.top, 8, for: .scrollContent)
+    }
+
+    func settingAnchor(_ title: String) -> some View {
+        modifier(CoveSettingAnchor(title: title))
+    }
 }
 
-private struct CoveInfoHintBadge: View {
-    let text: String
-    @State private var isPresented = false
-    @State private var isHovered = false
+private struct CoveSettingAnchor: ViewModifier {
+    let title: String
+    @Environment(\.coveHighlightedSetting) private var highlightedSetting
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        Button {
-            isPresented.toggle()
-        } label: {
-            Image(systemName: "info.circle")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(isHovered ? Color.primary : Color.secondary.opacity(0.75))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(text)
-        .popover(isPresented: $isPresented, arrowEdge: .top) {
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 250, alignment: .leading)
-                .padding(10)
-        }
+    func body(content: Content) -> some View {
+        content
+            .background {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color.accentColor.opacity(highlightedSetting == title ? 0.14 : 0))
+                    .padding(-4)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: highlightedSetting == title)
+            }
+            .id(title)
     }
 }
 
 private struct CoveSettingRow<Content: View>: View {
     let title: String
     var description: String? = nil
-    var descriptionStyle: CoveSettingRowDescriptionStyle = .hint
-    var alignment: VerticalAlignment = .center
     @ViewBuilder let content: () -> Content
 
-    @Environment(\.coveHighlightedSetting) private var highlightedSetting
-
     var body: some View {
-        HStack(alignment: alignment, spacing: 12) {
+        LabeledContent {
+            content()
+        } label: {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(title)
-                    if descriptionStyle == .hint, let description, !description.isEmpty {
-                        CoveInfoHintBadge(text: description)
-                    }
-                }
-                if descriptionStyle == .subtitle, let description, !description.isEmpty {
+                Text(title)
+                if let description {
                     Text(description)
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-
-            Spacer(minLength: 12)
-            content()
         }
-        .id(title)
-        .background {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.accentColor.opacity(highlightedSetting == title ? 0.16 : 0))
-                .padding(.horizontal, -6)
-                .padding(.vertical, -4)
-                .animation(.easeInOut(duration: 0.35), value: highlightedSetting == title)
+        .settingAnchor(title)
+    }
+}
+
+// Keep the discrete values for keyboard, VoiceOver and drag without a row of tick marks.
+private struct CoveValueSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 1
+    let save: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var current: Double { min(range.upperBound, max(range.lowerBound, value)) }
+    private var label: String {
+        step < 1 ? String(format: "%.2f s", current) : "\(Int(current.rounded())) pt"
+    }
+
+    private func update(_ proposed: Double) {
+        let increment = ((proposed - range.lowerBound) / step).rounded()
+        let next = min(range.upperBound, max(range.lowerBound, range.lowerBound + increment * step))
+        guard next != value else { return }
+        value = next
+        save()
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Slider(value: Binding(get: { current }, set: update), in: range)
+                .frame(width: 170)
+                .accessibilityLabel(title)
+                .accessibilityValue(label)
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: update(current + step)
+                    case .decrement: update(current - step)
+                    @unknown default: break
+                    }
+                }
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .left, .down: update(current - step)
+                    case .right, .up: update(current + step)
+                    @unknown default: break
+                    }
+                }
+            Text(label)
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 44, alignment: .trailing)
+                .contentTransition(.numericText(value: current))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: current)
+                .accessibilityHidden(true)
         }
     }
 }
 
-// MARK: - Snapzy 1:1 Visual Option Tile & Large Era-Adaptive Mac Screen Mockups
+private struct CoveToggle: View {
+    let title: String
+    let description: String?
+    @Binding var isOn: Bool
+
+    init(_ title: String, description: String? = nil, isOn: Binding<Bool>) {
+        self.title = title
+        self.description = description
+        _isOn = isOn
+    }
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            Text(title)
+            if let description { Text(description) }
+        }
+        .accessibilityLabel(title)
+        .settingAnchor(title)
+    }
+}
+
+// The preview drawings have their own coordinate systems. Only the aspect ratio
+// participates in form sizing, so neither a drawing nor its selection ring widens a row.
+private struct CoveChoiceStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.965 : 1)
+            .opacity(configuration.isPressed ? 0.84 : 1)
+            .animation(reduceMotion ? nil : CoveSettingsMotion.move, value: configuration.isPressed)
+    }
+}
 
 private struct CoveVisualOptionTile<Thumbnail: View>: View {
     let title: String
     let isSelected: Bool
-    var size: CGSize = CGSize(width: 176, height: 112)
+    let size: CGSize
     let action: () -> Void
     @ViewBuilder let thumbnail: () -> Thumbnail
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovering = false
-
-    private static var ringInset: CGFloat { 3.5 }
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 7) {
-                thumbnail()
-                    .frame(width: size.width, height: size.height)
-                    .clipShape(CoveRadius.rect(10))
+            VStack(spacing: 5) {
+                Color.clear
+                    .aspectRatio(size.width / size.height, contentMode: .fit)
+                    .overlay {
+                        GeometryReader { proxy in
+                            thumbnail()
+                                .frame(width: size.width, height: size.height)
+                                .scaleEffect(!reduceMotion && hovered ? 1.035 : 1)
+                                .scaleEffect(proxy.size.width / size.width, anchor: .topLeading)
+                        }
+                    }
+                    .clipShape(CoveRadius.rect(7))
+                    .overlay { CoveRadius.rect(7).strokeBorder(.separator) }
+                    .padding(3)
                     .overlay {
                         CoveRadius.rect(10)
-                            .strokeBorder(hairlineColor, lineWidth: 0.75)
-                    }
-                    .shadow(color: .black.opacity(0.24), radius: 5, y: 2)
-                    .brightness(isHovering && !isSelected ? 0.04 : 0)
-                    .padding(Self.ringInset)
-                    .overlay {
-                        CoveRadius.rect(10 + Self.ringInset)
-                            .strokeBorder(Color.accentColor, lineWidth: 2.5)
+                            .strokeBorder(Color.accentColor, lineWidth: 2)
                             .opacity(isSelected ? 1 : 0)
                     }
+                    .accessibilityHidden(true)
 
                 Text(title)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-                    .lineLimit(1)
+                    .font(.callout.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected || hovered ? .primary : .secondary)
             }
+            .frame(maxWidth: size.width + 6)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: isSelected)
+        .buttonStyle(CoveChoiceStyle())
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : CoveSettingsMotion.move, value: hovered)
+        .animation(reduceMotion ? nil : CoveSettingsMotion.select, value: isSelected)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private var hairlineColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
     }
 }
 
@@ -1758,9 +1694,10 @@ private struct CoveMiniMacScreenFrame<Content: View>: View {
 }
 
 enum CoveDockStyle: UInt32, CaseIterable {
-    case glass = 0, snow = 1, bloom = 2, dusk = 3, tide = 4
+    case glass = 0, snow = 1, bloom = 2, dusk = 3, tide = 4, minecraft = 5
 
-    static let gallery: [CoveDockStyle] = [.glass, .bloom, .tide, .snow, .dusk]
+    static let gallery: [CoveDockStyle] = [.glass, .bloom, .tide, .snow, .dusk, .minecraft]
+    static let columns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: 5), count: gallery.count)
 
     var title: String {
         switch self {
@@ -1769,301 +1706,308 @@ enum CoveDockStyle: UInt32, CaseIterable {
         case .tide: return "Tide"
         case .bloom: return "Bloom"
         case .dusk: return "Night City"
+        case .minecraft: return "Minecraft"
         }
     }
 
     var detail: String {
         switch self {
-        case .glass: return "Apple’s Liquid Glass, matched to your Mac’s appearance."
-        case .snow: return "Fresh snow settles on the Dock. Pines and a snowman stand in the drift, icicles hang from the edge, and flakes keep falling."
-        case .tide: return "Your apps float in shallow water. Caustic light ripples across the floor, the surface rolls, and bubbles rise."
-        case .bloom: return "A paper card with a living meadow along its top edge. Stems sway, flowers open, and petals drift past."
-        case .dusk: return "A pixel-art city lives on top of your Dock. Windows switch on and off, neon signs buzz, rooftop beacons blink, and a ginger cat strolls past."
+        case .glass: return "Glass follows your Mac’s appearance."
+        case .snow: return "Brush snow off the pines under the northern lights."
+        case .tide: return "A sailboat rides the waves as fish leap through your wake."
+        case .bloom: return "Flowers open and a butterfly follows your pointer."
+        case .dusk: return "Light up the skyline as the last train passes."
+        case .minecraft: return "Unearth glowing blocks in a tiny pixel forest."
         }
     }
 }
 
-private struct CoveDockStylePreview: View {
+private enum CoveSettingsMotion {
+    static let select = Animation.spring(duration: 0.32, bounce: 0.14)
+    static let move = Animation.spring(duration: 0.19, bounce: 0.06)
+    static let swap = Animation.easeInOut(duration: 0.18)
+}
+
+// The illustrated backdrops belong to Settings. The layer painted above them
+// is the same native scene that drives the real Dock.
+private extension CoveDockStyle {
+    var artworkName: String { self == .dusk ? "Dusk" : title }
+
+    @MainActor
+    func illustration(_ prefix: String) -> NSImage? {
+        guard let url = Bundle.main.url(forResource: prefix + artworkName, withExtension: "jpg",
+                                        subdirectory: "DockScenes") else { return nil }
+        return NSImage(contentsOf: url)
+    }
+}
+
+private struct CoveScenery: View {
     let style: CoveDockStyle
+    var miniature = false
 
-    private static let tile = CGSize(width: 100, height: 68)
-    private static let dock = CGSize(width: 86, height: 24)
-    private let running: Set<CoveMockupRealApp> = [.finder, .music]
+    @MainActor private static let vistas = images("Vista")
+    @MainActor private static let chips = images("Chip")
 
-    private func texture(_ opacity: Double) -> some View {
-        Group {
-            if let img = DKGlassFloorView.grainTexture(for: DKDockFinish(rawValue: style.rawValue)) {
-                Image(nsImage: img).resizable(resizingMode: .tile).opacity(opacity)
-            }
-        }
-    }
-
-    private var accent: Color {
-        Color(nsColor: DKDockThemeScene.accentColor(for: DKDockFinish(rawValue: style.rawValue)))
-    }
-
-    @ViewBuilder private var slab: some View {
-        let h = Self.dock.height
-        let capsule = RoundedRectangle(cornerRadius: h * 0.42, style: .continuous)
-        switch style {
-        case .glass:
-            CoveMiniEraSurface(cornerRadius: h * 0.42, isDockFloor: true, darkStrength: 0.32)
-        case .snow:
-            capsule
-                .fill(LinearGradient(colors: [Color(red: 0.235, green: 0.315, blue: 0.465),
-                                              Color(red: 0.065, green: 0.085, blue: 0.165)],
-                                     startPoint: .top, endPoint: .bottom))
-                .overlay(texture(0.8).clipShape(capsule))
-                .overlay(capsule.strokeBorder(LinearGradient(colors: [Color(red: 0.92, green: 0.97, blue: 1).opacity(0.5), .clear, .black.opacity(0.5)],
-                                                             startPoint: .top, endPoint: .bottom), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.38), radius: 3, y: 2)
-                .overlay(alignment: .top) {
-                    Canvas { ctx, size in
-                        let base = size.height
-                        let inset: CGFloat = 6
-                        var cap = Path()
-                        cap.move(to: CGPoint(x: inset, y: base + 0.6))
-                        var x = inset
-                        while x <= size.width - inset {
-                            let e = min(1, min(x - inset, size.width - inset - x) / 6)
-                            let d = e * (1.4 + 0.6 * sin(x * 0.5 + 1.3))
-                            cap.addLine(to: CGPoint(x: x, y: base - d))
-                            x += 1
-                        }
-                        cap.addLine(to: CGPoint(x: size.width - inset, y: base + 0.6))
-                        cap.closeSubpath()
-                        ctx.fill(cap, with: .color(Color(red: 0.965, green: 0.98, blue: 1)))
-                        for (tx, th) in [(0.12, 7.0), (0.19, 5.0), (0.62, 6.5), (0.84, 5.5)] {
-                            let cx = size.width * tx
-                            var tree = Path()
-                            tree.move(to: CGPoint(x: cx, y: base - 1 - th))
-                            tree.addLine(to: CGPoint(x: cx + th * 0.36, y: base - 1))
-                            tree.addLine(to: CGPoint(x: cx - th * 0.36, y: base - 1))
-                            tree.closeSubpath()
-                            ctx.fill(tree, with: .color(Color(red: 0.15, green: 0.31, blue: 0.28)))
-                            var snowTip = Path()
-                            snowTip.move(to: CGPoint(x: cx, y: base - 1 - th))
-                            snowTip.addLine(to: CGPoint(x: cx + th * 0.16, y: base - 1 - th * 0.55))
-                            snowTip.addLine(to: CGPoint(x: cx - th * 0.16, y: base - 1 - th * 0.55))
-                            snowTip.closeSubpath()
-                            ctx.fill(snowTip, with: .color(.white))
-                        }
-                        let sx = size.width * 0.36
-                        ctx.fill(Path(ellipseIn: CGRect(x: sx - 1.8, y: base - 4.6, width: 3.6, height: 3.6)), with: .color(.white))
-                        ctx.fill(Path(ellipseIn: CGRect(x: sx - 1.2, y: base - 6.8, width: 2.4, height: 2.4)), with: .color(.white))
-                        for (fx, fy) in [(0.08, 0.15), (0.27, 0.45), (0.45, 0.1), (0.55, 0.55), (0.72, 0.25), (0.93, 0.5), (0.36, 0.2)] {
-                            ctx.fill(Path(ellipseIn: CGRect(x: size.width * fx, y: size.height * fy * 0.6, width: 1.3, height: 1.3)),
-                                     with: .color(.white.opacity(0.9)))
-                        }
-                    }
-                    .frame(height: 22)
-                    .offset(y: -22)
-                }
-        case .tide:
-            capsule
-                .fill(LinearGradient(colors: [Color(red: 0.07, green: 0.30, blue: 0.36),
-                                              Color(red: 0.01, green: 0.055, blue: 0.09)],
-                                     startPoint: .top, endPoint: .bottom))
-                .overlay(texture(0.28).clipShape(capsule))
-                .overlay {
-                    Canvas { ctx, size in
-                        var wave = Path()
-                        for i in stride(from: 0, through: size.width, by: 1) {
-                            let y = 2.2 + 0.9 * sin(i / 5)
-                            if i == 0 { wave.move(to: CGPoint(x: i, y: y)) } else { wave.addLine(to: CGPoint(x: i, y: y)) }
-                        }
-                        ctx.stroke(wave, with: .color(.white.opacity(0.75)), lineWidth: 0.6)
-                        for (bx, by, r) in [(0.2, 0.7, 1.4), (0.55, 0.55, 1.0), (0.82, 0.75, 1.6)] {
-                            ctx.stroke(Path(ellipseIn: CGRect(x: size.width * bx, y: size.height * by, width: r * 2, height: r * 2)),
-                                       with: .color(.white.opacity(0.7)), lineWidth: 0.4)
-                        }
-                    }
-                    .clipShape(capsule)
-                }
-                .overlay(capsule.strokeBorder(LinearGradient(colors: [Color(red: 0.85, green: 1, blue: 1).opacity(0.5), .clear, .black.opacity(0.5)],
-                                                             startPoint: .top, endPoint: .bottom), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.38), radius: 3, y: 2)
-        case .bloom:
-            let card = RoundedRectangle(cornerRadius: h * 0.24, style: .continuous)
-            card
-                .fill(LinearGradient(colors: [Color(red: 0.972, green: 0.958, blue: 0.926),
-                                              Color(red: 0.918, green: 0.895, blue: 0.848)],
-                                     startPoint: .top, endPoint: .bottom))
-                .overlay(texture(1).clipShape(card))
-                .overlay(card.strokeBorder(LinearGradient(colors: [.white.opacity(0.9), Color(red: 0.45, green: 0.37, blue: 0.27).opacity(0.34)],
-                                                          startPoint: .top, endPoint: .bottom), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.22), radius: 3, y: 2.5)
-                .overlay(alignment: .top) {
-                    Canvas { ctx, size in
-                        let colors: [Color] = [Color(red: 0.82, green: 0.46, blue: 0.38), Color(red: 0.88, green: 0.70, blue: 0.36),
-                                               Color(red: 0.88, green: 0.60, blue: 0.64), Color(red: 0.64, green: 0.57, blue: 0.80)]
-                        var i = 0
-                        var x: CGFloat = 3
-                        while x < size.width - 2 {
-                            let hgt = 3 + CGFloat((i * 37) % 6)
-                            let lean = CGFloat((i * 13) % 5) - 2
-                            var stem = Path()
-                            stem.move(to: CGPoint(x: x, y: size.height))
-                            stem.addQuadCurve(to: CGPoint(x: x + lean * 0.5, y: size.height - hgt), control: CGPoint(x: x, y: size.height - hgt * 0.6))
-                            ctx.stroke(stem, with: .color(Color(red: 0.42, green: 0.54, blue: 0.36)), lineWidth: 0.5)
-                            if i % 3 == 0 {
-                                ctx.fill(Path(ellipseIn: CGRect(x: x + lean * 0.5 - 1.1, y: size.height - hgt - 1.1, width: 2.2, height: 2.2)),
-                                         with: .color(colors[i % colors.count]))
-                            }
-                            i += 1
-                            x += 3.4
-                        }
-                    }
-                    .frame(height: 10)
-                    .offset(y: -10)
-                }
-        case .dusk:
-            capsule
-                .fill(LinearGradient(colors: [Color(red: 0.125, green: 0.105, blue: 0.265),
-                                              Color(red: 0.40, green: 0.20, blue: 0.36)],
-                                     startPoint: .top, endPoint: .bottom))
-                .overlay(capsule.strokeBorder(LinearGradient(colors: [Color(red: 0.86, green: 0.74, blue: 1).opacity(0.45), .clear, .black.opacity(0.5)],
-                                                             startPoint: .top, endPoint: .bottom), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.36), radius: 3, y: 2)
-                .overlay(alignment: .top) {
-                    Canvas { ctx, size in
-                        let u: CGFloat = 1
-                        let base = size.height
-                        let far = Color(red: 0.20, green: 0.155, blue: 0.34)
-                        let near = Color(red: 0.072, green: 0.056, blue: 0.125)
-                        let roof = Color(red: 0.27, green: 0.20, blue: 0.44)
-                        let warm = Color(red: 1, green: 0.82, blue: 0.44)
-                        func px(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ c: Color) {
-                            ctx.fill(Path(CGRect(x: x * u, y: base - (y + h) * u, width: w * u, height: h * u)), with: .color(c))
-                        }
-                        var x: CGFloat = 6
-                        var i = 0
-                        while x < size.width - 6 {
-                            let bw = CGFloat(3 + (i * 7) % 4), bh = CGFloat(9 + (i * 5) % 8)
-                            px(x, 0, bw, bh, far)
-                            x += bw; i += 1
-                        }
-                        x = 6; i = 0
-                        while x < size.width - 6 {
-                            let bw = CGFloat(3 + (i * 5) % 4), bh = CGFloat(4 + (i * 11) % 7)
-                            px(x, 0, bw, bh, near)
-                            px(x, bh - 1, bw, 1, roof)
-                            if i % 3 == 1 { px(x + 1, bh, 1, 3, near); px(x + 1, bh + 3, 1, 1, Color(red: 1, green: 0.28, blue: 0.28)) }
-                            var wy: CGFloat = 1
-                            while wy < bh - 2 {
-                                if (i + Int(wy)) % 3 != 0 { px(x + 1, wy, 1, 1, warm) }
-                                wy += 2
-                            }
-                            if i == 4 { px(x, bh - 4, 3, 1, Color(red: 1, green: 0.36, blue: 0.66)) }
-                            x += bw; i += 1
-                        }
-                        px(size.width * 0.38, 0, 4, 2, Color(red: 0.97, green: 0.63, blue: 0.30))
-                        px(size.width * 0.38 + 3, 2, 2, 1, Color(red: 0.97, green: 0.63, blue: 0.30))
-                        px(size.width * 0.88, 16, 2, 4, Color(red: 1, green: 0.94, blue: 0.78))
-                        px(size.width * 0.88 + 2, 15, 1, 1, Color(red: 1, green: 0.94, blue: 0.78))
-                        px(size.width * 0.88 + 2, 20, 1, 1, Color(red: 1, green: 0.94, blue: 0.78))
-                        for (fx, fy) in [(0.15, 19.0), (0.3, 21.0), (0.52, 18.0), (0.7, 20.0)] {
-                            px((size.width * fx).rounded(), fy, 1, 1, .white.opacity(0.85))
-                        }
-                    }
-                    .frame(height: 22)
-                    .offset(y: -22)
-                }
-        }
-    }
-
-    @ViewBuilder private var indicator: some View {
-        switch style {
-        case .glass:
-            Circle().fill(Color.white).frame(width: 2, height: 2)
-        case .bloom:
-            Capsule().fill(accent.opacity(0.92)).frame(width: 3.2, height: 1.4)
-        default:
-            Circle().fill(accent).frame(width: 2, height: 2).shadow(color: accent, radius: 1.4)
-        }
+    @MainActor private static func images(_ prefix: String) -> [CoveDockStyle: NSImage] {
+        Dictionary(uniqueKeysWithValues: CoveDockStyle.allCases.compactMap { style in
+            style.illustration(prefix).map { (style, $0) }
+        })
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            if let wallpaper = CoveMiniDesktopWallpaperCache.shared.thumbnailImage() {
-                Image(nsImage: wallpaper).resizable().scaledToFill()
-                    .frame(width: Self.tile.width, height: Self.tile.height).clipped()
-            } else {
-                Color(red: 0.32, green: 0.45, blue: 0.52)
-            }
-            HStack(spacing: 3) {
-                ForEach([CoveMockupRealApp.finder, .safari, .music, .messages], id: \.self) { app in
-                    CoveMiniRealIconView(app: app, size: 16)
-                        .saturation(style == .glass ? 1 : 0.9)
-                        .shadow(color: .black.opacity(0.22), radius: 0.6, y: 0.5)
-                        .overlay(alignment: .bottom) {
-                            if running.contains(app) { indicator.offset(y: 3) }
+        if let image = (miniature ? Self.chips : Self.vistas)[style] {
+            Image(nsImage: image).resizable().scaledToFill()
+        } else {
+            Color(nsColor: .underPageBackgroundColor)
+        }
+    }
+}
+
+private final class CoveStyleSceneView: NSView {
+    private let scene: DKDockThemeScene
+    private let style: CoveDockStyle
+    var floorHeight: CGFloat = 44
+    var reducedMotion = false
+    var contact: CGFloat?
+
+    init(style: CoveDockStyle) {
+        self.style = style
+        scene = DKDockThemeScene(finish: DKDockFinish(rawValue: style.rawValue))
+        super.init(frame: .zero)
+        layer = CALayer()
+        wantsLayer = true
+        layer?.addSublayer(scene)
+        scene.decorated = true
+        scene.bodyLayer.masksToBounds = true
+        scene.bodyLayer.cornerRadius = style == .minecraft ? 6 : (style == .bloom ? 16 : 28)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 0 else { return }
+        let scale = floorHeight / 66
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        scene.setAffineTransform(.identity)
+        scene.layout(inBounds: CGRect(x: 0, y: 0, width: bounds.width / scale, height: 66),
+                     bodyHeight: 66, orientation: DKOrientation(rawValue: 0), scale: window?.backingScaleFactor ?? 2)
+        scene.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
+        scene.position = CGPoint(x: bounds.midX, y: floorHeight / 2)
+        CATransaction.commit()
+        updateContact()
+    }
+
+    func updateContact() {
+        guard scene.bounds.width > 0 else { return }
+        scene.pointerMoved(to: CGPoint(x: (contact ?? 0) * scene.bounds.width, y: 33), active: contact != nil)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scene.paused = window == nil
+    }
+}
+
+private struct CovePreviewFloor: NSViewRepresentable {
+    let style: CoveDockStyle
+    let height: CGFloat
+    let contact: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeNSView(context: Context) -> CoveStyleSceneView { CoveStyleSceneView(style: style) }
+
+    func updateNSView(_ view: CoveStyleSceneView, context: Context) {
+        let newContact = reduceMotion ? nil : contact
+        if view.floorHeight != height || view.reducedMotion != reduceMotion {
+            view.reducedMotion = reduceMotion
+            view.floorHeight = height
+            view.needsLayout = true
+        }
+        if view.contact != newContact {
+            view.contact = newContact
+            view.updateContact()
+        }
+    }
+}
+
+private struct CoveDockStage: View {
+    let style: CoveDockStyle
+    let tileSize: Double
+    let largeSize: Double
+    let magnification: Bool
+    let indicators: Bool
+    @State private var pointer: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let apps: [CoveMockupRealApp] = [.finder, .safari, .messages, .mail, .maps, .photos, .music, .notes, .settings]
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size: CGFloat = min(proxy.size.width / 11, 44, max(24, CGFloat(tileSize) * 0.62))
+            let width = size * 10.2
+            let height = size * 1.29
+            let contact: CGFloat? = pointer.map { min(1, max(0, ($0 - proxy.size.width / 2) / width + 0.5)) }
+
+            ZStack(alignment: .bottom) {
+                CoveScenery(style: style)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .id(style)
+                    .transition(.opacity)
+                    .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: style)
+
+                ZStack(alignment: .bottom) {
+                    if style == .glass {
+                        if #available(macOS 26, *) {
+                            Color.clear.frame(height: height)
+                                .glassEffect(.regular, in: Capsule())
+                        } else {
+                            CoveMiniEraSurface(cornerRadius: height * 0.42, isDockFloor: true)
+                                .frame(height: height)
                         }
+                    } else {
+                        CovePreviewFloor(style: style, height: height, contact: contact)
+                            .frame(height: proxy.size.height - 12)
+                            .id(style)
+                            .transition(.opacity)
+                    }
+                }
+                .frame(width: width)
+                .shadow(color: .black.opacity(0.20), radius: 6, y: 4)
+                .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: style)
+                .padding(.bottom, 12)
+
+                HStack(spacing: size * 0.08) {
+                    ForEach(apps.indices, id: \.self) { index in
+                        appIcon(index, size: size, contact: contact)
+                    }
+                }
+                .frame(width: width, height: height)
+                .padding(.bottom, 12)
+                .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point):
+                    pointer = abs(point.x - proxy.size.width / 2) < width / 2 && point.y > proxy.size.height - height * 2.1
+                        ? point.x : nil
+                case .ended: pointer = nil
                 }
             }
-            .frame(width: Self.dock.width, height: Self.dock.height)
-            .background { slab }
-            .padding(.bottom, 6)
         }
-        .frame(width: Self.tile.width, height: Self.tile.height)
+        .clipShape(CoveRadius.rect(12))
+        .overlay { CoveRadius.rect(12).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
         .accessibilityHidden(true)
     }
-}
 
-private struct CoveMiniDesktopPositionThumbnail: View {
-    /// 0 = bottom, 1 = left, 2 = right
-    let orientation: Int
-
-    var body: some View {
-        CoveMiniMacScreenFrame {
-            if orientation == 1 || orientation == 2 {
-                HStack {
-                    if orientation == 2 { Spacer(minLength: 0) }
-                    VStack(spacing: 2.5) {
-                        CoveMiniRealIconView(app: .finder, size: 9.5)
-                        CoveMiniRealIconView(app: .safari, size: 9.5)
-                        CoveMiniRealIconView(app: .messages, size: 9.5)
-                        CoveMiniRealIconView(app: .calendar, size: 9.5)
-                        CoveMiniRealIconView(app: .notes, size: 9.5)
-                        Rectangle()
-                            .fill(Color.white.opacity(0.30))
-                            .frame(width: 7.5, height: 0.6)
-                            .padding(.vertical, 0.5)
-                        CoveMiniRealIconView(app: .trash, size: 9.5)
-                    }
-                    .padding(.vertical, 4.0)
-                    .padding(.horizontal, 3.0)
-                    .background(CoveMiniEraSurface(cornerRadius: 5.0, isDockFloor: true, darkStrength: 0.50))
-                    .shadow(color: .black.opacity(0.38), radius: 3.5, y: 1.5)
-                    .padding(orientation == 1 ? .leading : .trailing, 3.8)
-                    .padding(.top, 9)
-                    if orientation == 1 { Spacer(minLength: 0) }
-                }
-            } else {
-                VStack {
-                    Spacer(minLength: 0)
-                    HStack(alignment: .top, spacing: 3.2) {
-                        CoveMiniRealIconView(app: .finder, size: 11.8, isRunning: true)
-                        CoveMiniRealIconView(app: .safari, size: 11.8, isRunning: true)
-                        CoveMiniRealIconView(app: .messages, size: 11.8)
-                        CoveMiniRealIconView(app: .calendar, size: 11.8)
-                        CoveMiniRealIconView(app: .notes, size: 11.8)
-                        CoveMiniRealIconView(app: .settings, size: 11.8)
-                        Rectangle()
-                            .fill(Color.white.opacity(0.30))
-                            .frame(width: 0.6, height: 9.5)
-                            .padding(.top, 1.0)
-                        CoveMiniRealIconView(app: .trash, size: 11.8)
-                    }
-                    .padding(.horizontal, 5.2)
-                    .padding(.top, 3.5)
-                    .padding(.bottom, 2.4)
-                    .background(CoveMiniEraSurface(cornerRadius: 6.2, isDockFloor: true, darkStrength: 0.50))
-                    .shadow(color: .black.opacity(0.40), radius: 4, y: 1.5)
-                    .padding(.bottom, 4.0)
+    private func appIcon(_ index: Int, size: CGFloat, contact: CGFloat?) -> some View {
+        let distance = CGFloat(index - apps.count / 2) - ((contact ?? -2) - 0.5) * 10.2 / 1.08
+        let influence = max(0, 1 - abs(distance) / 2.15)
+        let lift: CGFloat = !reduceMotion && magnification ? min(0.60, max(0, CGFloat(largeSize / max(tileSize, 1) - 1))) : 0
+        let scale = 1 + lift * influence * influence
+        let shift = min(1, max(-1, distance)) * size * lift * 0.72 * max(0, 1 - abs(distance) / 4)
+        let accent = Color(nsColor: DKDockThemeScene.accentColor(for: DKDockFinish(rawValue: style.rawValue)))
+        return CoveMiniRealIconView(app: apps[index], size: size)
+            .shadow(color: .black.opacity(0.24), radius: 1.2, y: 1)
+            .scaleEffect(scale, anchor: .bottom)
+            .overlay(alignment: .bottom) {
+                if indicators && [0, 1, 3, 6].contains(index) {
+                    RoundedRectangle(cornerRadius: style == .minecraft ? 0 : 2)
+                        .fill(accent).frame(width: style == .bloom ? 5 : 2.6, height: 2.6)
+                        .offset(y: 3.5)
                 }
             }
+            .offset(x: shift)
+            .animation(reduceMotion ? nil : CoveSettingsMotion.move, value: contact)
+    }
+}
+
+private struct CoveDockGallery: View {
+    @ObservedObject var store: CoveSettingsStore
+    @State private var hover: CoveDockStyle?
+    @State private var preview: CoveDockStyle?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selection
+
+    private var style: CoveDockStyle { preview ?? store.dockFinish }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            CoveDockStage(style: style, tileSize: store.tileSize, largeSize: store.largeSize,
+                          magnification: store.magnification, indicators: store.showIndicators)
+                .frame(height: 158)
+            LazyVGrid(columns: CoveDockStyle.columns, spacing: 10) {
+                ForEach(CoveDockStyle.gallery, id: \.self) { option in
+                    choice(option)
+                }
+            }
+            Text(style.detail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(.opacity)
+                .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: style)
         }
+        .padding(.vertical, 4)
+        .task(id: hover) {
+            guard let hover else { preview = nil; return }
+            // Passing through a row en route to another setting should not cycle scenes.
+            do { try await Task.sleep(for: .milliseconds(115)) } catch { return }
+            preview = hover
+        }
+    }
+
+    private func choice(_ option: CoveDockStyle) -> some View {
+        let selected = store.dockFinish == option
+        return Button {
+            guard !selected else { return }
+            preview = nil
+            store.dockFinish = option
+            store.applyAndSave()
+        } label: {
+            VStack(spacing: 4) {
+                Color.clear
+                    .aspectRatio(1.54, contentMode: .fit)
+                    .overlay {
+                        GeometryReader { proxy in
+                            CoveScenery(style: option, miniature: true)
+                                .frame(width: proxy.size.width, height: proxy.size.height)
+                                .scaleEffect(!reduceMotion && hover == option ? 1.09 : 1)
+                        }
+                    }
+                    .clipShape(CoveRadius.rect(8))
+                    .overlay { CoveRadius.rect(8).strokeBorder(.primary.opacity(0.13), lineWidth: 0.5) }
+                    .padding(3)
+                    .overlay {
+                        if selected {
+                            CoveRadius.rect(11)
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .matchedGeometryEffect(id: "selection", in: selection)
+                        }
+                    }
+                Text(option.title)
+                    .font(.callout.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected || hover == option ? .primary : .secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: 105)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(CoveChoiceStyle())
+        .onHover { inside in
+            if inside { hover = option } else if hover == option { hover = nil }
+        }
+        .animation(reduceMotion ? nil : CoveSettingsMotion.select, value: store.dockFinish)
+        .animation(reduceMotion ? nil : CoveSettingsMotion.move, value: hover)
+        .accessibilityLabel(option.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(option.detail)
     }
 }
 
@@ -2671,6 +2615,7 @@ private struct CoveWeatherCitySearchCard: View {
 }
 
 private struct CoveAppGroupMemberRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let member: CoveAppGroupMemberSnapshot
     let totalCount: Int
     let onMoveUp: () -> Void
@@ -2732,7 +2677,7 @@ private struct CoveAppGroupMemberRow: View {
                 )
             }
             .opacity(isHovering ? 1.0 : 0.42)
-            .animation(.easeOut(duration: 0.12), value: isHovering)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovering)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -2767,6 +2712,7 @@ private struct CoveAppGroupMemberRow: View {
 }
 
 private struct CoveAppGroupEditorCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let group: CoveAppGroupSnapshot
     @ObservedObject var store: CoveSettingsStore
     @State private var draftName: String
@@ -2919,7 +2865,7 @@ private struct CoveAppGroupEditorCard: View {
                 .help("Group Actions")
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) { isExpanded.toggle() }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { isExpanded.toggle() }
                 } label: {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
@@ -3070,640 +3016,360 @@ private struct CoveAppGroupEditorCard: View {
     }
 }
 
-// MARK: - Snapzy 1:1 Sidebar Profile Header & Rows
+// MARK: - Sidebar and search
 
-private struct CoveSidebarIcon: View {
+// NSSearchField keeps text editing active while the user steps through results.
+// Delegate commands are scoped to this editor so arrow keys elsewhere stay native.
+private struct CoveSettingsSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let focusRequest: Int
+    let move: (Int) -> Void
+    let submit: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = "Search"
+        field.setAccessibilityLabel("Search settings")
+        field.delegate = context.coordinator
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        let coordinator = context.coordinator
+        let focus = focusRequest != coordinator.parent.focusRequest
+        coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
+        if focus { field.selectText(nil) }
+    }
+
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: CoveSettingsSearchField
+        init(_ parent: CoveSettingsSearchField) { self.parent = parent }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSSearchField else { return }
+            parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard !textView.hasMarkedText(), !parent.text.isEmpty else { return false }
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)): parent.submit()
+            case #selector(NSResponder.moveUp(_:)): parent.move(-1)
+            case #selector(NSResponder.moveDown(_:)): parent.move(1)
+            default: return false
+            }
+            return true
+        }
+    }
+}
+
+private struct CoveSidebarLabel: View {
     let tab: CovePreferencesTab
-    var size: CGFloat = 22
-    var duotone: Bool = true
+    let selected: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if tab == .about {
-            CovePreferencesIconTile(size: size, tint: tab.iconTint, duotone: false) {
-                CoveBrandMarkView()
-                    .frame(width: size * 0.72, height: size * 0.72)
-            }
-        } else {
-            CovePreferencesIconTile(size: size, tint: tab.iconTint, duotone: duotone) {
-                Image(systemName: tab.symbol)
-                    .symbolRenderingMode(duotone ? .palette : .monochrome)
-                    .font(.system(size: size * 0.50, weight: .bold, design: .rounded))
-            }
+        Label {
+            Text(tab.title)
+        } icon: {
+            icon.frame(width: 20, height: 20)
+                .accessibilityHidden(true)
         }
-    }
-}
-
-private struct CoveSidebarProfileHeader: View {
-    let isSelected: Bool
-    let action: () -> Void
-
-    @State private var isHovering = false
-
-    private var appVersion: String {
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        return "v\(v)"
+        .padding(.vertical, 2)
     }
 
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: 40, height: 40)
-                    .shadow(color: Color.black.opacity(0.15), radius: 3, y: 1)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: "Cove")
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 6, height: 6)
-
-                        Text(verbatim: "\(appVersion) · Stable")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+    @ViewBuilder private var icon: some View {
+        switch tab {
+        case .miniPlayer: CoveMiniRealIconView(app: .music, size: 24)
+        case .messages: CoveMiniRealIconView(app: .messages, size: 24)
+        case .calendar: CoveMiniRealIconView(app: .calendar, size: 24)
+        case .weather: CoveMiniRealIconView(app: .weather, size: 24)
+        case .about:
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().scaledToFit().frame(width: 24, height: 24)
+        case .appearance, .behavior, .appGroups, .permissions:
+            let tint: Color = switch tab {
+            case .appearance: .indigo
+            case .behavior: .blue
+            case .appGroups: .orange
+            default: .gray
+            }
+            CoveRadius.rect(5)
+                .fill(tint.gradient)
+                .overlay {
+                    Image(systemName: tab.symbol)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .symbolEffect(.bounce, value: !reduceMotion && selected)
                 }
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 6)
-            .frame(height: 54)
-            .background {
-                CoveRadius.rect(CoveRadius.card)
-                    .fill(Color.primary.opacity(isSelected ? 0.08 : (isHovering ? 0.045 : 0)))
-            }
-            .contentShape(CoveRadius.rect(CoveRadius.card))
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .help("About Cove")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct CoveSidebarRow: View {
-    let tab: CovePreferencesTab
-    let isSelected: Bool
-    let action: () -> Void
-
-    @State private var isHovering = false
-    private static let height: CGFloat = 32
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                CoveSidebarIcon(tab: tab, size: 22, duotone: true)
-                Text(tab.title)
-                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 7)
-            .frame(height: Self.height)
-            .background {
-                CoveRadius.controlRect(forHeight: Self.height)
-                    .fill(Color.primary.opacity(isSelected ? 0.08 : (isHovering ? 0.045 : 0)))
-            }
-            .contentShape(CoveRadius.controlRect(forHeight: Self.height))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct CoveSidebarSearchResultRow: View {
-    let entry: CovePreferencesSearchEntry
-    let query: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    @State private var isHovering = false
-    private static let leadingInset: CGFloat = 7 + 22 + 9
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(highlightedTitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(2)
-                if let section = entry.section, !section.isEmpty {
-                    Text(section)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, Self.leadingInset)
-            .padding(.trailing, 7)
-            .padding(.vertical, 5)
-            .background {
-                CoveRadius.controlRect(forHeight: 32)
-                    .fill(Color.primary.opacity(isSelected ? 0.08 : (isHovering ? 0.045 : 0)))
-            }
-            .contentShape(CoveRadius.controlRect(forHeight: 32))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-    }
-
-    private var highlightedTitle: AttributedString {
-        var attr = AttributedString(entry.title)
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !q.isEmpty, let r = attr.range(of: q, options: .caseInsensitive) {
-            attr[r].font = .system(size: 12, weight: .semibold)
-        }
-        return attr
     }
 }
 
 private struct CovePreferencesSidebar: View {
     @ObservedObject var store: CoveSettingsStore
-    @State private var searchGroups: [CovePreferencesSearchGroup] = []
-    @State private var activeResultID: String?
-    @FocusState private var isSearchFocused: Bool
+    @State private var focusRequest = 0
+    @State private var activeResult: CovePreferencesSearchEntry?
 
-    private var isSearching: Bool {
-        !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var query: String {
+        store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var flatResults: [CovePreferencesSearchEntry] {
-        searchGroups.flatMap { group in
-            [CovePreferencesSearchEntry(page: group.tab)] + group.settings
-        }
+    private var selection: Binding<CovePreferencesSearchEntry?> {
+        Binding(
+            get: { query.isEmpty ? CovePreferencesSearchEntry(page: store.selectedTab) : activeResult },
+            set: { entry in
+                guard let entry else { return }
+                if query.isEmpty {
+                    store.select(entry.tab)
+                } else {
+                    activeResult = entry
+                }
+            }
+        )
     }
 
     var body: some View {
+        let groups = CoveSearchCatalog.groupedSearch(query)
         VStack(spacing: 0) {
-            searchField
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-                .padding(.bottom, 10)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                Group {
-                    if isSearching {
-                        searchResultList
-                    } else {
-                        browseContent
+            CoveSettingsSearchField(
+                text: $store.searchQuery,
+                focusRequest: focusRequest,
+                move: { step in moveSelection(by: step, in: groups) },
+                submit: {
+                    if let activeResult {
+                        store.reveal(activeResult)
+                    } else if let group = groups.first {
+                        activeResult = group.settings.first ?? CovePreferencesSearchEntry(page: group.tab)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-            }
-            .focusable()
-            .modifier(CoveFocusEffectDisabledModifier())
-            .onMoveCommand(perform: moveSelection)
+            )
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+
+            sidebarList(groups)
         }
         .background {
-            Button("") { isSearchFocused = true }
+            Button("Find") { focusRequest += 1 }
                 .keyboardShortcut("f", modifiers: .command)
                 .hidden()
         }
-        .onChange(of: store.searchQuery) { _, newValue in
-            searchGroups = CoveSearchCatalog.groupedSearch(newValue)
-            activeResultID = nil
+        .onChange(of: store.searchQuery) { _, _ in activeResult = nil }
+        .onChange(of: activeResult) { _, entry in
+            if let entry { store.reveal(entry) }
+        }
+        .onChange(of: store.selectedTab) { _, tab in
+            if activeResult?.tab != tab { activeResult = nil }
         }
     }
 
-    private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
+    private func moveSelection(by step: Int, in groups: [CovePreferencesSearchGroup]) {
+        let results = groups.flatMap { [CovePreferencesSearchEntry(page: $0.tab)] + $0.settings }
+        guard !results.isEmpty else { return }
+        let current = activeResult.flatMap { results.firstIndex(of: $0) } ?? (step > 0 ? -1 : results.count)
+        activeResult = results[min(max(current + step, 0), results.count - 1)]
+    }
 
-            TextField("Search", text: $store.searchQuery)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .focused($isSearchFocused)
-                .onSubmit {
-                    let results = flatResults
-                    if let entry = results.first(where: { $0.id == activeResultID }) ?? results.first {
-                        open(entry)
+    private func sidebarList(_ groups: [CovePreferencesSearchGroup]) -> some View {
+        List(selection: selection) {
+            if query.isEmpty {
+                ForEach(CovePreferencesTab.groups, id: \.self) { tabs in
+                    Section {
+                        ForEach(tabs) { tab in
+                            CoveSidebarLabel(tab: tab, selected: tab == store.selectedTab)
+                                .tag(CovePreferencesSearchEntry(page: tab))
+                        }
                     }
                 }
-                .onMoveCommand(perform: moveSelection)
-                .onExitCommand { store.searchQuery = "" }
-
-            if isSearching {
-                Button {
-                    store.searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(isSearchFocused ? 0.12 : 0.04), lineWidth: 1))
-    }
-
-    @ViewBuilder
-    private var searchResultList: some View {
-        if searchGroups.isEmpty {
-            Text("No matching settings")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 24)
-        } else {
-            VStack(spacing: 10) {
-                ForEach(searchGroups) { group in
-                    VStack(spacing: 2) {
-                        CoveSidebarRow(
-                            tab: group.tab,
-                            isSelected: isPageRowSelected(group.tab)
-                        ) {
-                            open(CovePreferencesSearchEntry(page: group.tab))
-                        }
-
+            } else {
+                ForEach(groups) { group in
+                    Section {
+                        CoveSidebarLabel(tab: group.tab, selected: group.tab == store.selectedTab)
+                            .tag(CovePreferencesSearchEntry(page: group.tab))
                         ForEach(group.settings) { entry in
-                            CoveSidebarSearchResultRow(
-                                entry: entry,
-                                query: store.searchQuery,
-                                isSelected: activeResultID == entry.id
-                            ) {
-                                open(entry)
-                            }
+                            Text(entry.title)
+                                .font(.callout)
+                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, 28)
+                                .help(entry.title)
+                                .tag(entry)
                         }
                     }
                 }
             }
         }
-    }
-
-    private var browseContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            CoveSidebarProfileHeader(isSelected: store.selectedTab == .about) {
-                store.select(.about)
+        .listStyle(.sidebar)
+        .overlay {
+            if !query.isEmpty && groups.isEmpty {
+                Text("No matching settings")
+                    .foregroundStyle(.secondary)
             }
+        }
+    }
+}
 
-            ForEach(Array(CovePreferencesTab.groups.enumerated()), id: \.offset) { _, group in
-                VStack(spacing: 2) {
-                    ForEach(group) { tab in
-                        CoveSidebarRow(tab: tab, isSelected: store.selectedTab == tab) {
-                            store.select(tab)
-                        }
-                    }
+private struct CovePlaybackStatus: View {
+    let monitor: DKNowPlayingMonitor
+    @State private var snapshot: DKNowPlayingSnapshot?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if let artwork = snapshot?.artworkImage {
+                    Image(nsImage: artwork).resizable().scaledToFill()
+                        .frame(width: 54, height: 54)
+                        .clipShape(CoveRadius.rect(8))
+                } else {
+                    CoveMiniRealIconView(app: .music, size: 64)
                 }
             }
+            .frame(width: 64, height: 64)
+            .id(snapshot?.trackIdentityKey)
+            .transition(.opacity)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(snapshot?.displayTitle ?? "Now Playing").font(.headline).lineLimit(2)
+                Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if let snapshot {
+                Label {
+                    Text(snapshot.playing ? "Playing" : "Paused")
+                } icon: {
+                    Image(systemName: snapshot.playing ? "waveform" : "pause.fill")
+                        .symbolEffect(.variableColor.iterative, isActive: snapshot.playing && !reduceMotion)
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            }
         }
+        .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: snapshot?.trackIdentityKey)
+        .onReceive(monitor.publisher(for: \.currentSnapshot)) { current in
+            snapshot = current?.hasVisibleMetadata == true ? current : nil
+        }
+        .settingAnchor("Now Playing")
     }
 
-    private func isPageRowSelected(_ tab: CovePreferencesTab) -> Bool {
-        guard store.selectedTab == tab else { return false }
-        return activeResultID == nil || activeResultID == tab.rawValue
-    }
-
-    private func open(_ entry: CovePreferencesSearchEntry) {
-        activeResultID = entry.id
-        store.reveal(entry)
-    }
-
-    private func moveSelection(_ direction: MoveCommandDirection) {
-        let step: Int
-        switch direction {
-        case .up:   step = -1
-        case .down: step = 1
-        default:    return
-        }
-
-        if isSearching {
-            let order = flatResults
-            guard !order.isEmpty else { return }
-            let cur = order.firstIndex { $0.id == activeResultID }
-            let next = cur.map { min(max($0 + step, 0), order.count - 1) } ?? (step > 0 ? 0 : order.count - 1)
-            open(order[next])
-            return
-        }
-
-        let order = CovePreferencesTab.sidebarOrder
-        let cur = order.firstIndex(of: store.selectedTab)
-        let next = cur.map { min(max($0 + step, 0), order.count - 1) } ?? 0
-        store.select(order[next])
+    private var subtitle: String {
+        guard let snapshot else { return "Play audio in an app to see track details." }
+        return snapshot.artist.isEmpty ? (snapshot.preferredBundleIdentifier ?? "Now Playing") : snapshot.artist
     }
 }
 
-private struct CoveFocusEffectDisabledModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(macOS 14.0, *) {
-            content.focusEffectDisabled()
-        } else {
-            content
-        }
-    }
-}
-
-// MARK: - Snapzy 1:1 About Page (Hand Mirror Card Aesthetic, No Redundant Hero Card)
+// MARK: - About and updates
 
 private struct CoveAboutSettingsView: View {
     @ObservedObject var store: CoveSettingsStore
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveringIcon = false
     @State private var autoCheckUpdates: Bool = DKSparkleUpdater.shared().automaticallyChecksForUpdates
     @State private var autoDownloadUpdates: Bool = DKSparkleUpdater.shared().automaticallyDownloadsUpdates
 
     private var appVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        return "Cove \(version) (\(build))"
+        return "Version \(version) (\(build))"
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            ScrollView {
-                VStack(spacing: 20) {
-                    heroSection
-                    updatesCard
-                    attributionCard
-                    actionsAndLinksCard
-                    Spacer(minLength: 24)
+        Form {
+            Section {
+                VStack(spacing: 4) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 86, height: 86)
+                        .scaleEffect(hoveringIcon && !reduceMotion ? 1.08 : 1)
+                        .animation(reduceMotion ? nil : CoveSettingsMotion.select, value: hoveringIcon)
+                        .onHover { hoveringIcon = $0 }
+                        .accessibilityHidden(true)
+                    Text("Cove").font(.title.bold())
+                    Text(appVersion).foregroundStyle(.secondary).textSelection(.enabled)
+                    Link("williamcachamwri", destination: URL(string: "https://github.com/williamcachamwri")!)
+                        .font(.callout)
                 }
-                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
-                .padding(.horizontal, 28)
-                .padding(.top, 28)
-                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                LabeledContent("Architecture", value: "C · Objective-C · Zig · Metal · SwiftUI")
+            }
+
+            Section("Software Updates") {
+                Toggle("Automatically check for updates", isOn: $autoCheckUpdates)
+                    .onChange(of: autoCheckUpdates) { _, value in
+                        DKSparkleUpdater.shared().automaticallyChecksForUpdates = value
+                    }
+                Toggle("Automatically download updates", isOn: $autoDownloadUpdates)
+                    .onChange(of: autoDownloadUpdates) { _, value in
+                        DKSparkleUpdater.shared().automaticallyDownloadsUpdates = value
+                    }
+                Button("Check for Updates…") { DKSparkleUpdater.shared().checkForUpdates() }
+                    .settingAnchor("Software Updates")
+            }
+
+            Section("Setup") {
+                CoveSettingRow(title: "Guided Setup") {
+                    Button("Open Onboarding") { store.controller?.onRequestOpenOnboarding?() }
+                }
+                CoveSettingRow(title: "macOS Dock Layout") {
+                    Button("Import Layout") {
+                        if let ctrl = store.controller {
+                            _ = ctrl.actions.execute(DKMenuCommandImportFromDock, for: nil)
+                            store.syncFromController()
+                        }
+                    }
+                }
+            }
+
+            Section("Support") {
+                Link("GitHub Repository", destination: URL(string: "https://github.com/williamcachamwri/Cove")!)
+                Link("Report an Issue", destination: URL(string: "https://github.com/williamcachamwri/Cove/issues")!)
+                Button("Desktop & Dock Settings…") {
+                    store.openSystemSettings("x-apple.systempreferences:com.apple.Desktop-Settings.extension")
+                }
             }
         }
+        .settingsForm()
         .onAppear {
             autoCheckUpdates = DKSparkleUpdater.shared().automaticallyChecksForUpdates
             autoDownloadUpdates = DKSparkleUpdater.shared().automaticallyDownloadsUpdates
         }
     }
-
-    private var updatesCard: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Software Updates")
-                        .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(Color.primary)
-                    Text("Signed with Sparkle 2 EdDSA")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.secondary)
-                }
-                Spacer()
-                Button("Check for Updates…") {
-                    DKSparkleUpdater.shared().checkForUpdates()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-            }
-            .id("Software Updates")
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-
-            cardDivider
-
-            HStack(alignment: .center) {
-                Text("Automatically Check for Updates")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(Color.primary)
-                Spacer()
-                Toggle("", isOn: $autoCheckUpdates)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .onChange(of: autoCheckUpdates) { _, newValue in
-                        DKSparkleUpdater.shared().automaticallyChecksForUpdates = newValue
-                    }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
-
-            cardDivider
-
-            HStack(alignment: .center) {
-                Text("Automatically Download Updates")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(Color.primary)
-                Spacer()
-                Toggle("", isOn: $autoDownloadUpdates)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .onChange(of: autoDownloadUpdates) { _, newValue in
-                        DKSparkleUpdater.shared().automaticallyDownloadsUpdates = newValue
-                    }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
-        }
-        .coveCardContainer(maxWidth: 480)
-    }
-
-    private var heroSection: some View {
-        VStack(spacing: 10) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 96, height: 96)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
-                .shadow(color: Color.black.opacity(0.06), radius: 3, x: 0, y: 1)
-
-            VStack(spacing: 3) {
-                Text(verbatim: "Cove")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.primary)
-
-                Text("Native macOS Liquid Glass Dock engineered in C, Objective-C, and Metal.")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .frame(maxWidth: 420)
-            }
-
-            Text(appVersion)
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(Color.secondary)
-                .padding(.top, 6)
-        }
-        .padding(.bottom, 4)
-    }
-
-    private var attributionCard: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center) {
-                Text("Made by")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(Color.primary)
-                Spacer()
-                Link(destination: URL(string: "https://github.com/williamcachamwri")!) {
-                    Text("williamcachamwri")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.primary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-
-            cardDivider
-
-            HStack(alignment: .center) {
-                Text("Architecture")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(Color.primary)
-                Spacer()
-                Text("C · Objective-C · Zig · Metal · SwiftUI")
-                    .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(Color.secondary)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .coveCardContainer(maxWidth: 480)
-    }
-
-    private var actionsAndLinksCard: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center) {
-                Text("Guided Setup")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(Color.primary)
-                Spacer()
-                Button("Open Onboarding") {
-                    store.controller?.onRequestOpenOnboarding?()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-            }
-            .id("Guided Setup")
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-
-            cardDivider
-
-            HStack(alignment: .center) {
-                Text("macOS Dock Layout")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(Color.primary)
-                Spacer()
-                Button("Import Layout") {
-                    if let ctrl = store.controller {
-                        _ = ctrl.actions.execute(DKMenuCommandImportFromDock, for: nil)
-                        store.syncFromController()
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-            }
-            .id("macOS Dock Layout")
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-
-            cardDivider
-
-            HStack(alignment: .top) {
-                Text("Support")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(Color.primary)
-
-                Spacer(minLength: 20)
-
-                VStack(alignment: .trailing, spacing: 8) {
-                    supportLink(title: "GitHub Repository", url: "https://github.com/williamcachamwri/Cove")
-                    supportLink(title: "Report an Issue", url: "https://github.com/williamcachamwri/Cove/issues")
-                    Button {
-                        store.openSystemSettings("x-apple.systempreferences:com.apple.Desktop-Settings.extension")
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("Desktop & Dock Settings")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Color.accentColor)
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(Color.accentColor.opacity(0.8))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .coveCardContainer(maxWidth: 480)
-    }
-
-    private var cardDivider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.08))
-            .frame(height: 0.5)
-            .padding(.horizontal, 12)
-    }
-
-    private func supportLink(title: String, url: String) -> some View {
-        Link(destination: URL(string: url)!) {
-            HStack(spacing: 4) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.accentColor.opacity(0.8))
-            }
-        }
-        .buttonStyle(.plain)
-    }
 }
 
-private extension View {
-    func coveCardContainer(maxWidth: CGFloat) -> some View {
-        background {
-            CoveRadius.rect(CoveRadius.card)
-                .fill(Color.primary.opacity(0.04))
-        }
-        .clipShape(CoveRadius.rect(CoveRadius.card))
-        .frame(maxWidth: maxWidth)
-    }
-}
-
-// MARK: - Snapzy 1:1 Root Preferences View
+// MARK: - Preferences
 
 struct CovePreferencesView: View {
     @ObservedObject var store: CoveSettingsStore
 
-    private static let fixedSidebarWidth: CGFloat = 220
-
-    private var columnVisibility: Binding<NavigationSplitViewVisibility> {
-        Binding(get: { .all }, set: { _ in })
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        NavigationSplitView(columnVisibility: columnVisibility) {
+        NavigationSplitView {
             CovePreferencesSidebar(store: store)
-                .modifier(CoveSidebarToggleRemovalModifier())
-                .navigationSplitViewColumnWidth(
-                    min: Self.fixedSidebarWidth,
-                    ideal: Self.fixedSidebarWidth,
-                    max: Self.fixedSidebarWidth
-                )
+                .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 220)
         } detail: {
             ScrollViewReader { proxy in
-                detailPage
+                ZStack {
+                    detailPage
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 5)),
+                                                removal: .opacity))
+                }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: store.selectedTab)
                     .environment(\.coveHighlightedSetting, store.highlightedSetting)
                     .onChange(of: store.revealRequest) { _, request in
                         guard let request else { return }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            guard store.revealRequest == request else { return }
                             if request.scrolls {
-                                withAnimation(.easeInOut(duration: 0.25)) {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                                     proxy.scrollTo(request.title, anchor: .center)
                                 }
                             }
@@ -3712,7 +3378,7 @@ struct CovePreferencesView: View {
                     }
             }
             .navigationTitle(store.selectedTab.title)
-            .navigationSplitViewColumnWidth(min: 480, ideal: 580)
+            .navigationSplitViewColumnWidth(min: 460, ideal: 600)
             .toolbar {
                 ToolbarItemGroup(placement: .navigation) {
                     Button {
@@ -3736,10 +3402,15 @@ struct CovePreferencesView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 700, minHeight: 520)
-        .background(CoveNonCollapsibleSplitViewBridge())
+        .frame(minWidth: CoveSettingsBridge.minimumContentSize.width,
+               minHeight: CoveSettingsBridge.minimumContentSize.height)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             store.refreshLiveStatus()
+            // ZApps also exposes this switch in its own menu.
+            if let enabled = store.controller?.model.preferences.zappsTrackpadPinchEnabled,
+               store.zappsTrackpadPinchEnabled != enabled {
+                store.zappsTrackpadPinchEnabled = enabled
+            }
         }
     }
 
@@ -3770,93 +3441,28 @@ struct CovePreferencesView: View {
         .id(store.selectedTab)
     }
 
-    // MARK: - Appearance Tab (Exact Snapzy GeneralSettingsView + VisualOptionTile)
+    // MARK: - Appearance
 
     private var appearancePage: some View {
         Form {
             Section("Dock Style") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 6) {
-                        ForEach(CoveDockStyle.gallery, id: \.rawValue) { style in
-                            CoveVisualOptionTile(
-                                title: style.title,
-                                isSelected: store.dockFinish == style,
-                                size: CGSize(width: 100, height: 68)
-                            ) {
-                                guard store.dockFinish != style else { return }
-                                store.dockFinish = style
-                                store.applyAndSave()
-                            } thumbnail: {
-                                CoveDockStylePreview(style: style)
-                            }
-                            .help(style.detail)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    Text(store.dockFinish.detail)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 4)
-                .id("Dock Style")
+                CoveDockGallery(store: store)
+                    .settingAnchor("Dock Style")
             }
 
             Section("Position & Size") {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Position on Screen")
-                            .font(.system(size: 13))
-                        Text("Anchor Cove along the left, bottom, or right screen edge.")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    HStack(spacing: 12) {
-                        CoveVisualOptionTile(
-                            title: "Left",
-                            isSelected: store.orientation == 1,
-                            size: CGSize(width: 150, height: 96)
-                        ) {
-                            store.orientation = 1
-                            store.applyAndSave()
-                        } thumbnail: {
-                            CoveMiniDesktopPositionThumbnail(orientation: 1)
-                        }
-
-                        CoveVisualOptionTile(
-                            title: "Bottom",
-                            isSelected: store.orientation == 0,
-                            size: CGSize(width: 150, height: 96)
-                        ) {
-                            store.orientation = 0
-                            store.applyAndSave()
-                        } thumbnail: {
-                            CoveMiniDesktopPositionThumbnail(orientation: 0)
-                        }
-
-                        CoveVisualOptionTile(
-                            title: "Right",
-                            isSelected: store.orientation == 2,
-                            size: CGSize(width: 150, height: 96)
-                        ) {
-                            store.orientation = 2
-                            store.applyAndSave()
-                        } thumbnail: {
-                            CoveMiniDesktopPositionThumbnail(orientation: 2)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
+                Picker("Position on Screen", selection: $store.orientation) {
+                    Text("Left").tag(1)
+                    Text("Bottom").tag(0)
+                    Text("Right").tag(2)
                 }
-                .padding(.vertical, 4)
-                .id("Position on Screen")
+                .pickerStyle(.segmented)
+                .onChange(of: store.orientation) { _, _ in store.applyAndSave() }
+                .settingAnchor("Position on Screen")
 
-                CoveSettingRow(
-                    title: "Display",
-                    description: "Roam Cove across displays by pushing the pointer to any bottom edge, or pin Cove to one display."
-                ) {
-                    Picker("", selection: $store.displayPlacementSelection) {
-                        Text("Automatic Bottom-Edge Roaming").tag("roam")
+                CoveSettingRow(title: "Display") {
+                    Picker("Display", selection: $store.displayPlacementSelection) {
+                        Text("Roam Between Displays").tag("roam")
                         Text("Primary Display").tag("primary")
                         Text("Follow Active Display").tag("active")
                         if !store.connectedDisplays.isEmpty {
@@ -3869,112 +3475,50 @@ struct CovePreferencesView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
-                    .frame(width: 230)
+                    .help("Move the pointer to the bottom edge of a display to move Cove there.")
                     .onChange(of: store.displayPlacementSelection) { _, _ in store.applyAndSave() }
                 }
 
-                CoveSettingRow(
-                    title: "Icon Size",
-                    description: store.hasActiveInlinePills
-                        ? "Minimum 40 pt while inline Dock widgets are active. Hold ⌥ while dragging the Dock separator to snap in 16 pt steps."
-                        : "Hold ⌥ while dragging the Dock separator to snap in 16 pt increments like macOS Dock."
-                ) {
-                    let minSz = store.minimumInteractiveTileSize
-                    HStack(spacing: 10) {
-                        Slider(
-                            value: Binding(
-                                get: { max(minSz, min(128.0, store.tileSize)) },
-                                set: {
-                                    store.tileSize = $0
-                                    store.applyAndSave()
-                                }
-                            ),
-                            in: minSz...128,
-                            step: 1
-                        )
-                        .frame(width: 170)
-                        Text("\(Int(max(minSz, min(128.0, store.tileSize)).rounded())) pt")
-                            .font(.system(size: 12, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, alignment: .trailing)
-                    }
+                CoveSettingRow(title: "Icon Size") {
+                    CoveValueSlider(title: "Icon Size", value: $store.tileSize,
+                                    range: store.minimumInteractiveTileSize...128, save: store.applyAndSave)
+                        .help(store.hasActiveInlinePills
+                            ? "Inline widgets need at least 40 pt. Option-drag the Dock divider to resize in 16 pt steps."
+                            : "Option-drag the Dock divider to resize in 16 pt steps.")
                 }
 
-                CoveSettingRow(
-                    title: "Magnification",
-                    description: "Smooth sine-integrated fisheye wave on hover while keeping inline pills rigid."
-                ) {
-                    Toggle("", isOn: $store.magnification)
-                        .labelsHidden()
-                        .onChange(of: store.magnification) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Magnification", isOn: $store.magnification)
+                    .onChange(of: store.magnification) { _, _ in store.applyAndSave() }
 
                 if store.magnification {
                     CoveSettingRow(title: "Magnified Size") {
-                        HStack(spacing: 10) {
-                            Slider(value: $store.largeSize, in: 44...128, step: 1)
-                                .frame(width: 170)
-                                .onChange(of: store.largeSize) { _, _ in store.applyAndSave() }
-                            Text("\(Int(store.largeSize.rounded())) pt")
-                                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 40, alignment: .trailing)
-                        }
+                        CoveValueSlider(title: "Magnified Size", value: $store.largeSize,
+                                        range: 44...128, save: store.applyAndSave)
                     }
                 }
 
-                CoveSettingRow(
-                    title: "Automatically Hide and Show Dock",
-                    description: "Slide Cove off-screen when unused and reveal smoothly at the screen edge (⌥⌘D)."
-                ) {
-                    Toggle("", isOn: $store.autohide)
-                        .labelsHidden()
-                        .onChange(of: store.autohide) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Automatically hide and show the Dock", isOn: $store.autohide)
+                    .onChange(of: store.autohide) { _, _ in store.applyAndSave() }
             }
 
             Section("Indicators & Apps") {
-                CoveSettingRow(title: "Show Indicators for Open Apps") {
-                    Toggle("", isOn: $store.showIndicators)
-                        .labelsHidden()
-                        .onChange(of: store.showIndicators) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Show indicators for open apps", isOn: $store.showIndicators)
+                    .onChange(of: store.showIndicators) { _, _ in store.applyAndSave() }
 
-                CoveSettingRow(
-                    title: "Show Suggested and Recent Apps",
-                    description: "Display recently closed unpinned apps beside the divider. Turn off to hide the Recents section."
-                ) {
-                    Toggle("", isOn: $store.showRecents)
-                        .labelsHidden()
-                        .onChange(of: store.showRecents) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Show suggested and recent apps", isOn: $store.showRecents)
+                    .onChange(of: store.showRecents) { _, _ in store.applyAndSave() }
 
-                CoveSettingRow(
-                    title: "Dim Hidden Application Icons",
-                    description: "Keep disabled so minimized and hidden apps remain crisp at full opacity."
-                ) {
-                    Toggle("", isOn: $store.showHidden)
-                        .labelsHidden()
-                        .onChange(of: store.showHidden) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Dim hidden application icons", isOn: $store.showHidden)
+                    .onChange(of: store.showHidden) { _, _ in store.applyAndSave() }
 
-                CoveSettingRow(
-                    title: "Festive Finder Icon",
-                    description: "Dress Finder on Cove with a Liquid Glass Santa hat and winter scarf without modifying Finder.app."
-                ) {
-                    Toggle("", isOn: $store.festiveFinderIcon)
-                        .labelsHidden()
-                        .onChange(of: store.festiveFinderIcon) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Festive Finder icon", isOn: $store.festiveFinderIcon)
+                    .onChange(of: store.festiveFinderIcon) { _, _ in store.applyAndSave() }
             }
 
             Section("Dock Profiles") {
-                CoveSettingRow(
-                    title: "Active Profile",
-                    description: "Switch pinned apps and widget presets instantly or via cove://profile/set?name=Work."
-                ) {
+                CoveSettingRow(title: "Active Profile") {
                     HStack(spacing: 8) {
-                        Picker("", selection: Binding(
+                        Picker("Active Profile", selection: Binding(
                             get: { store.activeProfileName },
                             set: { store.switchDockProfile(to: $0) }
                         )) {
@@ -3994,17 +3538,16 @@ struct CovePreferencesView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .accessibilityLabel("Delete current profile")
                             .help("Delete current profile")
                         }
                     }
                 }
 
-                CoveSettingRow(
-                    title: "Save Current Layout",
-                    description: "Save your current pinned apps and widget settings into a named profile."
-                ) {
+                CoveSettingRow(title: "Save Current Layout") {
                     HStack(spacing: 6) {
-                        TextField("Profile name…", text: $store.newProfileDraftName)
+                        TextField("Profile name", text: $store.newProfileDraftName, prompt: Text("Profile name"))
+                            .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 145)
                             .onSubmit { store.saveCurrentAsProfile() }
@@ -4016,13 +3559,14 @@ struct CovePreferencesView: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
+        .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: store.magnification)
         .onAppear {
             store.refreshConnectedDisplays()
         }
     }
 
-    // MARK: - App Groups Tab (iOS 9/Page Groups + Glass Grid / Radial Arc Styles)
+    // MARK: - App Groups
 
     private var appGroupsPage: some View {
         Form {
@@ -4030,9 +3574,8 @@ struct CovePreferencesView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Default Group Style")
-                            .font(.system(size: 13))
-                        Text("Choose how Dock app groups expand when clicked. You can also override the opening style per group.")
-                            .font(.system(size: 11.5))
+                        Text("You can choose a different style for each group.")
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                     }
 
@@ -4062,17 +3605,17 @@ struct CovePreferencesView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .padding(.vertical, 4)
-                .id("Default Group Style")
+                .settingAnchor("Default Group Style")
 
-                Text("Drag any Dock app onto the center of another app to bundle them automatically. Each group page holds up to 9 apps with swipe and dot paging.")
+                Text("Drag one app onto another in the Dock to group them. Each page holds up to nine apps.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section {
                 HStack {
-                    Text(store.appGroups.isEmpty ? "No groups configured" : "\(store.appGroups.count) \(store.appGroups.count == 1 ? "group" : "groups") on Dock")
-                        .font(.system(size: 12))
+                    Text(store.appGroups.isEmpty ? "No groups yet" : "\(store.appGroups.count) \(store.appGroups.count == 1 ? "group" : "groups") on Dock")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button {
@@ -4082,33 +3625,16 @@ struct CovePreferencesView: View {
                     }
                     .controlSize(.small)
                 }
-                .id("Dock Groups")
+                .settingAnchor("Dock Groups")
 
-                if store.appGroups.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "square.grid.2x2")
-                            .font(.system(size: 24, weight: .light))
-                            .foregroundStyle(.secondary)
-                        Text("No App Groups Yet")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("Create a group here or drag one Dock app onto another to bundle apps together.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 320)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-                } else {
-                    ForEach(store.appGroups) { group in
-                        CoveAppGroupEditorCard(group: group, store: store)
-                    }
+                ForEach(store.appGroups) { group in
+                    CoveAppGroupEditorCard(group: group, store: store)
                 }
             } header: {
                 Text("Dock Groups")
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
         .onAppear {
             store.refreshAppGroups()
         }
@@ -4119,228 +3645,122 @@ struct CovePreferencesView: View {
     private var behaviorPage: some View {
         Form {
             Section("App Launcher (ZApps)") {
-                CoveSettingRow(
-                    title: "Use ZApps Instead of macOS Apps",
-                    description: "Replaces the Apps icon beside Finder with Cove's built-in Zig + Liquid Glass launcher (⌥Space). 0.79 µs search, ~4× less active RAM, ~6.7× less idle RAM."
-                ) {
-                    Toggle("", isOn: $store.useZAppsLauncher)
-                        .labelsHidden()
-                        .onChange(of: store.useZAppsLauncher) { _, enabled in
-                            store.applyAndSave()
-                            if enabled {
-                                store.controller?.model.ensureAppsLauncherTileBesideFinder()
-                                store.controller?.relayoutImmediate()
-                            }
+                CoveToggle("Use ZApps as the app launcher", isOn: $store.useZAppsLauncher)
+                    .onChange(of: store.useZAppsLauncher) { _, enabled in
+                        store.applyAndSave()
+                        if enabled {
+                            store.controller?.model.ensureAppsLauncherTileBesideFinder()
+                            store.controller?.relayoutImmediate()
                         }
-                }
-
-                if store.useZAppsLauncher {
-                    CoveSettingRow(
-                        title: "4–5 Finger Trackpad Pinch",
-                        description: "Pinch 4–5 fingers inward on Trackpad to open ZApps and spread outward to close without triggering Show Desktop."
-                    ) {
-                        Toggle("", isOn: $store.zappsTrackpadPinchEnabled)
-                            .labelsHidden()
-                            .onChange(of: store.zappsTrackpadPinchEnabled) { _, _ in store.applyAndSave() }
                     }
 
-                    CoveSettingRow(
-                        title: "Launch ZApps",
-                        description: "Open the integrated Zig launcher right away or press ⌥Space anywhere."
-                    ) {
-                        Button("Open ZApps") {
-                            store.controller?.zappsController.toggle()
+                if store.useZAppsLauncher {
+                    CoveToggle(
+                        "Trackpad pinch",
+                        description: "Pinch with four or five fingers to open ZApps. Spread to close.",
+                        isOn: Binding(
+                            get: { store.zappsTrackpadPinchEnabled },
+                            set: {
+                                store.zappsTrackpadPinchEnabled = $0
+                                store.applyAndSave()
+                            }
+                        )
+                    )
+
+                    CoveSettingRow(title: "Open ZApps") {
+                        HStack(spacing: 12) {
+                            Text("⌥Space").foregroundStyle(.secondary)
+                            Button("Open") { store.controller?.zappsController.toggle() }
                         }
-                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Section("System HUD") {
+                CoveToggle("Show system controls in the Dock", description: "Show volume and brightness changes in the Dock.", isOn: $store.showBezelHUD)
+                    .onChange(of: store.showBezelHUD) { _, _ in store.applyAndSave() }
+
+                if store.showBezelHUD {
+                    CoveToggle("Input source & Caps Lock", isOn: $store.bezelHUDInputAndCapsLock)
+                        .onChange(of: store.bezelHUDInputAndCapsLock) { _, _ in store.applyAndSave() }
+
+                    CoveToggle("Bluetooth & battery events", isOn: $store.bezelHUDBluetoothAndBattery)
+                        .onChange(of: store.bezelHUDBluetoothAndBattery) { _, _ in store.applyAndSave() }
+
+                    CoveToggle("Show microphone controls", description: "Show a mute button while the microphone is in use.", isOn: $store.bezelHUDLiveMic)
+                        .onChange(of: store.bezelHUDLiveMic) { _, _ in store.applyAndSave() }
+
+                    CoveToggle("Downloads & Finder progress", isOn: $store.bezelHUDDownloadsActivity)
+                        .onChange(of: store.bezelHUDDownloadsActivity) { _, _ in store.applyAndSave() }
+
+                    CoveToggle("External display DDC/CI", description: "Adjust brightness and volume on supported displays.", isOn: $store.externalDisplayDDCEnabled)
+                        .onChange(of: store.externalDisplayDDCEnabled) { _, _ in store.applyAndSave() }
+
+                    CoveSettingRow(title: "Preview System HUD") {
+                        Menu("Preview") {
+                            Button("Volume", action: store.triggerBezelHUDVolumePreview)
+                            Button("Brightness", action: store.triggerBezelHUDBrightnessPreview)
+                            Button("Input Source", action: store.triggerBezelHUDInputPreview)
+                            Button("Microphone", action: store.triggerBezelHUDMicPreview)
+                        }
+                        .fixedSize()
                     }
                 }
             }
 
             Section("Dock Tools") {
-                CoveSettingRow(
-                    title: "Dock-Anchored System HUD",
-                    description: "Replaces the macOS Volume, Brightness, and Keyboard Backlight overlay with a unified Liquid Glass notch fused to the center of the Dock."
-                ) {
-                    Toggle("", isOn: $store.showBezelHUD)
-                        .labelsHidden()
-                        .onChange(of: store.showBezelHUD) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Hover window previews", isOn: $store.showWindowPreviews)
+                    .onChange(of: store.showWindowPreviews) { _, _ in store.applyAndSave() }
 
-                if store.showBezelHUD {
-                    CoveSettingRow(
-                        title: "Input Source & Caps Lock",
-                        description: "Briefly show keyboard language switches (VI/EN) and Caps Lock state in the Dock notch."
-                    ) {
-                        Toggle("", isOn: $store.bezelHUDInputAndCapsLock)
-                            .labelsHidden()
-                            .onChange(of: store.bezelHUDInputAndCapsLock) { _, _ in store.applyAndSave() }
-                    }
+                CoveToggle("Show Drop Shelf when dragging files", description: "Hold files here while switching apps or Spaces.", isOn: $store.showDropShelf)
+                    .onChange(of: store.showDropShelf) { _, _ in store.applyAndSave() }
 
-                    CoveSettingRow(
-                        title: "Bluetooth & Battery Events",
-                        description: "Show Bluetooth audio connections with battery level, MagSafe charging, and low battery alerts."
-                    ) {
-                        Toggle("", isOn: $store.bezelHUDBluetoothAndBattery)
-                            .labelsHidden()
-                            .onChange(of: store.bezelHUDBluetoothAndBattery) { _, _ in store.applyAndSave() }
-                    }
+                CoveToggle("Open folder stacks on hover", isOn: $store.stackHoverToOpen)
+                    .onChange(of: store.stackHoverToOpen) { _, _ in store.applyAndSave() }
 
-                    CoveSettingRow(
-                        title: "Live Microphone Privacy",
-                        description: "Keep a compact indicator with one-click Mute/Unmute while an app uses your microphone."
-                    ) {
-                        Toggle("", isOn: $store.bezelHUDLiveMic)
-                            .labelsHidden()
-                            .onChange(of: store.bezelHUDLiveMic) { _, _ in store.applyAndSave() }
-                    }
-
-                    CoveSettingRow(
-                        title: "Downloads & Finder Progress",
-                        description: "Show active Downloads and Finder copies in the notch with one-click handoff to Drop Shelf on completion."
-                    ) {
-                        Toggle("", isOn: $store.bezelHUDDownloadsActivity)
-                            .labelsHidden()
-                            .onChange(of: store.bezelHUDDownloadsActivity) { _, _ in store.applyAndSave() }
-                    }
-
-                    CoveSettingRow(
-                        title: "External Display DDC/CI",
-                        description: "Control brightness and fixed-volume HDMI/DisplayPort speakers on external monitors via Apple Silicon IOAVService."
-                    ) {
-                        Toggle("", isOn: $store.externalDisplayDDCEnabled)
-                            .labelsHidden()
-                            .onChange(of: store.externalDisplayDDCEnabled) { _, _ in store.applyAndSave() }
-                    }
-
-                    CoveSettingRow(
-                        title: "Preview System HUD",
-                        description: "Preview hardware sliders, elongating sun rays, input badges, and live microphone controls."
-                    ) {
-                        HStack(spacing: 6) {
-                            Button("Volume") {
-                                store.triggerBezelHUDVolumePreview()
-                            }
-                            .controlSize(.small)
-                            Button("Brightness") {
-                                store.triggerBezelHUDBrightnessPreview()
-                            }
-                            .controlSize(.small)
-                            Button("Input") {
-                                store.triggerBezelHUDInputPreview()
-                            }
-                            .controlSize(.small)
-                            Button("Mic") {
-                                store.triggerBezelHUDMicPreview()
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-                }
-
-                CoveSettingRow(
-                    title: "Hover Window Previews",
-                    description: "Show a live Exposé thumbnail strip above open apps on hover. Click to jump to a window or press × to close it."
-                ) {
-                    Toggle("", isOn: $store.showWindowPreviews)
-                        .labelsHidden()
-                        .onChange(of: store.showWindowPreviews) { _, _ in store.applyAndSave() }
-                }
-
-                CoveSettingRow(
-                    title: "Drop Shelf on File Drag",
-                    description: "Reveal a transient Liquid Glass tray near the Dock when dragging files or images so you can switch Spaces and drag them out."
-                ) {
-                    Toggle("", isOn: $store.showDropShelf)
-                        .labelsHidden()
-                        .onChange(of: store.showDropShelf) { _, _ in store.applyAndSave() }
-                }
-
-                CoveSettingRow(
-                    title: "Open Folder Stacks on Hover",
-                    description: "Expand Downloads and folder Smart Stacks with crisp QuickLook thumbnails and direct drag-out on hover or click."
-                ) {
-                    Toggle("", isOn: $store.stackHoverToOpen)
-                        .labelsHidden()
-                        .onChange(of: store.stackHoverToOpen) { _, _ in store.applyAndSave() }
-                }
-
-                CoveSettingRow(
-                    title: "Privacy Shield",
-                    description: "Mask Messages senders and Calendar event titles when screen sharing. Hold ⌥ while hovering to peek."
-                ) {
-                    Picker("", selection: $store.privacyShieldMode) {
+                CoveSettingRow(title: "Privacy Shield") {
+                    Picker("Privacy Shield", selection: $store.privacyShieldMode) {
                         Text("Off").tag(Int(DKPrivacyShieldModeOff.rawValue))
                         Text("Auto When Screen Shared").tag(Int(DKPrivacyShieldModeAutoWhenScreenShared.rawValue))
                         Text("Always On").tag(Int(DKPrivacyShieldModeAlwaysOn.rawValue))
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
-                    .frame(width: 205)
+                    .help("Hide sender names and event titles while sharing your screen. Hold Option to reveal them.")
                     .onChange(of: store.privacyShieldMode) { _, _ in store.applyAndSave() }
                 }
             }
 
             Section("Window Minimize") {
-                CoveSettingRow(
-                    title: "Minimize Effect",
-                    description: "Rendered natively via Metal with zero duplicate animations from the system Dock."
-                ) {
-                    Picker("", selection: $store.minimizeEffect) {
+                CoveSettingRow(title: "Minimize Effect") {
+                    Picker("Minimize Effect", selection: $store.minimizeEffect) {
                         Text("Genie").tag(0)
                         Text("Scale").tag(1)
                         Text("Suck").tag(2)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 210)
                     .onChange(of: store.minimizeEffect) { _, _ in store.applyAndSave() }
                 }
 
-                CoveSettingRow(
-                    title: "Minimize Windows into App Icon",
-                    description: "Fold minimized windows directly into their application icon instead of creating window tiles."
-                ) {
-                    Toggle("", isOn: $store.minimizeToApp)
-                        .labelsHidden()
-                        .onChange(of: store.minimizeToApp) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Minimize windows into app icon", isOn: $store.minimizeToApp)
+                    .onChange(of: store.minimizeToApp) { _, _ in store.applyAndSave() }
             }
 
             Section("Autohide & Motion") {
-                CoveSettingRow(
-                    title: "Completely Suppress macOS Dock",
-                    description: "Keeps Apple's Dock permanently hidden (blocking edge hover, fullscreen dig, drags, and ⌥⌘D) while Dock.app stays alive in the background for Spaces, Mission Control, Cmd+Tab, and badges. Restores automatically on quit or crash."
-                ) {
-                    Toggle("", isOn: $store.suppressStockDock)
-                        .labelsHidden()
-                        .onChange(of: store.suppressStockDock) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Hide the macOS Dock while Cove is running", description: "Restore the system Dock when Cove quits.", isOn: $store.suppressStockDock)
+                    .onChange(of: store.suppressStockDock) { _, _ in store.applyAndSave() }
 
-                CoveSettingRow(title: "Automatically Hide and Show Cove") {
-                    Toggle("", isOn: $store.autohide)
-                        .labelsHidden()
-                        .onChange(of: store.autohide) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Automatically hide and show Cove", isOn: $store.autohide)
+                    .onChange(of: store.autohide) { _, _ in store.applyAndSave() }
 
-                CoveSettingRow(
-                    title: "Auto-Hide in Fullscreen",
-                    description: "Automatically hide Cove when an app or video fills the screen."
-                ) {
-                    Toggle("", isOn: $store.hideInFullscreen)
-                        .labelsHidden()
-                        .onChange(of: store.hideInFullscreen) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Auto-hide in fullscreen", isOn: $store.hideInFullscreen)
+                    .onChange(of: store.hideInFullscreen) { _, _ in store.applyAndSave() }
 
-                CoveSettingRow(
-                    title: "Launch Cove at Login",
-                    description: "Starts automatically via launchd (~/Library/LaunchAgents/com.william.cove.plist)."
-                ) {
-                    Toggle("", isOn: Binding(
-                        get: { store.launchAtLogin },
-                        set: { store.setLaunchAtLogin($0) }
-                    ))
-                    .labelsHidden()
-                }
+                CoveToggle("Launch Cove at login", isOn: Binding(
+                    get: { store.launchAtLogin },
+                    set: { store.setLaunchAtLogin($0) }
+                ))
 
                 if let err = store.launchAtLoginError {
                     Text(err)
@@ -4350,47 +3770,25 @@ struct CovePreferencesView: View {
 
                 if store.autohide {
                     CoveSettingRow(title: "Auto-Hide Delay") {
-                        HStack(spacing: 10) {
-                            Slider(value: $store.autohideDelay, in: 0...1, step: 0.05)
-                                .frame(width: 170)
-                                .onChange(of: store.autohideDelay) { _, _ in store.applyAndSave() }
-                            Text(String(format: "%.2f s", store.autohideDelay))
-                                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 44, alignment: .trailing)
-                        }
+                        CoveValueSlider(title: "Auto-Hide Delay", value: $store.autohideDelay,
+                                        range: 0...1, step: 0.05, save: store.applyAndSave)
                     }
                 }
 
-                CoveSettingRow(
-                    title: "Animate Opening Applications",
-                    description: "Parabolic launch bounce for cold app launches."
-                ) {
-                    Toggle("", isOn: $store.launchAnimation)
-                        .labelsHidden()
-                        .onChange(of: store.launchAnimation) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Animate opening applications", isOn: $store.launchAnimation)
+                    .onChange(of: store.launchAnimation) { _, _ in store.applyAndSave() }
 
-                CoveSettingRow(
-                    title: "Glass Ripple",
-                    description: "Glide a reflection along the Dock, animate the active dot and badges, and show a countdown when dragging files."
-                ) {
-                    Toggle("Glass Ripple", isOn: $store.glassRipple)
-                        .labelsHidden()
-                        .onChange(of: store.glassRipple) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Glass Ripple", description: "Move a reflection across the Dock with the pointer.", isOn: $store.glassRipple)
+                    .onChange(of: store.glassRipple) { _, _ in store.applyAndSave() }
 
-                CoveSettingRow(
-                    title: "Press Scale Feedback",
-                    description: "Subtle 1.2x spring bounce when clicking Dock tiles."
-                ) {
-                    Toggle("", isOn: $store.pressScale)
-                        .labelsHidden()
-                        .onChange(of: store.pressScale) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Enlarge icons when clicked", isOn: $store.pressScale)
+                    .onChange(of: store.pressScale) { _, _ in store.applyAndSave() }
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
+        .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: store.useZAppsLauncher)
+        .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: store.showBezelHUD)
+        .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: store.autohide)
     }
 
     // MARK: - Mini Player Tab
@@ -4398,29 +3796,15 @@ struct CovePreferencesView: View {
     private var miniPlayerPage: some View {
         Form {
             Section("Inline Now Playing") {
-                CoveSettingRow(
-                    title: "Show Mini Player in Dock",
-                    description: "Supports Apple Music, Spotify, SodaMusic, Safari, and all MediaRemote sources. Stays visible across pauses and track transitions, hiding only when no active media remains."
-                ) {
-                    Toggle("", isOn: $store.showMiniPlayer)
-                        .labelsHidden()
-                        .onChange(of: store.showMiniPlayer) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Show Mini Player in Dock", description: "Show playback controls when an app is playing media.", isOn: $store.showMiniPlayer)
+                    .onChange(of: store.showMiniPlayer) { _, _ in store.applyAndSave() }
 
-                CoveSettingRow(
-                    title: "Now Playing",
-                    description: store.nowPlayingSummary,
-                    descriptionStyle: .subtitle
-                ) {
-                    statusPill(
-                        label: store.nowPlayingStateLabel,
-                        icon: store.nowPlayingIsActive ? "waveform" : "minus.circle",
-                        color: store.nowPlayingIsActive ? .green : .secondary
-                    )
+                if let monitor = store.controller?.nowPlayingMonitor {
+                    CovePlaybackStatus(monitor: monitor)
                 }
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
     }
 
     // MARK: - Messages Tab
@@ -4428,24 +3812,17 @@ struct CovePreferencesView: View {
     private var messagesPage: some View {
         Form {
             Section("Unread Contact Avatars") {
-                CoveSettingRow(
-                    title: "Show Unread Messages Pill",
-                    description: "Expands beside Messages with circular contact avatars, sender names, and unread indicators."
-                ) {
-                    Toggle("", isOn: $store.showMessagesPill)
-                        .labelsHidden()
-                        .onChange(of: store.showMessagesPill) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Show unread Messages in the Dock", description: "Show sender photos beside the Messages icon.", isOn: $store.showMessagesPill)
+                    .onChange(of: store.showMessagesPill) { _, _ in store.applyAndSave() }
 
                 CoveSettingRow(title: "Maximum Avatars") {
-                    Picker("", selection: $store.maxMessagesAvatars) {
+                    Picker("Maximum Avatars", selection: $store.maxMessagesAvatars) {
                         Text("1").tag(1)
                         Text("2").tag(2)
                         Text("3").tag(3)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 144)
                     .onChange(of: store.maxMessagesAvatars) { _, _ in
                         store.applyAndSave()
                         if store.previewMessagesPill {
@@ -4454,67 +3831,46 @@ struct CovePreferencesView: View {
                     }
                 }
 
-                CoveSettingRow(
-                    title: "Preview Unread Pill on Dock",
-                    description: "Displays sample unread contacts live on your Dock so you can check spacing and layout."
-                ) {
-                    Toggle("", isOn: Binding(
-                        get: { store.previewMessagesPill },
-                        set: { store.toggleMessagesPreview($0) }
-                    ))
-                    .labelsHidden()
-                }
+                CoveToggle("Preview unread messages in the Dock", description: "Use sample contacts.", isOn: Binding(
+                    get: { store.previewMessagesPill },
+                    set: { store.toggleMessagesPreview($0) }
+                ))
             }
 
             Section("Data Access") {
-                snapzyPermissionRow(
+                permissionRow(
                     icon: "externaldrive.fill.badge.checkmark",
                     name: "Full Disk Access",
-                    description: "Read-only SQLITE_OPEN_READONLY access to ~/Library/Messages/chat.db",
+                    description: "Check for unread messages with read-only access.",
                     granted: store.fullDiskAccessGranted,
-                    isRequired: false,
                     actionTitle: store.fullDiskAccessGranted ? "Open Settings" : "Grant",
                     action: store.openFullDiskAccess
                 )
 
-                snapzyPermissionRow(
+                permissionRow(
                     icon: "person.crop.circle.fill",
                     name: "Contacts",
-                    description: "Optional — resolves real photos and display names instead of silhouettes",
+                    description: "Show sender names and photos in Messages.",
                     granted: store.contactsGranted,
-                    isRequired: false,
-                    actionTitle: store.contactsAccessDenied ? "Open Settings" : "Grant",
+                    actionTitle: (store.contactsGranted || store.contactsAccessDenied) ? "Open Settings" : "Grant",
                     action: store.requestContacts
                 )
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
     }
 
-    // MARK: - Calendar Tab (Hover Popover vs Inline in Dock)
+    // MARK: - Calendar
 
     private var calendarPage: some View {
         Form {
             Section("Calendar Integration") {
-                CoveSettingRow(
-                    title: "Enable Calendar Widget",
-                    description: "Inspect your month calendar, upcoming events, and meeting links right from Cove without opening Calendar.app."
-                ) {
-                    Toggle("", isOn: $store.showCalendarWidget)
-                        .labelsHidden()
-                        .onChange(of: store.showCalendarWidget) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Enable Calendar widget", isOn: $store.showCalendarWidget)
+                    .onChange(of: store.showCalendarWidget) { _, _ in store.applyAndSave() }
 
                 if store.showCalendarWidget {
                     VStack(alignment: .leading, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Display Style")
-                                .font(.system(size: 13))
-                            Text("Choose between a floating popover on hover/scroll or an always-visible capsule nestled directly inside the Dock.")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                        }
-
+                        Text("Display Style")
                         HStack(spacing: 16) {
                             CoveVisualOptionTile(
                                 title: "Hover Popover",
@@ -4541,91 +3897,60 @@ struct CovePreferencesView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
                     .padding(.vertical, 4)
-                    .id("Display Style")
+                    .settingAnchor("Display Style")
 
                     Text(store.calendarDisplayStyle == Int(DKCalendarDisplayStyleInlineDock.rawValue)
-                         ? "Inline in Dock wraps your Calendar icon inside a \(CoveMockupEra.isLiquidGlass ? "Liquid Glass" : "frosted glass") capsule showing your next event and live countdown. Click the text area to open the full month popover or join a meeting link."
-                         : "Hover Popover keeps your Dock compact and blooms a \(CoveMockupEra.isLiquidGlass ? "Liquid Glass" : "frosted glass") two-column month & agenda popover when hovering or swiping up on the Calendar icon.")
-                        .font(.caption)
+                         ? "Show your next event beside Calendar. Click it to see your schedule."
+                         : "Hover over Calendar or swipe up on its icon to see your schedule.")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 }
             }
 
             if store.showCalendarWidget {
                 Section("Display Details") {
-                    CoveSettingRow(
-                        title: "Show Event Countdown",
-                        description: "Display live relative time (e.g. Next · in 18m or Now) for today's upcoming events."
-                    ) {
-                        Toggle("", isOn: $store.calendarShowCountdown)
-                            .labelsHidden()
-                            .onChange(of: store.calendarShowCountdown) { _, _ in store.applyAndSave() }
-                    }
+                    CoveToggle("Show event countdown", isOn: $store.calendarShowCountdown)
+                        .onChange(of: store.calendarShowCountdown) { _, _ in store.applyAndSave() }
 
-                    CoveSettingRow(
-                        title: "Show Lunar Date",
-                        description: "Display the Lunar Calendar date (Âm lịch) quietly in the Calendar footer or empty-day capsule."
-                    ) {
-                        Toggle("", isOn: $store.calendarShowLunarDate)
-                            .labelsHidden()
-                            .onChange(of: store.calendarShowLunarDate) { _, _ in store.applyAndSave() }
-                    }
+                    CoveToggle("Show lunar date", isOn: $store.calendarShowLunarDate)
+                        .onChange(of: store.calendarShowLunarDate) { _, _ in store.applyAndSave() }
 
-                    CoveSettingRow(
-                        title: "Preview Sample Events on Dock",
-                        description: "Injects realistic sample events so you can test both Hover Popover and Inline in Dock live."
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { store.previewCalendarEvents },
-                            set: { store.toggleCalendarPreview($0) }
-                        ))
-                        .labelsHidden()
-                    }
+                    CoveToggle("Preview sample events on Dock", isOn: Binding(
+                        get: { store.previewCalendarEvents },
+                        set: { store.toggleCalendarPreview($0) }
+                    ))
                 }
             }
 
             Section("Data Access") {
-                snapzyPermissionRow(
+                permissionRow(
                     icon: "calendar.badge.clock",
                     name: "Calendar",
-                    description: "Read-only EventKit access for real upcoming events, calendar dot colors, and meeting links.",
+                    description: "Show upcoming events and meeting links.",
                     granted: store.calendarGranted,
-                    isRequired: false,
-                    actionTitle: store.calendarAccessDenied ? "Open Settings" : "Grant",
+                    actionTitle: (store.calendarGranted || store.calendarAccessDenied) ? "Open Settings" : "Grant",
                     action: store.requestCalendar
                 )
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
+        .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: store.showCalendarWidget)
         .onAppear {
             store.refreshLiveStatus()
         }
     }
 
-    // MARK: - Weather Tab (Inline Liquid Glass Pill vs Hover Popover + Open-Meteo Forecast)
+    // MARK: - Weather
 
     private var weatherPage: some View {
         Form {
             Section("Weather Integration") {
-                CoveSettingRow(
-                    title: "Enable Weather Widget",
-                    description: "Glance at live conditions, thermal range bar, hourly outlook, and 5-day forecast in 1:1 Liquid Glass."
-                ) {
-                    Toggle("", isOn: $store.showWeatherWidget)
-                        .labelsHidden()
-                        .onChange(of: store.showWeatherWidget) { _, _ in store.applyAndSave() }
-                }
+                CoveToggle("Enable Weather widget", isOn: $store.showWeatherWidget)
+                    .onChange(of: store.showWeatherWidget) { _, _ in store.applyAndSave() }
 
                 if store.showWeatherWidget {
                     VStack(alignment: .leading, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Display Style")
-                                .font(.system(size: 13))
-                            Text("Choose an inline Weather capsule nestled right in the Dock or a floating 2-column popover when hovering Weather.app.")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                        }
-
+                        Text("Display Style")
                         HStack(spacing: 16) {
                             CoveVisualOptionTile(
                                 title: "Hover Popover",
@@ -4652,30 +3977,26 @@ struct CovePreferencesView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
                     .padding(.vertical, 4)
-                    .id("Display Style")
+                    .settingAnchor("Display Style")
 
                     Text(store.weatherDisplayStyle == Int(DKWeatherDisplayStyleInlineDock.rawValue)
-                         ? "Inline in Dock pairs the native Weather.app icon and live thermal spectrum bar inside a \(CoveMockupEra.isLiquidGlass ? "Liquid Glass" : "frosted glass") capsule. Click the pill to expand the 2-column hourly and 5-day forecast."
-                         : "Hover Popover keeps your Dock compact and blooms the \(CoveMockupEra.isLiquidGlass ? "Liquid Glass" : "frosted glass") two-column Weather forecast when hovering or scrolling up on Weather.app.")
-                        .font(.caption)
+                         ? "Show current conditions in the Dock. Click to see the forecast."
+                         : "Hover over Weather or scroll up on its icon to see the forecast.")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 }
             }
 
             if store.showWeatherWidget {
                 Section("Forecast & Location") {
-                    CoveSettingRow(
-                        title: "Temperature Unit",
-                        description: "Follows macOS regional settings on Auto, or lock explicitly to Celsius or Fahrenheit."
-                    ) {
-                        Picker("", selection: $store.weatherTempUnit) {
+                    CoveSettingRow(title: "Temperature Unit") {
+                        Picker("Temperature Unit", selection: $store.weatherTempUnit) {
                             Text("Auto").tag(Int(DKWeatherTempUnitAuto.rawValue))
                             Text("°C").tag(Int(DKWeatherTempUnitCelsius.rawValue))
                             Text("°F").tag(Int(DKWeatherTempUnitFahrenheit.rawValue))
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 170)
                         .onChange(of: store.weatherTempUnit) { _, _ in
                             store.applyAndSave()
                             store.refreshLiveStatus()
@@ -4684,10 +4005,9 @@ struct CovePreferencesView: View {
 
                     CoveSettingRow(
                         title: "Location",
-                        description: store.weatherLiveSummary,
-                        descriptionStyle: .subtitle
+                        description: store.weatherLiveSummary
                     ) {
-                        Picker("", selection: $store.weatherUseCustomCity) {
+                        Picker("Location", selection: $store.weatherUseCustomCity) {
                             Text("Automatic").tag(false)
                             Text("Custom City").tag(true)
                         }
@@ -4706,102 +4026,89 @@ struct CovePreferencesView: View {
                         CoveWeatherCitySearchCard(store: store)
                     }
 
-                    CoveSettingRow(
-                        title: "Preview Sample Weather on Dock",
-                        description: "Injects a sample forecast so you can inspect the Liquid Glass Dock Pill and Popover immediately."
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { store.previewWeather },
-                            set: { store.toggleWeatherPreview($0) }
-                        ))
-                        .labelsHidden()
-                    }
+                    CoveToggle("Preview sample weather in the Dock", isOn: Binding(
+                        get: { store.previewWeather },
+                        set: { store.toggleWeatherPreview($0) }
+                    ))
                 }
             }
 
             Section("Data Access") {
-                snapzyPermissionRow(
+                permissionRow(
                     icon: "location.fill",
                     name: "Location Services",
-                    description: "Required for Automatic location (uses Apple CoreLocation + CLGeocoder — Cove never sends your IP address to third-party geolocation services). Or pick a Custom City above.",
+                    description: "Find local weather automatically. You can also choose a city.",
                     granted: store.locationGranted,
-                    isRequired: false,
                     actionTitle: (store.locationGranted || store.locationAccessDenied) ? "Open Settings" : "Grant",
                     action: store.requestLocation
                 )
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
+        .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: store.showWeatherWidget)
+        .animation(reduceMotion ? nil : CoveSettingsMotion.swap, value: store.weatherUseCustomCity)
         .onAppear {
             store.refreshLiveStatus()
         }
     }
 
-    // MARK: - Permissions Tab (Exact Snapzy PermissionsSettingsView 1:1)
+    // MARK: - Permissions
 
     private var permissionsPage: some View {
         Form {
-            Section("Permissions") {
-                Text("Cove runs 100% SIP-safe without injecting code into Apple processes. Grant the permissions below to enable zero-duplicate minimize animations and live Dock integrations.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                snapzyPermissionRow(
+            Section("Window Management") {
+                permissionRow(
                     icon: "hand.raised.fill",
                     name: "Accessibility",
-                    description: "Required for zero-duplicate Genie, Scale, and Suck minimize and Mini Player Like sync.",
+                    description: "Manage window minimization and playback controls.",
                     granted: store.accessibilityGranted,
-                    isRequired: true,
                     actionTitle: store.accessibilityGranted ? "Open Settings" : "Grant",
                     action: store.openAccessibility
                 )
 
-                snapzyPermissionRow(
+                permissionRow(
                     icon: "rectangle.inset.filled.and.person.filled",
                     name: "Screen Recording",
-                    description: "Required for crisp 2x Retina window snapshots during Genie minimize animations.",
+                    description: "Capture windows for previews and minimize animations.",
                     granted: store.screenRecordingGranted,
-                    isRequired: true,
                     actionTitle: store.screenRecordingGranted ? "Open Settings" : "Grant",
                     action: store.openScreenRecording
                 )
+            }
 
-                snapzyPermissionRow(
+            Section("Widgets") {
+                permissionRow(
                     icon: "externaldrive.fill.badge.checkmark",
                     name: "Full Disk Access",
-                    description: "Optional — verifies and reads ~/Library/Messages/chat.db in strict read-only mode for the Messages pill.",
+                    description: "Check for unread messages with read-only access.",
                     granted: store.fullDiskAccessGranted,
-                    isRequired: false,
                     actionTitle: store.fullDiskAccessGranted ? "Open Settings" : "Grant",
                     action: store.openFullDiskAccess
                 )
 
-                snapzyPermissionRow(
+                permissionRow(
                     icon: "calendar.badge.clock",
                     name: "Calendar",
-                    description: "Optional — powers live schedule, event dots, and meeting links in Calendar Quick-Peek & Inline Dock Pill.",
+                    description: "Show upcoming events and meeting links.",
                     granted: store.calendarGranted,
-                    isRequired: false,
                     actionTitle: (store.calendarGranted || store.calendarAccessDenied) ? "Open Settings" : "Grant",
                     action: store.requestCalendar
                 )
 
-                snapzyPermissionRow(
+                permissionRow(
                     icon: "location.fill",
                     name: "Location Services",
-                    description: "Optional — enables Automatic local weather via Apple CoreLocation (Cove never uses IP geolocation).",
+                    description: "Find local weather automatically. You can also choose a city.",
                     granted: store.locationGranted,
-                    isRequired: false,
                     actionTitle: (store.locationGranted || store.locationAccessDenied) ? "Open Settings" : "Grant",
                     action: store.requestLocation
                 )
 
-                snapzyPermissionRow(
+                permissionRow(
                     icon: "person.crop.circle.fill",
                     name: "Contacts",
-                    description: "Optional — resolves real contact photos and names inside the Messages pill.",
+                    description: "Show sender names and photos in Messages.",
                     granted: store.contactsGranted,
-                    isRequired: false,
                     actionTitle: (store.contactsGranted || store.contactsAccessDenied) ? "Open Settings" : "Grant",
                     action: store.requestContacts
                 )
@@ -4827,7 +4134,7 @@ struct CovePreferencesView: View {
                 .padding(.top, 4)
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
         .onAppear {
             store.refreshLiveStatus()
         }
@@ -4838,96 +4145,45 @@ struct CovePreferencesView: View {
         }
     }
 
-    private func statusPill(label: String, icon: String, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-        }
-        .foregroundStyle(color)
-        .lineLimit(1)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(Capsule(style: .continuous).fill(color.opacity(0.14)))
-    }
-
-    private func snapzyPermissionRow(
+    private func permissionRow(
         icon: String,
         name: String,
         description: String,
         granted: Bool,
-        isRequired: Bool,
         actionTitle: String,
         action: @escaping () -> Void
     ) -> some View {
-        let statusColor: Color = granted ? .green : .orange
-        return HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.title2)
+                .font(.title3)
                 .foregroundStyle(.secondary)
-                .frame(width: 28)
-
+                .frame(width: 24)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(name)
-                        .fontWeight(.medium)
-                    if isRequired {
-                        Text("Required")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text(name).fontWeight(.medium)
                 Text(description)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            Spacer(minLength: 10)
-
-            statusPill(
-                label: granted ? "Granted" : "Not Granted",
-                icon: granted ? "checkmark.circle.fill" : "xmark.circle.fill",
-                color: statusColor
-            )
-
-            Button(actionTitle, action: action)
-                .controlSize(.small)
+            Spacer(minLength: 0)
+            Image(systemName: granted ? "checkmark.circle.fill" : "minus.circle")
+                .font(.body.weight(.medium))
+                .foregroundStyle(granted ? Color.green : .secondary)
+                .contentTransition(.symbolEffect(.replace))
+                .animation(reduceMotion ? nil : CoveSettingsMotion.select, value: granted)
+                .accessibilityLabel(granted ? "Granted" : "Not granted")
+                .help(granted ? "Granted" : "Not granted")
+            Button(action: action) {
+                Text(actionTitle).frame(minWidth: 88)
+            }
+            .accessibilityLabel("\(actionTitle) – \(name)")
         }
-        .id(name)
+        .settingAnchor(name)
     }
 }
 
-// MARK: - Snapzy 1:1 Split View & Toolbar Hardening
-
-private struct CoveSidebarToggleRemovalModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(macOS 14.0, *) {
-            content.toolbar(removing: .sidebarToggle)
-        } else {
-            content
-        }
-    }
-}
-
-private struct CoveNonCollapsibleSplitViewBridge: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { configure(from: view) }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { configure(from: nsView) }
-    }
-
-    private func configure(from view: NSView) {
-        guard let window = view.window else { return }
-        CoveSettingsBridge.enforceNonCollapsibleSidebar(on: window)
-    }
-}
-
-// MARK: - Objective-C Bridge (Snapzy PreferencesWindowController 1:1)
+// MARK: - Objective-C bridge
 
 /// Custom NSWindow for Cove Settings that routes all minimize triggers (yellow dot, Cmd+M,
 /// Window -> Minimize, titlebar double-click) directly into Cove's Metal Genie engine instead of stock Dock.app.
@@ -4979,22 +4235,21 @@ public final class CoveSettingsBridge: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         let win = self.window ?? makeWindow(store: s)
+        if self.window == nil {
+            win.center()
+            win.setFrameAutosaveName("CoveSettings")
+        }
         (win as? CoveSettingsWindow)?.dockController = controller
         self.window = win
         if win.windowNumber > 0 {
             let wid = CGWindowID(win.windowNumber)
             if controller.windowMinimizeManager.entry(forWindowID: wid) != nil {
                 controller.windowMinimizeManager.restoreMinimizedWindow(withID: wid, shiftHeld: false, controlHeld: false)
-                Self.enforceNonCollapsibleSidebar(on: win)
                 return
             }
         }
         controller.windowMinimizeManager.removeMinimizedEntry(forInProcessWindow: win, animated: true)
-        if !win.isVisible {
-            win.center()
-        }
         win.makeKeyAndOrderFront(nil)
-        Self.enforceNonCollapsibleSidebar(on: win)
     }
 
     @objc public func selectTabIndex(_ index: Int) {
@@ -5030,37 +4285,6 @@ public final class CoveSettingsBridge: NSObject, NSWindowDelegate {
         win.titlebarSeparatorStyle = .automatic
         win.contentView = NSHostingView(rootView: CovePreferencesView(store: store))
         return win
-    }
-
-    static func enforceNonCollapsibleSidebar(on window: NSWindow) {
-        DispatchQueue.main.async {
-            func findSplit(_ v: NSView) -> NSSplitView? {
-                if let sv = v as? NSSplitView { return sv }
-                for sub in v.subviews {
-                    if let found = findSplit(sub) { return found }
-                }
-                return nil
-            }
-            if let root = window.contentView,
-               let sv = findSplit(root),
-               let svc = sv.delegate as? NSSplitViewController,
-               let sidebarItem = svc.splitViewItems.first {
-                sidebarItem.canCollapse = false
-                if sidebarItem.isCollapsed {
-                    sidebarItem.isCollapsed = false
-                }
-            }
-            // Strip any system-injected sidebar toggle toolbar item on macOS 26 so the sidebar
-            // stays permanently fixed like Snapzy Preferences.
-            if let toolbar = window.toolbar {
-                for idx in stride(from: toolbar.items.count - 1, through: 0, by: -1) {
-                    let ident = toolbar.items[idx].itemIdentifier
-                    if ident == .toggleSidebar || ident.rawValue.localizedCaseInsensitiveContains("sidebar") {
-                        toolbar.removeItem(at: idx)
-                    }
-                }
-            }
-        }
     }
 
     public func windowWillClose(_ notification: Notification) {

@@ -45,6 +45,32 @@
 - (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt;
 @end
 
+static NSSplitView *settingsSplitView(NSView *root) {
+    if ([root isKindOfClass:NSSplitView.class]) return (NSSplitView *)root;
+    for (NSView *child in root.subviews) {
+        NSSplitView *split = settingsSplitView(child);
+        if (split) return split;
+    }
+    return nil;
+}
+
+static void testSettingsFitWindow(NSWindow *window) {
+    // A wide form can push both the sidebar and the last preview outside the window.
+    [window setContentSize:NSMakeSize(700, 520)];
+    [window orderBack:nil];
+    for (NSInteger tab = 0; tab < 9; ++tab) {
+        [CoveSettingsBridge.shared selectTabIndex:tab];
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.06]];
+        NSView *root = window.contentView;
+        [root layoutSubtreeIfNeeded];
+        NSSplitView *split = settingsSplitView(root);
+        assert(split && split.arrangedSubviews.count >= 2);
+        NSRect bounds = [split convertRect:split.bounds toView:root];
+        assert(NSMinX(bounds) >= -1 && NSMaxX(bounds) <= NSWidth(root.bounds) + 1);
+    }
+    [window orderOut:nil];
+}
+
 // Force both accessibility modes without modifying the user's display settings.
 @interface DKTestTheme : DKDockThemeScene
 @property (nonatomic) BOOL testReduceMotion;
@@ -618,14 +644,12 @@ int main(int argc, const char *argv[]) {
             [ctrl.messagesMonitor injectTestThreads:@[]];
             printf("  Multi-rigid hover lock test passed: MP unmag=%.1fpt vs mag=%.1fpt\n", mpWidthUnmag, mpWidthMag);
 
-            // 10. Verify Snapzy 1:1 SwiftUI Settings & Onboarding bridges across all 9 tabs & steps
+            // 10. Verify SwiftUI Settings & Onboarding bridges across all 9 tabs & steps
             NSWindow *sWin = [CoveSettingsBridge.shared createForTestingWithDockController:ctrl];
             assert(sWin != nil);
             assert(sWin.titlebarAppearsTransparent == NO);
             assert(sWin.toolbarStyle == NSWindowToolbarStyleUnified);
-            for (NSInteger tab = 0; tab < 9; ++tab) {
-                [CoveSettingsBridge.shared selectTabIndex:tab];
-            }
+            testSettingsFitWindow(sWin);
             NSWindow *oWin = [CoveOnboardingBridge.shared createForTestingWithDockController:ctrl];
             assert(oWin != nil);
             assert(oWin.isMovable == YES);
