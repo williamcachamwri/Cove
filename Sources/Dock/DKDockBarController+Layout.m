@@ -613,6 +613,7 @@
     if (finish != DKDockFinishGlass) {
         floorDark = [DKDockThemeScene finishIsDark:finish];
         // Bloom is a lifted paper card; the night scenes keep the native capsule.
+        if (finish == DKDockFinishMinecraft) radius = MIN(radius, round(thickness * 0.09));
         if (finish == DKDockFinishBloom) radius = MIN(radius, round(thickness * 0.24));
     }
     DKDockFinish widgetFinish = finish;
@@ -789,6 +790,10 @@
         t.layer.floorThickness = floorCross;
         t.layer.glassRipple = ripple;
         t.layer.dockFinish = finish;
+        if (finish == DKDockFinishMinecraft) {
+            t.layer.pixelSlotHighlighted = (t == self.hoveredTile && self.pointerInsideDock &&
+                                            !self.draggedTile && !t.layer.isSeparator && !t.layer.isSpacer);
+        }
         // Leave the light on the floor while its icon lifts away.
         t.layer.indicatorLift = (ripple && t.bounceHeight > 0)
             ? DKBounceLiftPoints(t.bounceHeight, outputs[outIdx].visualSize,
@@ -1110,7 +1115,7 @@
     }
 
     // Paper has no gloss to catch a moving reflection.
-    BOOL glossy = !floating && finish != DKDockFinishBloom;
+    BOOL glossy = !floating && ![DKGlassFloorView finishHidesSystemGlass:finish];
     if (glossy && ripple && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
         CGPoint localMouse = CGPointMake(effectiveMouse.x - winRect.origin.x, effectiveMouse.y - winRect.origin.y);
         CGRect rect = [self reflectionAnchorAtPoint:localMouse orientation:prefs.orientation];

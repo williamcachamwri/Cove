@@ -1,6 +1,7 @@
 #import "DKDockThemeScene.h"
 #import <CoreImage/CoreImage.h>
 #import <math.h>
+#import <ImageIO/ImageIO.h>
 
 #pragma mark - Deterministic randomness
 
@@ -248,6 +249,55 @@ static CGImageRef DKSceneCreateTexture(NSString *name) CF_RETURNS_RETAINED {
     return DKSceneFinish(c);
 }
 
+// Small original paintings at 2x, or at native texel size for pixel art.
+// The renderer and thumbnails share immutable images, not duplicated views.
+static id DKSceneArt(NSString *name) {
+    static NSMutableDictionary<NSString *, id> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    id image = cache[name];
+    if (image) return image;
+    NSURL *url = [NSBundle.mainBundle URLForResource:name withExtension:@"png" subdirectory:@"DockScenes"];
+    if (!url) return nil;
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+    if (!src) return nil;
+    image = CFBridgingRelease(CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)@{
+        (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES
+    }));
+    CFRelease(src);
+    if (image) cache[name] = image;
+    return image;
+}
+
+static CALayer *DKScenePainting(NSString *name, CGSize size, BOOL pixels) {
+    CALayer *layer = DKSceneLayer();
+    layer.name = name;
+    layer.contents = DKSceneArt(name);
+    layer.bounds = (CGRect){CGPointZero, size};
+    if (pixels) {
+        layer.minificationFilter = kCAFilterNearest;
+        layer.magnificationFilter = kCAFilterNearest;
+    }
+    return layer;
+}
+
+// A repeating strip has one bitmap, even on an ultrawide display. The clip
+// expands with magnification, without stretching the art or resetting its clock.
+@interface DKSceneStrip : CALayer
+@property (nonatomic, strong) CAReplicatorLayer *tiles;
+- (void)fit:(CGRect)frame;
+@end
+
+@implementation DKSceneStrip
+- (void)fit:(CGRect)frame {
+    self.frame = frame;
+    CGFloat period = _tiles.bounds.size.width;
+    if (self.mask) self.mask.frame = self.bounds;
+    _tiles.instanceCount = (NSInteger)ceil(frame.size.width / period) + 1;
+    _tiles.transform = CATransform3DMakeScale(1, frame.size.height / _tiles.bounds.size.height, 1);
+}
+@end
+
 #pragma mark - Snow geometry
 
 // Rounded floor ends: decorations taper out before the corner curve.
@@ -268,7 +318,17 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
 @implementation DKDockThemeScene {
     CGSize _lastSize;
     DKOrientation _lastOrientation;
-    NSInteger _builtPlantCount;
+    BOOL _built;
+    BOOL _reduced;
+    CALayer *_interior;
+    DKSceneStrip *_terrain;
+    DKSceneStrip *_ground;
+    DKSceneStrip *_sky;
+    DKSceneStrip *_landscape;
+    DKSceneStrip *_foreground;
+    CALayer *_prop;
+    CALayer *_train;
+    NSUInteger _generation;
     CGFloat _scale;
     NSMutableArray<CALayer *> *_glows;
     NSMutableArray<CALayer *> *_plants;
@@ -277,8 +337,6 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
     CAGradientLayer *_base;
     CALayer *_causticA;
     CALayer *_causticB;
-    CAShapeLayer *_waveA;
-    CAShapeLayer *_waveB;
     CAGradientLayer *_surfaceGlow;
     NSMutableArray<CAGradientLayer *> *_rays;
     CAShapeLayer *_snowCap;
@@ -342,6 +400,7 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
 
 + (NSColor *)accentColorForFinish:(DKDockFinish)finish {
     switch (finish) {
+        case DKDockFinishMinecraft: return [NSColor colorWithSRGBRed:0.52 green:1 blue:0.49 alpha:1];
         case DKDockFinishSnow:  return [NSColor colorWithSRGBRed:0.86 green:0.95 blue:1.0 alpha:1];
         case DKDockFinishTide:  return [NSColor colorWithSRGBRed:0.78 green:0.98 blue:1.0 alpha:1];
         case DKDockFinishBloom: return [NSColor colorWithSRGBRed:0.34 green:0.46 blue:0.30 alpha:1];
@@ -351,7 +410,7 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
 }
 
 + (BOOL)finishIsDark:(DKDockFinish)finish {
-    return finish == DKDockFinishSnow || finish == DKDockFinishTide || finish == DKDockFinishDusk;
+    return finish == DKDockFinishMinecraft || finish == DKDockFinishSnow || finish == DKDockFinishTide || finish == DKDockFinishDusk;
 }
 
 + (nullable NSArray *)iconFiltersForFinish:(DKDockFinish)finish {
@@ -391,6 +450,8 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
         _bodyLayer = DKSceneLayer();
         _bodyLayer.masksToBounds = NO;
         [self addSublayer:_bodyLayer];
+        _interior = DKSceneLayer();
+        [_bodyLayer addSublayer:_interior];
         _edgeLayer = DKSceneLayer();
         _edgeLayer.masksToBounds = NO;
         [self addSublayer:_edgeLayer];
@@ -415,9 +476,15 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
     _base = [self gradient];
     _base.startPoint = CGPointMake(0.5, 1.0);
     _base.endPoint = CGPointMake(0.5, 0.0);
-    [_bodyLayer addSublayer:_base];
+    [_interior addSublayer:_base];
 
     switch (_finish) {
+        case DKDockFinishMinecraft:
+            _base.colors = @[(__bridge id)DKSceneRGBA(0.42, 0.63, 0.18, 1),
+                             (__bridge id)DKSceneRGBA(0.38, 0.24, 0.20, 1),
+                             (__bridge id)DKSceneRGBA(0.13, 0.11, 0.18, 1)];
+            _terrain = [self strip:@"Strata" in:_interior width:384 height:54 pixels:YES drift:0];
+            break;
         case DKDockFinishSnow: {
             // A frosted winter-night pane.
             _base.colors = @[(__bridge id)DKSceneRGBA(0.235, 0.315, 0.465, 0.94),
@@ -428,68 +495,56 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
             CALayer *rime = DKSceneLayer();
             rime.backgroundColor = frost ? [NSColor colorWithPatternImage:frost].CGColor : NULL;
             rime.opacity = 0.75f;
-            [_bodyLayer addSublayer:rime];
+            [_interior addSublayer:rime];
             [_glows addObject:rime];
             _surfaceGlow = [self gradient];
             _surfaceGlow.startPoint = CGPointMake(0.5, 1.0);
             _surfaceGlow.endPoint = CGPointMake(0.5, 0.0);
             _surfaceGlow.colors = @[(__bridge id)DKSceneRGBA(0.85, 0.93, 1.0, 0.20), (__bridge id)DKSceneRGBA(0.85, 0.93, 1.0, 0.0)];
-            [_bodyLayer addSublayer:_surfaceGlow];
+            [_interior addSublayer:_surfaceGlow];
             break;
         }
         case DKDockFinishTide: {
-            _base.colors = @[(__bridge id)DKSceneRGBA(0.070, 0.300, 0.360, 0.95),
-                             (__bridge id)DKSceneRGBA(0.024, 0.135, 0.190, 0.96),
-                             (__bridge id)DKSceneRGBA(0.010, 0.055, 0.090, 0.97)];
+            _base.colors = @[(__bridge id)DKSceneRGBA(0.035, 0.625, 0.692, 0.95),
+                             (__bridge id)DKSceneRGBA(0.018, 0.272, 0.425, 0.96),
+                             (__bridge id)DKSceneRGBA(0.024, 0.083, 0.215, 0.97)];
             _base.locations = @[@0.0, @0.5, @1.0];
             NSImage *caustics = [DKDockThemeScene textureNamed:@"caustics"];
             CGColorRef pattern = caustics ? [NSColor colorWithPatternImage:caustics].CGColor : NULL;
             _causticA = DKSceneLayer();
             _causticA.backgroundColor = pattern;
             _causticA.opacity = 0.20f;
-            [_bodyLayer addSublayer:_causticA];
+            [_interior addSublayer:_causticA];
             _causticB = DKSceneLayer();
             _causticB.backgroundColor = pattern;
             _causticB.opacity = 0.11f;
             _causticB.transform = CATransform3DMakeScale(1.6, 1.6, 1);
-            [_bodyLayer addSublayer:_causticB];
+            [_interior addSublayer:_causticB];
             for (int i = 0; i < 4; ++i) {
                 CAGradientLayer *ray = [self gradient];
                 ray.startPoint = CGPointMake(0.5, 1.0);
                 ray.endPoint = CGPointMake(0.5, 0.0);
                 ray.colors = @[(__bridge id)DKSceneRGBA(0.75, 1.0, 0.95, 0.16), (__bridge id)DKSceneRGBA(0.75, 1.0, 0.95, 0.0)];
                 ray.anchorPoint = CGPointMake(0.5, 1.0);
-                [_bodyLayer addSublayer:ray];
+                [_interior addSublayer:ray];
                 [_rays addObject:ray];
             }
             _surfaceGlow = [self gradient];
             _surfaceGlow.startPoint = CGPointMake(0.5, 1.0);
             _surfaceGlow.endPoint = CGPointMake(0.5, 0.0);
             _surfaceGlow.colors = @[(__bridge id)DKSceneRGBA(0.55, 0.95, 0.92, 0.38), (__bridge id)DKSceneRGBA(0.55, 0.95, 0.92, 0.0)];
-            [_bodyLayer addSublayer:_surfaceGlow];
-            _waveA = [CAShapeLayer layer];
-            DKSceneQuiet(_waveA);
-            _waveA.fillColor = nil;
-            _waveA.strokeColor = DKSceneRGBA(0.92, 1.0, 1.0, 0.70);
-            _waveA.lineWidth = 0.9;
-            [_bodyLayer addSublayer:_waveA];
-            _waveB = [CAShapeLayer layer];
-            DKSceneQuiet(_waveB);
-            _waveB.fillColor = nil;
-            _waveB.strokeColor = DKSceneRGBA(0.80, 1.0, 1.0, 0.30);
-            _waveB.lineWidth = 0.7;
-            [_bodyLayer addSublayer:_waveB];
+            [_interior addSublayer:_surfaceGlow];
             break;
         }
         case DKDockFinishBloom: {
-            _base.colors = @[(__bridge id)DKSceneRGBA(0.972, 0.958, 0.926, 1.0),
-                             (__bridge id)DKSceneRGBA(0.948, 0.930, 0.890, 1.0),
-                             (__bridge id)DKSceneRGBA(0.918, 0.895, 0.848, 1.0)];
+            _base.colors = @[(__bridge id)DKSceneRGBA(1.000, 0.910, 0.758, 1.0),
+                             (__bridge id)DKSceneRGBA(1.000, 0.943, 0.842, 1.0),
+                             (__bridge id)DKSceneRGBA(0.992, 0.805, 0.710, 1.0)];
             _base.locations = @[@0.0, @0.6, @1.0];
             NSImage *linen = [DKDockThemeScene textureNamed:@"linen"];
             CALayer *grain = DKSceneLayer();
             grain.backgroundColor = linen ? [NSColor colorWithPatternImage:linen].CGColor : NULL;
-            [_bodyLayer addSublayer:grain];
+            [_interior addSublayer:grain];
             [_glows addObject:grain];
             break;
         }
@@ -500,7 +555,7 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
                              (__bridge id)DKSceneRGBA(0.390, 0.205, 0.320, 0.96)];
             _base.locations = @[@0.0, @0.55, @1.0];
             _pixelSky = [self pixelLayer];
-            [_bodyLayer addSublayer:_pixelSky];
+            [_interior addSublayer:_pixelSky];
             break;
         }
         default:
@@ -519,6 +574,10 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
 
 - (void)setPaused:(BOOL)paused {
     if (_paused == paused) return;
+    if (paused) {
+        if (_hoverActive) [self pointerMovedTo:CGPointZero active:NO];
+        _generation++; // Discard pending splashes or fireworks from this visit.
+    }
     _paused = paused;
     [self applyPause];
 }
@@ -544,7 +603,17 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
     [_plants removeAllObjects];
     for (CALayer *p in _decor) [p removeFromSuperlayer];
     [_decor removeAllObjects];
-    _builtPlantCount = 0;
+    _built = NO;
+    _generation++;
+    _lastSpawn = _lastFeature = 0;
+    _train = nil;
+    [_ground removeFromSuperlayer];
+    [_sky removeFromSuperlayer];
+    [_landscape removeFromSuperlayer];
+    [_foreground removeFromSuperlayer];
+    [_prop removeFromSuperlayer];
+    _ground = _sky = _landscape = _foreground = nil;
+    _prop = nil;
     [_bodyEmitter removeFromSuperlayer];
     _bodyEmitter = nil;
     [_edgeEmitter removeFromSuperlayer];
@@ -574,8 +643,6 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
     for (CALayer *l in _rays) [l removeAllAnimations];
     [_causticA removeAllAnimations];
     [_causticB removeAllAnimations];
-    [_waveA removeAllAnimations];
-    [_waveB removeAllAnimations];
 }
 
 - (CABasicAnimation *)loop:(NSString *)key from:(id)from to:(id)to duration:(CFTimeInterval)d reverses:(BOOL)rev phase:(CGFloat)phase {
@@ -623,10 +690,189 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
     [_decor addObject:layer];
 }
 
+#pragma mark - Painted scenery
+
+- (DKSceneStrip *)strip:(NSString *)name in:(CALayer *)host width:(CGFloat)w height:(CGFloat)h
+                 pixels:(BOOL)pixels drift:(CGFloat)drift {
+    DKSceneStrip *clip = [DKSceneStrip layer];
+    DKSceneQuiet(clip);
+    clip.name = name;
+    clip.masksToBounds = YES;
+    CAReplicatorLayer *tiles = [CAReplicatorLayer layer];
+    DKSceneQuiet(tiles);
+    tiles.bounds = CGRectMake(0, 0, w, h);
+    tiles.anchorPoint = CGPointZero;
+    tiles.instanceTransform = CATransform3DMakeTranslation(w, 0, 0);
+    CALayer *painting = DKScenePainting(name, CGSizeMake(w, h), pixels);
+    painting.anchorPoint = CGPointZero;
+    [tiles addSublayer:painting];
+    clip.tiles = tiles;
+    [clip addSublayer:tiles];
+    if (host == _edgeLayer && !pixels) {
+        // Feather the ends into the floor's rounded shoulders. Each strip
+        // has its own mask so the icons and airborne particles stay crisp.
+        CAGradientLayer *ends = [self gradient];
+        ends.startPoint = CGPointMake(0, 0.5);
+        ends.endPoint = CGPointMake(1, 0.5);
+        id opaque = (__bridge id)NSColor.blackColor.CGColor;
+        id clear = (__bridge id)NSColor.clearColor.CGColor;
+        ends.colors = @[clear, opaque, opaque, clear];
+        ends.locations = @[@0, @0.039, @0.961, @1];
+        clip.mask = ends;
+    }
+    [host addSublayer:clip];
+    if (drift && !_reduced) {
+        // A full period per revolution, so the last frame joins the first.
+        [painting addAnimation:[self loop:@"transform.translation.x" from:@(drift < 0 ? 0 : -w)
+                                       to:@(drift < 0 ? -w : 0) duration:fabs(drift) reverses:NO phase:0.27] forKey:@"current"];
+    }
+    return clip;
+}
+
+- (CAGradientLayer *)light:(CGColorRef)color size:(CGSize)size {
+    CAGradientLayer *light = [self gradient];
+    light.type = kCAGradientLayerRadial;
+    light.startPoint = CGPointMake(0.5, 0.5);
+    light.endPoint = CGPointMake(1, 1);
+    light.colors = @[(__bridge id)color, CFBridgingRelease(CGColorCreateCopyWithAlpha(color, 0))];
+    light.bounds = (CGRect){CGPointZero, size};
+    return light;
+}
+
+- (void)buildSceneryForWidth:(CGFloat)w height:(CGFloat)h {
+    // The floor and its edge have separate masks. In particular, no landscape
+    // should obscure a widget pill or appear outside a rounded floor corner.
+    switch (_finish) {
+        case DKDockFinishBloom:
+            _landscape = [self strip:@"Garden" in:_edgeLayer width:430 height:32 pixels:NO drift:0];
+            _ground = [self strip:@"Garden" in:_interior width:430 height:32 pixels:NO drift:0];
+            _ground.opacity = 0.16;
+            break;
+        case DKDockFinishTide: {
+            _landscape = [self strip:@"Swell" in:_edgeLayer width:264 height:24 pixels:NO drift:12];
+            _prop = DKScenePainting(@"Sail", CGSizeMake(37, 34), NO);
+            [_edgeLayer addSublayer:_prop];
+            if (!_reduced) {
+                [_prop addAnimation:[self loop:@"transform.rotation.z" from:@(-0.14) to:@0.13 duration:1.7 reverses:YES phase:0.4] forKey:@"heel"];
+                [_prop addAnimation:[self loop:@"transform.translation.y" from:@(-2.5) to:@2.5 duration:1.65 reverses:YES phase:0.1] forKey:@"bob"];
+                [_prop addAnimation:[self loop:@"transform.translation.x" from:@(-24) to:@24 duration:13 reverses:YES phase:0.6] forKey:@"sail"];
+            }
+            _foreground = [self strip:@"Surf" in:_edgeLayer width:198 height:18 pixels:NO drift:-8.8];
+            break;
+        }
+        case DKDockFinishSnow: {
+            _ground = [self strip:@"Aurora" in:_interior width:500 height:72 pixels:NO drift:-34];
+            _sky = [self strip:@"Aurora" in:_edgeLayer width:500 height:72 pixels:NO drift:42];
+            _sky.opacity = 0.76;
+            _landscape = [self strip:@"Alps" in:_edgeLayer width:452 height:48 pixels:NO drift:0];
+            _prop = DKScenePainting(@"Chalet", CGSizeMake(38, 28), NO);
+            [_edgeLayer addSublayer:_prop];
+            CAGradientLayer *fire = [self light:DKSceneRGBA(1, 0.66, 0.16, 0.72) size:CGSizeMake(46, 26)];
+            fire.position = CGPointMake(18, 7);
+            [_prop addSublayer:fire];
+            if (!_reduced) {
+                [fire addAnimation:[self loop:@"opacity" from:@0.45 to:@1 duration:1.9 reverses:YES phase:0] forKey:@"hearth"];
+                [self chimneyIn:_prop at:CGPointMake(27, 23) pixels:NO];
+            }
+            break;
+        }
+        case DKDockFinishDusk: {
+            _ground = [self strip:@"Rain" in:_interior width:468 height:60 pixels:YES drift:0];
+            if (!_reduced) {
+                [_ground.tiles addAnimation:[self loop:@"opacity" from:@0.56 to:@1 duration:2.7 reverses:YES phase:0] forKey:@"reflections"];
+            }
+            _prop = DKScenePainting(@"Sun", CGSizeMake(55.5, 55.5), YES);
+            _prop.shadowOpacity = 0.8;
+            _prop.shadowColor = DKSceneRGBA(1, 0.24, 0.49, 1);
+            _prop.shadowRadius = 10;
+            _prop.shadowOffset = CGSizeZero;
+            [_edgeLayer addSublayer:_prop];
+            break;
+        }
+        case DKDockFinishMinecraft: {
+            _landscape = [self strip:@"Grove" in:_edgeLayer width:672 height:64.5 pixels:YES drift:0];
+            if (_reduced) break;
+            [self chimneyIn:_landscape.tiles at:CGPointMake(143, 45) pixels:YES];
+            const CGPoint torches[] = {{93, 13.5}, {163.5, 21}, {276, 13.5}, {420, 13.5}, {576, 13.5}};
+            for (size_t i = 0; i < sizeof(torches) / sizeof(torches[0]); i++) {
+                CAGradientLayer *flame = [self light:DKSceneRGBA(1, 0.68, 0.06, 0.88) size:CGSizeMake(32, 33)];
+                flame.position = torches[i];
+                [flame addAnimation:[self loop:@"opacity" from:@0.45 to:@1 duration:0.22 + 0.05 * i reverses:YES phase:i * 0.3] forKey:@"torch"];
+                [_landscape.tiles addSublayer:flame];
+            }
+            _prop = DKScenePainting(@"Honey", CGSizeMake(17.5, 11.25), YES);
+            CALayer *wing = DKSceneLayer();
+            wing.anchorPoint = CGPointMake(1, 0);
+            wing.bounds = CGRectMake(0, 0, 7, 7);
+            wing.position = CGPointMake(8, 9);
+            wing.backgroundColor = DKSceneRGBA(0.86, 1, 1, 0.86);
+            [wing addAnimation:[self loop:@"transform.scale.y" from:@0.12 to:@1 duration:0.067 reverses:YES phase:0] forKey:@"wings"];
+            [_prop addSublayer:wing];
+            [_prop addAnimation:[self loop:@"transform.translation.y" from:@(-4) to:@5 duration:0.83 reverses:YES phase:0] forKey:@"bob"];
+            [_edgeLayer addSublayer:_prop];
+            break;
+        }
+        default: break;
+    }
+    [self layoutSceneryForWidth:w height:h];
+}
+
+- (void)chimneyIn:(CALayer *)host at:(CGPoint)base pixels:(BOOL)pixels {
+    for (int i = 0; i < 3; i++) {
+        CALayer *puff = DKSceneLayer();
+        puff.backgroundColor = DKSceneRGBA(1, 0.97, 0.94, 0.65);
+        puff.bounds = CGRectMake(0, 0, 4, 4);
+        puff.cornerRadius = pixels ? 0 : 2;
+        puff.position = base;
+        CGFloat phase = i / 3.0;
+        [puff addAnimation:[self loop:@"position" from:[NSValue valueWithPoint:base]
+                                   to:[NSValue valueWithPoint:CGPointMake(base.x + 8, base.y + 19)]
+                             duration:2.8 reverses:NO phase:phase] forKey:@"rise"];
+        [puff addAnimation:[self loop:@"opacity" from:@0.8 to:@0 duration:2.8 reverses:NO phase:phase] forKey:@"dissolve"];
+        [puff addAnimation:[self loop:@"transform.scale" from:@0.5 to:@2.1 duration:2.8 reverses:NO phase:phase] forKey:@"expand"];
+        [host addSublayer:puff];
+    }
+}
+
+- (void)layoutSceneryForWidth:(CGFloat)w height:(CGFloat)h {
+    CGFloat inset = _finish == DKDockFinishMinecraft ? 4 : DKSceneEdgeInset(w, h);
+    CGFloat span = MAX(1, w - inset * 2);
+    CGFloat lift = _finish == DKDockFinishTide ? 3 : 1;
+    CGFloat paintedWidth = span;
+    if (_finish == DKDockFinishMinecraft) {
+        // Never slice the cabin or a tree down the middle at the right edge.
+        // These clearings are in texels of the repeating 448-wide panorama.
+        static const int gaps[] = {0, 12, 36, 58, 64, 105, 122, 135, 160, 178, 196, 209, 234,
+                                   260, 274, 290, 307, 318, 363, 379, 398, 425, 448};
+        CGFloat period = _landscape.tiles.bounds.size.width;
+        CGFloat origin = floor(span / period) * period;
+        CGFloat unit = period / 448;
+        for (size_t i = 0; i < sizeof(gaps) / sizeof(gaps[0]); i++) {
+            CGFloat cutoff = origin + gaps[i] * unit;
+            if (cutoff > span) break;
+            paintedWidth = cutoff;
+        }
+    }
+    [_landscape fit:CGRectMake(inset, h - lift, paintedWidth, _landscape.tiles.bounds.size.height)];
+    [_foreground fit:CGRectMake(inset, h - lift, span, 18)];
+    [_sky fit:CGRectMake(inset, h, span, 74)];
+    [_ground fit:CGRectMake(0, 0, w, _finish == DKDockFinishBloom ? MIN(24, h * 0.35) : h)];
+    switch (_finish) {
+        case DKDockFinishTide: _prop.position = CGPointMake(round(w * 0.31), h + 19); break;
+        case DKDockFinishSnow: _prop.position = CGPointMake(round(w * 0.68), h + 14); break;
+        case DKDockFinishDusk: _prop.position = CGPointMake(round(w * 0.26), h + 35); break;
+        case DKDockFinishMinecraft:
+            if (!_hoverActive) _prop.position = CGPointMake(round(w * 0.41), h + 40);
+            break;
+        default: break;
+    }
+}
+
 - (void)buildLiveSceneForSize:(CGSize)size {
-    if (!_decorated || _lastOrientation != DKOrientationBottom) return;
-    BOOL motion = ![self reduceMotion];
+    _built = YES;
+    BOOL motion = !_reduced;
     CGFloat w = size.width, h = size.height;
+    [self buildSceneryForWidth:w height:h];
 
     switch (_finish) {
         case DKDockFinishSnow:
@@ -638,20 +884,16 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
         case DKDockFinishTide: {
             if (!motion) break;
             [_causticA addAnimation:[self loop:@"transform.translation" from:[NSValue valueWithSize:NSZeroSize]
-                                            to:[NSValue valueWithSize:NSMakeSize(-128, 64)] duration:26 reverses:NO phase:0] forKey:@"flow"];
+                                            to:[NSValue valueWithSize:NSMakeSize(-128, 128)] duration:26 reverses:YES phase:0] forKey:@"flow"];
             CATransform3D s = CATransform3DMakeScale(1.6, 1.6, 1);
             CABasicAnimation *flowB = [self loop:@"transform" from:[NSValue valueWithCATransform3D:CATransform3DTranslate(s, 0, 0, 0)]
                                               to:[NSValue valueWithCATransform3D:CATransform3DTranslate(s, 128, -128, 0)]
-                                        duration:41 reverses:NO phase:0];
+                                        duration:41 reverses:YES phase:0];
             [_causticB addAnimation:flowB forKey:@"flow"];
             for (NSUInteger i = 0; i < _rays.count; ++i) {
                 [_rays[i] addAnimation:[self loop:@"opacity" from:@0.25 to:@1.0 duration:4.0 + i * 1.3 reverses:YES phase:0.37 * i] forKey:@"breathe"];
                 [_rays[i] addAnimation:[self loop:@"transform.rotation.z" from:@(-0.42) to:@(-0.30) duration:9.0 + i * 2.1 reverses:YES phase:0.21 * i] forKey:@"sway"];
             }
-            CGFloat lambda = 26.0;
-            [_waveA addAnimation:[self loop:@"transform.translation.x" from:@0 to:@(-lambda) duration:3.4 reverses:NO phase:0] forKey:@"roll"];
-            [_waveB addAnimation:[self loop:@"transform.translation.x" from:@(-lambda) to:@0 duration:5.2 reverses:NO phase:0] forKey:@"roll"];
-
             _bodyEmitter = [self emitter];
             _bodyEmitter.emitterShape = kCAEmitterLayerLine;
             CAEmitterCell *bubble = [self cellWithSprite:@"bubble"];
@@ -667,18 +909,18 @@ static CGFloat DKSnowDepth(CGFloat x, CGFloat w, CGFloat inset) {
             bubble.alphaSpeed = -0.08;
             bubble.color = DKSceneRGBA(0.85, 1.0, 1.0, 0.75);
             _bodyEmitter.emitterCells = @[bubble];
-            [_bodyLayer addSublayer:_bodyEmitter];
+            [_interior addSublayer:_bodyEmitter];
             break;
         }
         case DKDockFinishBloom: {
+            [self layoutMeadowForWidth:w height:h];
             if (!motion) break;
-            [self buildMeadowForWidth:w height:h];
             _edgeEmitter = [self emitter];
             _edgeEmitter.emitterShape = kCAEmitterLayerLine;
             CAEmitterCell *petal = [self cellWithSprite:@"petal"];
-            petal.birthRate = MAX(0.08, w / 9000.0);
+            petal.birthRate = MAX(0.24, w / 1250.0);
             petal.lifetime = 9.0;
-            petal.velocity = 6;
+            petal.velocity = 12;
             petal.velocityRange = 3;
             petal.emissionLongitude = -M_PI_2;
             petal.emissionRange = 0.3;
@@ -1373,6 +1615,15 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
         }
     }
 
+    // A commuter train crosses the foreground. Clip the approach and exit
+    // instead of animating over the desktop outside the skyline.
+    if (motion) {
+        _train = DKScenePainting(@"Express", CGSizeMake(85 * U, 10 * U), YES);
+        _train.anchorPoint = CGPointMake(0, 0);
+        _train.position = CGPointMake(-85 * U, 0);
+        [_cityClip addSublayer:_train];
+    }
+
     // A ginger pixel cat strolls along the Dock edge in front of the city. Its
     // track stretches with the Dock; the cat is counter-scaled so it never distorts.
     _trackWidth = MAX(40.0, w);
@@ -1441,125 +1692,55 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
         CGFloat left = round(inset * _scale) / _scale;
         _cityClip.bounds = CGRectMake(0, 0, MAX(1, w - left * 2), DKPixelCityRows * DKPixelUnit);
         _cityClip.position = CGPointMake(left, h - 0.5);
+        if (_train && ![_train animationForKey:@"commute"]) {
+            CGFloat start = -_train.bounds.size.width;
+            CAKeyframeAnimation *ride = [CAKeyframeAnimation animationWithKeyPath:@"position.x"];
+            ride.values = @[@(start), @(w + 160), @(w + 160)];
+            ride.keyTimes = @[@0, @0.54, @1];
+            ride.duration = 13;
+            ride.timeOffset = 3;
+            ride.repeatCount = HUGE_VALF;
+            [_train addAnimation:ride forKey:@"commute"];
+        }
     }
     if (_catTrack && _trackWidth > 0) {
         CGFloat sx = w / _trackWidth;
+        _cat.position = CGPointMake(_cat.position.x, h - 0.5);
         _catTrack.transform = CATransform3DMakeScale(sx, 1, 1);
         _cat.transform = CATransform3DMakeScale(1.0 / MAX(0.01, sx), 1, 1);
     }
 }
 
-// A hand-planted meadow along the Dock's top edge. Every stem is seeded by its
-// index, so the same Dock always grows the same garden.
-- (void)buildMeadowForWidth:(CGFloat)w height:(CGFloat)h {
-    NSInteger count = MAX(8, (NSInteger)floor(w / 10.0));
-    _builtPlantCount = count;
-    CGColorRef stemC = DKSceneRGBA(0.42, 0.54, 0.36, 0.95);
-    CGColorRef leafC = DKSceneRGBA(0.50, 0.64, 0.42, 0.95);
-    CGColorRef leafD = DKSceneRGBA(0.36, 0.48, 0.31, 0.95);
-    CGColorRef petals[5] = { DKSceneRGBA(0.82, 0.46, 0.38, 1), DKSceneRGBA(0.88, 0.70, 0.36, 1),
-                             DKSceneRGBA(0.88, 0.60, 0.64, 1), DKSceneRGBA(0.64, 0.57, 0.80, 1),
-                             DKSceneRGBA(0.98, 0.96, 0.92, 1) };
-    for (NSInteger i = 0; i < count; ++i) {
-        uint32_t seed = 0xA5A5u + (uint32_t)i * 2654435761u;
-        DKSceneNext(&seed);
-        CGFloat stemH = 5.0 + DKSceneRand(&seed) * 11.0;
-        CGFloat lean = (DKSceneRand(&seed) - 0.5) * 4.0;
-        // holder bends away from the pointer; the plant inside keeps its own sway.
+// Keep a reserve of blossoms and reveal them as the floor expands. The old
+// every-10pt rebuild replaced hundreds of layers during a single magnification.
+- (void)layoutMeadowForWidth:(CGFloat)w height:(CGFloat)h {
+    CGFloat inset = DKSceneEdgeInset(w, h);
+    CGFloat span = w - 2 * inset;
+    NSInteger count = MAX(1, (NSInteger)ceil(span / 31));
+    while (_plants.count < (NSUInteger)count) {
+        NSUInteger i = _plants.count;
+        uint32_t seed = 0x4AC28u + (uint32_t)i * 40503u;
+        CGFloat size = 21 + round(11 * DKSceneRand(&seed));
         CALayer *holder = DKSceneLayer();
-        holder.anchorPoint = CGPointMake(0.5, 0.0);
-        holder.bounds = CGRectMake(0, 0, 14, stemH + 6);
-        CALayer *plant = DKSceneLayer();
-        plant.anchorPoint = CGPointMake(0.5, 0.0);
-        plant.bounds = CGRectMake(0, 0, 14, stemH + 6);
-        plant.position = CGPointMake(7, 0);
-        [holder addSublayer:plant];
-        CGFloat cx = 7.0;
-
-        CAShapeLayer *stem = [CAShapeLayer layer];
-        DKSceneQuiet(stem);
-        CGMutablePathRef sp = CGPathCreateMutable();
-        CGPathMoveToPoint(sp, NULL, cx, 0);
-        CGPathAddQuadCurveToPoint(sp, NULL, cx + lean * 0.2, stemH * 0.6, cx + lean, stemH);
-        stem.path = sp;
-        CGPathRelease(sp);
-        stem.strokeColor = stemC;
-        stem.fillColor = nil;
-        stem.lineWidth = 0.8;
-        stem.lineCap = kCALineCapRound;
-        [plant addSublayer:stem];
-
-        NSInteger leaves = 1 + (NSInteger)(DKSceneRand(&seed) * 2.2);
-        for (NSInteger l = 0; l < leaves; ++l) {
-            CGFloat t = 0.30 + 0.35 * (CGFloat)l / MAX(1, leaves) + DKSceneRand(&seed) * 0.1;
-            CGFloat side = (l % 2) ? -1 : 1;
-            CAShapeLayer *leaf = [CAShapeLayer layer];
-            DKSceneQuiet(leaf);
-            CGFloat lw = 3.2 + DKSceneRand(&seed) * 1.6;
-            CGMutablePathRef lp = CGPathCreateMutable();
-            CGPathMoveToPoint(lp, NULL, 0, 0);
-            CGPathAddQuadCurveToPoint(lp, NULL, lw * 0.5, lw * 0.55, lw, 0);
-            CGPathAddQuadCurveToPoint(lp, NULL, lw * 0.5, -lw * 0.25, 0, 0);
-            leaf.path = lp;
-            CGPathRelease(lp);
-            leaf.fillColor = (l % 2) ? leafD : leafC;
-            leaf.position = CGPointMake(cx + lean * t * t, stemH * t);
-            leaf.transform = CATransform3DMakeRotation(side > 0 ? 0.55 : M_PI - 0.55, 0, 0, 1);
-            [plant addSublayer:leaf];
+        holder.anchorPoint = CGPointMake(0.5, 0);
+        holder.bounds = CGRectMake(0, 0, size, size);
+        CALayer *flower = DKScenePainting(@"Blossoms", holder.bounds.size, NO);
+        flower.contentsRect = CGRectMake(((i * 5 + i / 4) % 6) / 6.0, 0, 1.0 / 6, 1);
+        flower.anchorPoint = CGPointMake(0.5, 0);
+        flower.position = CGPointMake(size * 0.5, 0);
+        if (!_reduced) {
+            [flower addAnimation:[self loop:@"transform.rotation.z" from:@(-0.16) to:@0.17
+                                      duration:1.6 + DKSceneRand(&seed) reverses:YES phase:fmod(i * 0.27, 2)] forKey:@"sway"];
         }
-
-        if (DKSceneRand(&seed) < 0.42) {
-            CGColorRef pc = petals[(NSInteger)(DKSceneRand(&seed) * 5) % 5];
-            CGFloat r = 1.5 + DKSceneRand(&seed) * 1.0;
-            CGPoint top = CGPointMake(cx + lean, stemH);
-            NSInteger n = 5;
-            for (NSInteger k = 0; k < n; ++k) {
-                CGFloat a = (CGFloat)k / n * M_PI * 2 + DKSceneRand(&seed) * 0.2;
-                CALayer *petal = DKSceneLayer();
-                petal.backgroundColor = pc;
-                petal.bounds = CGRectMake(0, 0, r * 1.25, r * 1.25);
-                petal.cornerRadius = r * 0.62;
-                petal.position = CGPointMake(top.x + cos(a) * r * 0.85, top.y + sin(a) * r * 0.85);
-                [plant addSublayer:petal];
-            }
-            CALayer *heart = DKSceneLayer();
-            heart.backgroundColor = DKSceneRGBA(0.86, 0.66, 0.26, 1);
-            heart.bounds = CGRectMake(0, 0, r * 0.9, r * 0.9);
-            heart.cornerRadius = r * 0.45;
-            heart.position = top;
-            [plant addSublayer:heart];
-        } else if (DKSceneRand(&seed) < 0.35) {
-            for (NSInteger k = 0; k < 3; ++k) {
-                CALayer *g = DKSceneLayer();
-                g.backgroundColor = DKSceneRGBA(0.72, 0.62, 0.40, 1);
-                g.bounds = CGRectMake(0, 0, 1.4, 2.6);
-                g.cornerRadius = 0.7;
-                g.position = CGPointMake(cx + lean + (k - 1) * 1.1, stemH - k * 1.2 + 1.5);
-                g.transform = CATransform3DMakeRotation((k - 1) * 0.5, 0, 0, 1);
-                [plant addSublayer:g];
-            }
-        }
-
-        CGFloat sway = 0.035 + DKSceneRand(&seed) * 0.05;
-        CABasicAnimation *a = [self loop:@"transform.rotation.z" from:@(-sway) to:@(sway)
-                                duration:2.6 + DKSceneRand(&seed) * 2.2 reverses:YES phase:DKSceneRand(&seed)];
-        [plant addAnimation:a forKey:@"sway"];
+        [holder addSublayer:flower];
         [_edgeLayer addSublayer:holder];
         [_plants addObject:holder];
     }
-    [self layoutMeadowForWidth:w height:h];
-}
-
-- (void)layoutMeadowForWidth:(CGFloat)w height:(CGFloat)h {
-    NSInteger count = (NSInteger)_plants.count;
-    if (count == 0) return;
-    CGFloat inset = MIN(18.0, w * 0.04);
-    CGFloat span = MAX(1.0, w - inset * 2.0);
-    for (NSInteger i = 0; i < count; ++i) {
-        uint32_t seed = 0x77u + (uint32_t)i * 40503u;
-        CGFloat jitter = (DKSceneRand(&seed) - 0.5) * (span / count) * 0.6;
-        CGFloat x = inset + span * ((CGFloat)i + 0.5) / count + jitter;
-        _plants[i].position = CGPointMake(round(x), h - 0.5);
+    for (NSInteger i = 0; i < (NSInteger)_plants.count; i++) {
+        CALayer *holder = _plants[i];
+        CGFloat x = 15 + i * 31;
+        holder.hidden = x > span - 5;
+        holder.position = CGPointMake(inset + x, h - 1);
     }
 }
 
@@ -1605,15 +1786,25 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
     if (CATransform3DEqualToTransform(layer.transform, target)) return;
     CALayer *pres = layer.presentationLayer;
     CATransform3D from = pres ? pres.transform : layer.transform;
-    CASpringAnimation *s = [CASpringAnimation animationWithKeyPath:@"transform"];
-    s.fromValue = [NSValue valueWithCATransform3D:from];
-    s.toValue = [NSValue valueWithCATransform3D:target];
-    s.damping = 9.0;
-    s.stiffness = 170.0;
-    s.mass = 0.7;
-    s.duration = s.settlingDuration;
+    // A restarted spring loses velocity on every mouse event. Ease toward
+    // a moving target and let the spring take over only on release.
+    CABasicAnimation *motion;
+    if (CATransform3DIsIdentity(target)) {
+        CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:@"transform"];
+        spring.damping = 14;
+        spring.stiffness = 360;
+        spring.mass = 0.7;
+        spring.duration = spring.settlingDuration;
+        motion = spring;
+    } else {
+        motion = [CABasicAnimation animationWithKeyPath:@"transform"];
+        motion.duration = 0.1;
+        motion.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.16 :0.85 :0.28 :1];
+    }
+    motion.fromValue = [NSValue valueWithCATransform3D:from];
+    motion.toValue = [NSValue valueWithCATransform3D:target];
+    [layer addAnimation:motion forKey:@"hover"];
     layer.transform = target;
-    [layer addAnimation:s forKey:@"hover"];
 }
 
 - (void)glide:(CALayer *)layer to:(CGPoint)target duration:(CFTimeInterval)d {
@@ -1637,19 +1828,116 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
     [layer addAnimation:a forKey:@"fade"];
 }
 
+// Follow the contact with light reflected inside the floor, behind the icons.
+// Reuse one halo and retarget it from presentation state on quick reversals.
+- (void)illuminateAt:(CGFloat)x height:(CGFloat)h entered:(BOOL)entered left:(BOOL)left {
+    if (!_hoverGlow) {
+        CGColorRef tint;
+        switch (_finish) {
+            case DKDockFinishBloom: tint = DKSceneRGBA(1, 0.56, 0.28, 0.66); break;
+            case DKDockFinishSnow: tint = DKSceneRGBA(0.38, 1, 0.87, 0.72); break;
+            case DKDockFinishDusk: tint = DKSceneRGBA(1, 0.23, 0.55, 0.8); break;
+            case DKDockFinishMinecraft: tint = DKSceneRGBA(0.1, 1, 0.89, 0.8); break;
+            default: tint = DKSceneRGBA(0.34, 1, 0.91, 0.68); break;
+        }
+        _hoverGlow = [self light:tint size:CGSizeMake(178, h * 2.3)];
+        _hoverGlow.opacity = 0;
+        [_interior addSublayer:_hoverGlow];
+    }
+    if (left) {
+        [self fade:_hoverGlow to:0 duration:0.36];
+    } else {
+        CGPoint target = CGPointMake(x, h * 0.65);
+        if (entered) {
+            _hoverGlow.position = target;
+            [self fade:_hoverGlow to:1 duration:0.16];
+        } else {
+            [self glide:_hoverGlow to:target duration:0.11];
+        }
+    }
+}
+
+- (void)liftAt:(CGPoint)position layer:(CALayer *)layer drift:(CGFloat)drift
+        height:(CGFloat)rise spin:(CGFloat)turn duration:(CFTimeInterval)d {
+    layer.position = position;
+    layer.opacity = 0;
+    [_edgeLayer addSublayer:layer];
+    CAKeyframeAnimation *floatUp = [CAKeyframeAnimation animationWithKeyPath:@"position.y"];
+    floatUp.additive = YES;
+    floatUp.values = @[@0, @(rise * 0.83), @(rise), @(rise * 0.93)];
+    floatUp.keyTimes = @[@0, @0.30, @0.61, @1];
+    floatUp.calculationMode = kCAAnimationCubic;
+    CABasicAnimation *carry = [CABasicAnimation animationWithKeyPath:@"position.x"];
+    carry.additive = YES;
+    carry.fromValue = @0;
+    carry.toValue = @(drift);
+    CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    fade.values = @[@0, @1, @1, @0];
+    fade.keyTimes = @[@0, @0.13, @0.61, @1];
+    CAKeyframeAnimation *grow = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    grow.values = @[@0.52, @1.08, @1, @0.74];
+    grow.keyTimes = @[@0, @0.24, @0.55, @1];
+    CABasicAnimation *rotation = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    rotation.fromValue = @(-turn * 0.25);
+    rotation.toValue = @(turn);
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[floatUp, carry, fade, grow, rotation];
+    group.duration = d;
+    [layer addAnimation:group forKey:@"lift"];
+    [self track:layer for:d + 0.05];
+}
+
+- (void)voxelHoverAt:(CGFloat)x width:(CGFloat)w height:(CGFloat)h entered:(BOOL)entered left:(BOOL)left now:(CFTimeInterval)now {
+    if (left) {
+        [self glide:_prop to:CGPointMake(round(w * 0.41), h + 40) duration:0.72];
+        return;
+    }
+    CGFloat dir = x < _hoverX ? -1 : 1;
+    if (entered || now - _lastFeature > 0.04) {
+        _lastFeature = now;
+        _prop.transform = CATransform3DMakeScale(dir, 1, 1);
+        [self glide:_prop to:CGPointMake(MAX(10, MIN(w - 10, x - dir * 17)), h + 58) duration:0.29];
+    }
+    if (!entered && (fabs(x - _lastSpawnX) < 32 || now - _lastSpawn < 0.095)) return;
+    _lastSpawn = now;
+    _lastSpawnX = x;
+    CGFloat anchor = MAX(14, MIN(w - 14, round(x / 12) * 12));
+    CALayer *block = DKScenePainting(@"CrystalBlock", CGSizeMake(19, 20), YES);
+    [self liftAt:CGPointMake(anchor, h + 10) layer:block drift:-dir * 9 height:44 spin:0 duration:0.86];
+    CAEmitterCell *chips = [self cellWithSprite:@"pxdot"];
+    chips.birthRate = 145;
+    chips.lifetime = 0.64;
+    chips.velocity = 49;
+    chips.velocityRange = 18;
+    chips.emissionLongitude = M_PI_2;
+    chips.emissionRange = 1.24;
+    chips.xAcceleration = -dir * 30;
+    chips.yAcceleration = -147;
+    chips.scale = 2.3;
+    chips.scaleRange = 0.7;
+    chips.alphaSpeed = -1.25;
+    chips.color = DKSceneRGBA(0.42, 1, 0.85, 1);
+    chips.redRange = 0.55;
+    chips.blueRange = 0.44;
+    [self burstIn:_edgeLayer at:CGPointMake(anchor, h + 12) cell:chips emit:0.055];
+}
+
 - (void)pointerMovedTo:(CGPoint)point active:(BOOL)active {
-    if (!_decorated || _paused || _lastOrientation != DKOrientationBottom || [self reduceMotion]) active = NO;
+    if (!_decorated || !_built || _paused || _reduced) active = NO;
     if (!active && !_hoverActive) return;
     BOOL entered = active && !_hoverActive;
     BOOL left = !active && _hoverActive;
     _hoverActive = active;
     CGFloat w = _lastSize.width, h = _lastSize.height;
     if (w < 4 || h < 4) return;
-    CGFloat x = MAX(0, MIN(w, point.x));
+    CGFloat x = MAX(0, MIN(w, [_edgeLayer convertPoint:point fromLayer:self].x));
+    if (!entered && !left && fabs(x - _hoverX) < 0.5) return;
     CFTimeInterval now = CACurrentMediaTime();
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    [self illuminateAt:x height:h entered:entered left:left];
     switch (_finish) {
+        case DKDockFinishMinecraft: [self voxelHoverAt:x width:w height:h entered:entered left:left now:now]; break;
         case DKDockFinishBloom: [self bloomHoverAt:x width:w height:h entered:entered left:left now:now]; break;
         case DKDockFinishTide:  [self tideHoverAt:x width:w height:h entered:entered left:left now:now]; break;
         case DKDockFinishSnow:  [self snowHoverAt:x width:w height:h entered:entered left:left now:now]; break;
@@ -1663,35 +1951,9 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
 #pragma mark Bloom: stems part around your hand, a butterfly follows
 
 - (CALayer *)makeButterfly {
-    CALayer *b = DKSceneLayer();
-    b.bounds = CGRectMake(0, 0, 12, 9);
-    CALayer *wings = DKSceneLayer();
-    wings.frame = b.bounds;
-    CGColorRef wingC = DKSceneRGBA(0.96, 0.70, 0.34, 1);
-    CGColorRef wingD = DKSceneRGBA(0.86, 0.48, 0.36, 1);
-    CGMutablePathRef upper = CGPathCreateMutable();
-    CGPathAddEllipseInRect(upper, NULL, CGRectMake(0.6, 4.0, 5.2, 4.6));
-    CGPathAddEllipseInRect(upper, NULL, CGRectMake(6.2, 4.0, 5.2, 4.6));
-    [wings addSublayer:DKSceneShape(upper, wingC)];
-    CGPathRelease(upper);
-    CGMutablePathRef lower = CGPathCreateMutable();
-    CGPathAddEllipseInRect(lower, NULL, CGRectMake(1.8, 1.0, 3.8, 3.6));
-    CGPathAddEllipseInRect(lower, NULL, CGRectMake(6.4, 1.0, 3.8, 3.6));
-    [wings addSublayer:DKSceneShape(lower, wingD)];
-    CGPathRelease(lower);
-    CGMutablePathRef dots = CGPathCreateMutable();
-    CGPathAddEllipseInRect(dots, NULL, CGRectMake(2.2, 5.8, 1.2, 1.2));
-    CGPathAddEllipseInRect(dots, NULL, CGRectMake(8.6, 5.8, 1.2, 1.2));
-    [wings addSublayer:DKSceneShape(dots, DKSceneRGBA(1, 0.96, 0.9, 1))];
-    CGPathRelease(dots);
-    [b addSublayer:wings];
-    CGMutablePathRef body = CGPathCreateMutable();
-    CGPathAddRoundedRect(body, NULL, CGRectMake(5.4, 1.2, 1.2, 6.6), 0.6, 0.6);
-    CAShapeLayer *bodyL = DKSceneShape(body, DKSceneRGBA(0.30, 0.24, 0.20, 1));
-    [b addSublayer:bodyL];
-    CGPathRelease(body);
-    CABasicAnimation *flap = [self loop:@"transform.scale.x" from:@1.0 to:@0.18 duration:0.11 reverses:YES phase:0];
-    [wings addAnimation:flap forKey:@"flap"];
+    CALayer *b = DKScenePainting(@"Monarch", CGSizeMake(43, 23), NO);
+    CABasicAnimation *flap = [self loop:@"transform.scale.x" from:@1.0 to:@0.38 duration:0.14 reverses:YES phase:0];
+    [b addAnimation:flap forKey:@"flap"];
     CABasicAnimation *bob = [self loop:@"transform.translation.y" from:@(-1.5) to:@(1.5) duration:0.42 reverses:YES phase:0];
     [b addAnimation:bob forKey:@"bob"];
     b.opacity = 0.0f;
@@ -1702,21 +1964,22 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
     (void)w;
     const CGFloat R = 64.0;
     for (CALayer *holder in _plants) {
+        if (holder.hidden) continue;
         CGFloat dx = holder.position.x - x;
         CGFloat d = fabs(dx);
         CATransform3D target = CATransform3DIdentity;
         if (!left && d < R) {
             CGFloat f = 1.0 - d / R;
             f = f * f * (3.0 - 2.0 * f);
-            CGFloat angle = (dx >= 0 ? -1.0 : 1.0) * 0.62 * f;
+            CGFloat angle = -tanh(dx / 13.0) * 0.66 * f;
             target = CATransform3DMakeRotation(angle, 0, 0, 1);
-            target = CATransform3DScale(target, 1.0 + 0.24 * f, 1.0 + 0.24 * f, 1);
+            target = CATransform3DScale(target, 1.0 + 0.44 * f, 1.0 + 0.70 * f, 1);
         }
         [self spring:holder to:target];
     }
     if (!_butterfly && !left) {
         _butterfly = [self makeButterfly];
-        _butterfly.position = CGPointMake(x - 70, h + 70);
+        _butterfly.position = CGPointMake(x - 38, h + 47);
         [_edgeLayer addSublayer:_butterfly];
     }
     if (entered) {
@@ -1746,10 +2009,25 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
         [self fade:_butterfly to:0.0f duration:1.3];
         return;
     }
-    if (now - _lastSpawn > 0.12) {
+    if (entered || (now - _lastFeature > 0.09 && fabs(x - _lastSpawnX) > 27)) {
+        _lastFeature = now;
+        _lastSpawnX = x;
+        CAEmitterCell *dust = [self cellWithSprite:@"spark"];
+        dust.birthRate = 58;
+        dust.lifetime = 0.88;
+        dust.velocity = 29;
+        dust.emissionLongitude = M_PI_2;
+        dust.emissionRange = 1.1;
+        dust.scale = 0.23;
+        dust.spin = 2;
+        dust.color = DKSceneRGBA(1, 0.86, 0.29, 1);
+        dust.alphaSpeed = -1.15;
+        [self burstIn:_edgeLayer at:CGPointMake(x, h + 16) cell:dust emit:0.06];
+    }
+    if (entered || now - _lastSpawn > 0.055) {
         _lastSpawn = now;
         CGFloat side = sin(now * 1.7) * 16.0;
-        [self glide:_butterfly to:CGPointMake(x + side, h + 24 + 7 * sin(now * 2.3)) duration:0.6];
+        [self glide:_butterfly to:CGPointMake(x + side, h + 46 + 6 * sin(now * 2.3)) duration:0.24];
     }
 }
 
@@ -1788,33 +2066,17 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
 }
 
 - (void)leapFishAt:(CGFloat)x height:(CGFloat)h {
-    CGFloat dir = (arc4random_uniform(2) == 0) ? 1.0 : -1.0;
-    CAShapeLayer *fish = [CAShapeLayer layer];
-    DKSceneQuiet(fish);
-    CGMutablePathRef path = CGPathCreateMutable();
-    CGPathAddEllipseInRect(path, NULL, CGRectMake(-4.5, -1.8, 9, 3.6));
-    CGPathMoveToPoint(path, NULL, -3.6, 0);
-    CGPathAddLineToPoint(path, NULL, -7.6, 2.4);
-    CGPathAddLineToPoint(path, NULL, -7.0, 0);
-    CGPathAddLineToPoint(path, NULL, -7.6, -2.4);
-    CGPathCloseSubpath(path);
-    fish.path = path;
-    CGPathRelease(path);
-    fish.fillColor = DKSceneRGBA(0.78, 0.96, 0.98, 1);
-    fish.strokeColor = DKSceneRGBA(0.25, 0.55, 0.62, 0.9);
-    fish.lineWidth = 0.5;
-    CALayer *eye = DKSceneLayer();
-    eye.frame = CGRectMake(2.2, 0.2, 0.9, 0.9);
-    eye.cornerRadius = 0.45;
-    eye.backgroundColor = DKSceneRGBA(0.1, 0.2, 0.25, 1);
-    [fish addSublayer:eye];
-    fish.transform = CATransform3DMakeScale(dir, 1, 1);
-    CGPoint start = CGPointMake(x - 18 * dir, h - 4), end = CGPointMake(x + 18 * dir, h - 4);
+    CGFloat dir = x < _hoverX ? -1 : 1;
+    CALayer *fish = DKSceneLayer();
+    CALayer *fins = DKScenePainting(@"ReefFish", CGSizeMake(20, 10), NO);
+    fins.transform = CATransform3DMakeScale(1, dir, 1);
+    [fish addSublayer:fins];
+    CGPoint start = CGPointMake(x - 32 * dir, h + 5), end = CGPointMake(x + 32 * dir, h + 5);
     fish.position = end;
     fish.opacity = 0.0f;
     CGMutablePathRef arc = CGPathCreateMutable();
     CGPathMoveToPoint(arc, NULL, start.x, start.y);
-    CGPathAddQuadCurveToPoint(arc, NULL, x, h + 46, end.x, end.y);
+    CGPathAddQuadCurveToPoint(arc, NULL, x, h + 68, end.x, end.y);
     CAKeyframeAnimation *fly = [CAKeyframeAnimation animationWithKeyPath:@"position"];
     fly.path = arc;
     CGPathRelease(arc);
@@ -1844,9 +2106,10 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
     [self burstIn:_edgeLayer at:start cell:drop emit:0.06];
     [self rippleAt:start width:26];
     __weak typeof(self) weakSelf = self;
+    NSUInteger generation = _generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.88 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         typeof(self) strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf->_decorated || strongSelf->_paused) return;
+        if (!strongSelf || generation != strongSelf->_generation || strongSelf->_paused) return;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         [strongSelf burstIn:strongSelf->_edgeLayer at:end cell:drop emit:0.07];
@@ -1856,15 +2119,7 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
 }
 
 - (void)tideHoverAt:(CGFloat)x width:(CGFloat)w height:(CGFloat)h entered:(BOOL)entered left:(BOOL)left now:(CFTimeInterval)now {
-    (void)w;
-    if (!_hoverGlow) {
-        _hoverGlow = [self gradient];
-        _hoverGlow.type = kCAGradientLayerRadial;
-        _hoverGlow.startPoint = CGPointMake(0.5, 0.5);
-        _hoverGlow.endPoint = CGPointMake(1.0, 1.0);
-        _hoverGlow.colors = @[(__bridge id)DKSceneRGBA(0.62, 1.0, 0.95, 0.50), (__bridge id)DKSceneRGBA(0.62, 1.0, 0.95, 0.0)];
-        _hoverGlow.opacity = 0.0f;
-        [_bodyLayer addSublayer:_hoverGlow];
+    if (!_hoverBubbles) {
         _hoverBubbles = [self emitter];
         _hoverBubbles.emitterShape = kCAEmitterLayerLine;
         CAEmitterCell *bubble = [self cellWithSprite:@"bubble"];
@@ -1881,36 +2136,46 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
         bubble.color = DKSceneRGBA(0.9, 1.0, 1.0, 0.85);
         _hoverBubbles.emitterCells = @[bubble];
         _hoverBubbles.birthRate = 0;
-        [_bodyLayer addSublayer:_hoverBubbles];
+        [_interior addSublayer:_hoverBubbles];
     }
-    _hoverGlow.bounds = CGRectMake(0, 0, 190, h * 2.2);
-    _hoverBubbles.frame = _bodyLayer.bounds;
+    _hoverBubbles.frame = _interior.bounds;
     if (left) {
-        [self fade:_hoverGlow to:0.0f duration:0.9];
         _hoverBubbles.birthRate = 0;
         return;
     }
     if (entered) {
-        _hoverGlow.position = CGPointMake(x, h * 0.8);
-        [self fade:_hoverGlow to:1.0f duration:0.35];
         _hoverBubbles.beginTime = [_bodyLayer convertTime:CACurrentMediaTime() fromLayer:nil];
         _hoverBubbles.birthRate = 1;
-        [self leapFishAt:x height:h];
-        _lastFeature = now;
-    } else {
-        [self glide:_hoverGlow to:CGPointMake(x, h * 0.8) duration:0.3];
+        if (now - _lastFeature > 0.9) {
+            [self leapFishAt:MAX(34, MIN(w - 34, x)) height:h];
+            _lastFeature = now;
+        }
     }
     _hoverBubbles.emitterPosition = CGPointMake(x, 0);
     _hoverBubbles.emitterSize = CGSizeMake(26, 1);
-    if (fabs(x - _lastSpawnX) > 22 || now - _lastSpawn > 0.45) {
+    if (entered || (now - _lastSpawn > 0.07 && fabs(x - _lastSpawnX) > 22) || now - _lastSpawn > 0.45) {
         _lastSpawn = now;
         _lastSpawnX = x;
-        [self rippleAt:CGPointMake(x, h - 3.0) width:44];
-        [self rippleAt:CGPointMake(x, h - 3.0) width:24];
+        [self rippleAt:CGPointMake(x, h + 4.0) width:44];
+        if (entered) [self rippleAt:CGPointMake(x, h + 4.0) width:24];
+        // A spray fan leans into the wake and falls back under gravity.
+        CAEmitterCell *spray = [self cellWithSprite:@"bubble"];
+        spray.birthRate = 110;
+        spray.lifetime = 0.57;
+        spray.velocity = 69;
+        spray.velocityRange = 16;
+        spray.emissionLongitude = M_PI_2 + (x < _hoverX ? -0.36 : 0.36);
+        spray.emissionRange = 0.53;
+        spray.yAcceleration = -204;
+        spray.scale = 0.12;
+        spray.scaleRange = 0.06;
+        spray.alphaSpeed = -1.42;
+        spray.color = DKSceneRGBA(0.76, 1, 1, 1);
+        [self burstIn:_edgeLayer at:CGPointMake(x, h + 9) cell:spray emit:0.05];
     }
     if (now - _lastFeature > 3.6) {
         _lastFeature = now;
-        [self leapFishAt:x height:h];
+        [self leapFishAt:MAX(34, MIN(w - 34, x)) height:h];
     }
 }
 
@@ -1924,26 +2189,33 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
         return;
     }
     CGFloat inset = DKSceneEdgeInset(w, h);
-    CAEmitterCell *powder = [self cellWithSprite:@"flake"];
-    powder.birthRate = 110;
-    powder.lifetime = 1.5;
-    powder.lifetimeRange = 0.5;
-    powder.velocity = 20;
-    powder.velocityRange = 9;
-    powder.emissionLongitude = M_PI_2;
-    powder.emissionRange = 1.0;
-    powder.yAcceleration = -16;
-    powder.xAcceleration = 3;
-    powder.spin = 1.2;
-    powder.spinRange = 2.0;
-    powder.scale = 0.12;
-    powder.scaleRange = 0.06;
-    powder.alphaSpeed = -0.55;
-    powder.color = DKSceneRGBA(1, 1, 1, 0.95);
-    if (entered || fabs(x - _lastSpawnX) > 18 || now - _lastSpawn > 0.35) {
+    if (entered || (fabs(x - _lastSpawnX) > 18 && now - _lastSpawn > 0.065) || now - _lastSpawn > 0.42) {
+        CAEmitterCell *powder = [self cellWithSprite:@"flake"];
+        powder.birthRate = 110;
+        powder.lifetime = 1.5;
+        powder.lifetimeRange = 0.5;
+        powder.velocity = 20;
+        powder.velocityRange = 9;
+        powder.emissionLongitude = M_PI_2;
+        powder.emissionRange = 1.0;
+        powder.yAcceleration = -16;
+        powder.xAcceleration = 3;
+        powder.spin = 1.2;
+        powder.spinRange = 2.0;
+        powder.scale = 0.12;
+        powder.scaleRange = 0.06;
+        powder.alphaSpeed = -0.55;
+        powder.color = DKSceneRGBA(1, 1, 1, 0.95);
         _lastSpawn = now;
         _lastSpawnX = x;
         [self burstIn:_edgeLayer at:CGPointMake(x, h + DKSnowDepth(x, w, inset) + 0.5) cell:powder emit:0.06];
+    }
+    if (entered || now - _lastFeature > 0.23) {
+        _lastFeature = now;
+        CALayer *ice = DKSceneLayer();
+        ice.contents = (__bridge id)[DKDockThemeScene spriteNamed:@"flake"];
+        ice.bounds = CGRectMake(0, 0, 17, 17);
+        [self liftAt:CGPointMake(x, h + 6) layer:ice drift:x < _hoverX ? 16 : -16 height:37 spin:1.4 duration:1.05];
     }
     for (CALayer *l in _decor) {
         CGFloat dx = x - l.position.x;
@@ -2033,9 +2305,10 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
     spark.alphaSpeed = -0.75;
     spark.color = DKSceneRGBA(c[0], c[1], c[2], 1);
     __weak typeof(self) weakSelf = self;
+    NSUInteger generation = _generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.52 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         typeof(self) strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf->_decorated || strongSelf->_paused) return;
+        if (!strongSelf || generation != strongSelf->_generation || strongSelf->_paused) return;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         [strongSelf burstIn:strongSelf->_edgeLayer at:CGPointMake(apexX, apexY) cell:spark emit:0.08];
@@ -2044,7 +2317,6 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
 }
 
 - (void)cityHoverAt:(CGFloat)x width:(CGFloat)w height:(CGFloat)h entered:(BOOL)entered left:(BOOL)left now:(CFTimeInterval)now {
-    (void)w;
     if (_cityLit) {
         if (left) {
             [self fade:_cityLit to:0.0f duration:0.9];
@@ -2060,33 +2332,64 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
         }
     }
     if (left) return;
-    if (entered || now - _lastFeature > 1.25) {
+    if (entered || (now - _lastSpawn > 0.09 && fabs(x - _lastSpawnX) > 36)) {
+        _lastSpawn = now;
+        _lastSpawnX = x;
+        CALayer *star = [self pixelLayer];
+        star.contents = (__bridge id)[DKDockThemeScene spriteNamed:@"pxstar"];
+        star.bounds = CGRectMake(0, 0, 6, 6);
+        CGFloat dir = x < _hoverX ? -1 : 1;
+        for (NSInteger i = 0; i < 4; i++) {
+            CALayer *tail = [self pixelLayer];
+            tail.backgroundColor = i % 2 ? DKSceneRGBA(1, 0.4, 0.77, 1) : DKSceneRGBA(0.37, 0.88, 1, 1);
+            tail.opacity = 0.9 - 0.19 * i;
+            tail.bounds = CGRectMake(0, 0, 4, 1.5);
+            tail.position = CGPointMake(3 - dir * (5 + 5 * i), 2 - 1.5 * i);
+            [star addSublayer:tail];
+        }
+        [self liftAt:CGPointMake(x, h + 32) layer:star drift:dir * 68 height:19 spin:0 duration:0.61];
+    }
+    if ((entered && now - _lastFeature > 0.9) || now - _lastFeature > 2.7) {
         _lastFeature = now;
-        [self launchFireworkAt:x height:h];
+        [self launchFireworkAt:MAX(42, MIN(w - 42, x)) height:h];
     }
 }
 
 #pragma mark - Geometry
 
 - (void)layoutInBounds:(CGRect)bounds bodyHeight:(CGFloat)bodyHeight orientation:(DKOrientation)orientation scale:(CGFloat)scale {
-    CGSize size = bounds.size;
-    if (size.width < 4 || size.height < 4) return;
-    _scale = MAX(1.0, scale);
-    BOOL orientationChanged = orientation != _lastOrientation;
-    _lastOrientation = orientation;
-    CGFloat w = size.width, h = size.height;
+    if (bounds.size.width < 4 || bounds.size.height < 4) return;
     self.frame = bounds;
-    _bodyLayer.frame = CGRectMake(0, 0, w, MAX(h, bodyHeight));
-    _edgeLayer.frame = CGRectMake(0, 0, w, h);
-    _base.frame = _bodyLayer.bounds;
-    for (CALayer *g in _glows) g.frame = _bodyLayer.bounds;
+    // All art uses a horizontal local coordinate system. Keep the floor mask
+    // in the caller's space, including the volume HUD's raised bezel.
+    BOOL side = orientation != DKOrientationBottom;
+    CGSize size = side ? CGSizeMake(bounds.size.height, bounds.size.width) : bounds.size;
+    CGFloat w = size.width, h = size.height;
+    BOOL reduced = [self reduceMotion];
+    BOOL rebuild = orientation != _lastOrientation || reduced != _reduced;
+    CGRect body = CGRectMake(0, 0, bounds.size.width, MAX(bounds.size.height, bodyHeight));
+    if (!rebuild && CGSizeEqualToSize(size, _lastSize) && CGRectEqualToRect(body, _bodyLayer.bounds) && _scale == scale) return;
+    if (rebuild) [self removeLiveScene];
+    _lastOrientation = orientation;
+    _scale = MAX(1, scale);
+    _reduced = reduced;
+    _bodyLayer.frame = body;
+    _interior.bounds = CGRectMake(0, 0, w, side ? h : body.size.height);
+    _interior.position = CGPointMake(CGRectGetMidX(body), CGRectGetMidY(body));
+    _edgeLayer.bounds = CGRectMake(0, 0, w, h);
+    _edgeLayer.position = CGPointMake(bounds.size.width * 0.5, bounds.size.height * 0.5);
+    CGFloat angle = !side ? 0 : (orientation == DKOrientationLeft ? -M_PI_2 : M_PI_2);
+    _edgeLayer.transform = _interior.transform = CATransform3DMakeRotation(angle, 0, 0, 1);
+    _base.frame = _interior.bounds;
+    if (_hoverGlow) _hoverGlow.bounds = CGRectMake(0, 0, 178, h * 2.3);
+    for (CALayer *g in _glows) g.frame = _interior.bounds;
+    [_terrain fit:CGRectMake(0, 0, w, h)];
 
     switch (_finish) {
         case DKDockFinishSnow:
             _surfaceGlow.frame = CGRectMake(0, h * 0.6, w, h * 0.4);
             break;
         case DKDockFinishDusk:
-            _surfaceGlow.frame = CGRectMake(0, 0, w, h * 0.55);
             [self layoutPixelSkyForWidth:w height:h];
             break;
         case DKDockFinishTide: {
@@ -2097,59 +2400,28 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
             for (NSUInteger i = 0; i < _rays.count; ++i) {
                 _rays[i].bounds = CGRectMake(0, 0, MAX(10, h * 0.42), h * 1.6);
                 _rays[i].position = CGPointMake(w * (0.16 + 0.23 * i), h + 2);
-                if (!_decorated || [self reduceMotion]) _rays[i].transform = CATransform3DMakeRotation(-0.36, 0, 0, 1);
+                _rays[i].transform = CATransform3DMakeRotation(-0.36, 0, 0, 1);
             }
-            CGFloat surface = h - 3.0;
             _surfaceGlow.frame = CGRectMake(0, h * 0.55, w, h * 0.45);
-            CGFloat lambda = 26.0;
-            CGMutablePathRef a = CGPathCreateMutable();
-            CGMutablePathRef b = CGPathCreateMutable();
-            for (CGFloat x = -lambda; x <= w + lambda * 2; x += 1.0) {
-                CGFloat ya = surface + 1.1 * sin(x / lambda * M_PI * 2);
-                CGFloat yb = surface - 2.4 + 0.8 * sin(x / lambda * M_PI * 2 + 1.7);
-                if (x == -lambda) { CGPathMoveToPoint(a, NULL, x, ya); CGPathMoveToPoint(b, NULL, x, yb); }
-                else { CGPathAddLineToPoint(a, NULL, x, ya); CGPathAddLineToPoint(b, NULL, x, yb); }
-            }
-            _waveA.frame = _bodyLayer.bounds;
-            _waveB.frame = _bodyLayer.bounds;
-            _waveA.path = a;
-            _waveB.path = b;
-            CGPathRelease(a);
-            CGPathRelease(b);
             break;
         }
         default:
             break;
     }
 
-    BOOL sizeChanged = fabs(size.width - _lastSize.width) > 0.5 || fabs(size.height - _lastSize.height) > 0.5;
-    if (orientationChanged) {
-        [self removeLiveScene];
-    }
-    BOOL needsBuild = _decorated && !_bodyEmitter && !_edgeEmitter && _plants.count == 0 && _decor.count == 0 &&
-                      !_snowCap && !_waveA.animationKeys.count;
-    if (needsBuild) {
-        [self buildLiveSceneForSize:size];
-    } else if (sizeChanged && _decorated) {
-        if (_finish == DKDockFinishBloom) {
-            NSInteger want = MAX(8, (NSInteger)floor(w / 10.0));
-            if (labs(want - _builtPlantCount) > 2) {
-                for (CALayer *p in _plants) [p removeFromSuperlayer];
-                [_plants removeAllObjects];
-                [_edgeEmitter removeFromSuperlayer];
-                _edgeEmitter = nil;
-                [self buildLiveSceneForSize:size];
-            } else {
-                [self layoutMeadowForWidth:w height:h];
-            }
-        } else if (_finish == DKDockFinishSnow || _finish == DKDockFinishDusk) {
-            [self layoutDecorForWidth:w height:h];
+    if (_decorated) {
+        if (!_built) {
+            [self buildLiveSceneForSize:size];
+        } else {
+            [self layoutSceneryForWidth:w height:h];
+            if (_finish == DKDockFinishBloom) [self layoutMeadowForWidth:w height:h];
+            if (_finish == DKDockFinishSnow || _finish == DKDockFinishDusk) [self layoutDecorForWidth:w height:h];
         }
     }
 
     // Emitters follow the floor every frame (cheap property sets, no rebuild).
     if (_bodyEmitter && _finish == DKDockFinishTide) {
-        _bodyEmitter.frame = _bodyLayer.bounds;
+        _bodyEmitter.frame = _interior.bounds;
         _bodyEmitter.emitterPosition = CGPointMake(w * 0.5, -2);
         _bodyEmitter.emitterSize = CGSizeMake(w * 0.94, 1);
     }
@@ -2163,7 +2435,7 @@ static CGImageRef DKCreatePixelSky(int W, int H) CF_RETURNS_RETAINED {
             _edgeEmitter.emitterSize = CGSizeMake(w * 0.98, 1);
         }
     }
-    if (sizeChanged) _lastSize = size;
+    _lastSize = size;
 }
 
 @end

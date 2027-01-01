@@ -1208,7 +1208,6 @@
 }
 
 - (void)screenOrAppearanceChanged:(NSNotification *)note {
-    (void)note;
     if (self.preferredScreen && ![NSScreen.screens containsObject:self.preferredScreen]) {
         self.preferredScreen = nil;
     }
@@ -1219,6 +1218,10 @@
         : dark;
     self.model.darkAppearance = dark;
     self.floorView.darkAppearance = floorDark;
+    if ([note.name isEqualToString:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification]) {
+        // A motion preference change does not necessarily resize the Dock.
+        self.floorView.needsLayout = YES;
+    }
     [self.floorView refreshOptics];
     self.messagesGlassView.darkAppearance = floorDark;
     [self.messagesGlassView refreshOptics];

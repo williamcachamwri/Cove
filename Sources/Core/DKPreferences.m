@@ -166,7 +166,7 @@ static void DKNormalizeSystemAppRecord(DKTileRecord *record, NSFileManager *fm) 
 static DKDockFinish DKReadDockFinish(id value) {
     if (![value isKindOfClass:NSNumber.class]) return DKDockFinishGlass;
     NSInteger raw = [value integerValue];
-    return raw >= DKDockFinishGlass && raw <= DKDockFinishTide ? (DKDockFinish)raw : DKDockFinishGlass;
+    return raw >= DKDockFinishGlass && raw <= DKDockFinishMinecraft ? (DKDockFinish)raw : DKDockFinishGlass;
 }
 
 @implementation DKPreferences

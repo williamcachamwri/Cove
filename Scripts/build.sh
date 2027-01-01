@@ -114,6 +114,7 @@ else
   /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
   rm -rf "$app/Contents/Resources"/*.lproj
   ditto Resources/en.lproj "$app/Contents/Resources/"
+  ditto Resources/DockScenes "$app/Contents/Resources/DockScenes"
   if [[ -f Resources/Assets.car ]]; then
     cp Resources/Assets.car "$app/Contents/Resources/Assets.car"
   fi
@@ -167,6 +168,8 @@ if [[ ${2:-} == benchmark ]]; then
     "${test_objects[@]}" "${link_flags[@]}" "$test_rpath" -o "$out/DockMotionBenchmark"
   "$out/DockMotionBenchmark"
 elif [[ ${2:-} == test ]]; then
+  # Standalone AppKit tests resolve resources next to their executables.
+  ditto Resources/DockScenes "$out/DockScenes"
   # 0. Zig ZApps Engine Unit Tests (SoA search, Unicode folding, categories, frecency, trackpad gesture)
   zig test Sources/ZigZApps/core.zig -lc
 

@@ -738,8 +738,8 @@ static BOOL DKVisitGlassLayerTree(CALayer *layer, BOOL darkAppearance, DKGlassSt
 }
 
 + (BOOL)finishHidesSystemGlass:(DKDockFinish)finish {
-    // Bloom is an opaque card. The night scenes keep the blurred wallpaper breathing through.
-    return finish == DKDockFinishBloom;
+    // Paper and solid terrain are opaque. Avoid sampling the desktop behind them.
+    return finish == DKDockFinishBloom || finish == DKDockFinishMinecraft;
 }
 
 static NSDictionary<NSString *, id> *DKFinishNoActions(void) {
@@ -909,6 +909,13 @@ static CGColorRef DKRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
                                       (__bridge id)DKRGBA(0.45, 0.37, 0.27, 0.0),
                                       (__bridge id)DKRGBA(0.45, 0.37, 0.27, contrast ? 0.85 : 0.34)];
             self.finishAmbientShadow.shadowOpacity = 0.22f;
+            break;
+        case DKDockFinishMinecraft:
+            self.finishRim.colors = @[(__bridge id)DKRGBA(0.92, 1, 0.70, contrast ? 1 : 0.75),
+                                      (__bridge id)DKRGBA(0.46, 0.76, 0.2, 0.1),
+                                      (__bridge id)DKRGBA(0, 0, 0, 0.12),
+                                      (__bridge id)DKRGBA(0.08, 0.04, 0.1, 0.8)];
+            self.finishAmbientShadow.shadowOpacity = 0.34f;
             break;
         case DKDockFinishDusk:
             self.finishRim.colors = @[(__bridge id)DKRGBA(0.86, 0.74, 1.0, contrast ? 0.85 : 0.40),

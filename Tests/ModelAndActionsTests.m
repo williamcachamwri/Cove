@@ -1530,7 +1530,7 @@ static void testMultiMonitorSpacePlanAndAutomationBridge(NSString *tempDir) {
     recA.path = @"/System/Applications/Notes.app";
     recA.bundleIdentifier = @"com.apple.Notes";
     recA.label = @"Notes";
-    p.dockFinish = DKDockFinishSnow;
+    p.dockFinish = DKDockFinishMinecraft;
     p.persistentApps = @[recA];
     [p save];
 
@@ -1549,7 +1549,7 @@ static void testMultiMonitorSpacePlanAndAutomationBridge(NSString *tempDir) {
 
     assert([p switchToProfileNamed:@"Default" atPath:profFile]);
     assert([p.activeProfileName isEqualToString:@"Default"]);
-    assert(p.dockFinish == DKDockFinishSnow);
+    assert(p.dockFinish == DKDockFinishMinecraft);
     assert(p.privacyShieldMode == DKPrivacyShieldModeOff);
     assert(p.showMessagesPill == YES);
     assert(p.persistentApps.count == 1);

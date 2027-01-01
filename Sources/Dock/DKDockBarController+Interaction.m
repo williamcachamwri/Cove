@@ -132,8 +132,16 @@
     if (!floor || !self.dockWindow || self.model.preferences.dockFinish == DKDockFinishGlass) return;
     NSPoint windowPt = [self.dockWindow convertPointFromScreen:screenPt];
     NSPoint local = [floor convertPoint:windowPt fromView:nil];
-    BOOL inside = active && self.draggedTile == nil && local.x >= 0 && local.x <= NSWidth(floor.bounds) &&
-                  local.y >= -4 && local.y <= NSHeight(floor.bounds) + 70;
+    NSRect reach = floor.bounds;
+    if (floor.finishOrientation == DKOrientationBottom) {
+        reach.origin.y -= 4;
+        reach.size.height += 74;
+    } else {
+        reach.origin.x -= floor.finishOrientation == DKOrientationLeft ? 4 : 70;
+        reach.size.width += 74;
+    }
+    BOOL inside = active && self.draggedTile == nil && self.draggedWidgetPill == DKDraggedWidgetPillNone &&
+                  !self.draggingSeparatorResize && NSPointInRect(local, reach);
     [floor updateScenePointer:local active:inside];
 }
 

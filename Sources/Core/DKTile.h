@@ -55,6 +55,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL dimmedForHiddenApp;
 @property (nonatomic, assign) BOOL pressed;
 @property (nonatomic, assign) BOOL mergeTargetHighlighted;
+@property (nonatomic, assign) BOOL pixelSlotHighlighted;
 @property (nonatomic, assign) BOOL isSeparator;
 @property (nonatomic, assign) BOOL isSpacer;
 @property (nonatomic, assign) DKOrientation orientation;

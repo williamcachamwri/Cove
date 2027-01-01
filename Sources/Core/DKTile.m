@@ -72,7 +72,7 @@
         [self removeAnimationForKey:@"dkActiveIndicator"];
     }
     self.bounds = (CGRect){CGPointZero, size};
-    self.cornerRadius = thin * 0.5;
+    self.cornerRadius = finish == DKDockFinishMinecraft ? 0 : thin * 0.5;
 
     NSColor *fill;
     self.masksToBounds = NO;
@@ -82,6 +82,7 @@
     switch (finish) {
         case DKDockFinishSnow:
         case DKDockFinishTide:
+        case DKDockFinishMinecraft:
         case DKDockFinishDusk: {
             NSColor *accent = [DKDockThemeScene accentColorForFinish:finish];
             fill = [accent colorWithAlphaComponent:active ? 1.0 : 0.66];
@@ -355,6 +356,8 @@
 @end
 
 @implementation DKTileLayer {
+    CALayer *_pixelSlot;
+    CALayer *_pixelRim;
     CAShapeLayer *_springOutline;
     BOOL _hasPressTransform;
     CGFloat _lastIconInset;
@@ -648,9 +651,59 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
     if (!mergeTargetHighlighted && reduceMotion) self.mergeHaloLayer.hidden = YES;
 }
 
+// Follow the actual magnified tile, including press and bounce. A slot is
+// allocated only for icons the pointer has visited in the block theme.
+- (void)setPixelSlotHighlighted:(BOOL)highlighted {
+    if (_pixelSlotHighlighted == highlighted) return;
+    _pixelSlotHighlighted = highlighted;
+    if (!_pixelSlot && highlighted) {
+        _pixelSlot = [CALayer layer];
+        _pixelSlot.name = @"Block selection";
+        _pixelSlot.actions = @{@"bounds": NSNull.null, @"position": NSNull.null, @"opacity": NSNull.null};
+        _pixelSlot.borderWidth = 1.5;
+        _pixelSlot.borderColor = [NSColor colorWithWhite:0.07 alpha:0.84].CGColor;
+        _pixelSlot.opacity = 0;
+        _pixelRim = [CALayer layer];
+        _pixelRim.actions = _pixelSlot.actions;
+        _pixelRim.borderWidth = 2;
+        _pixelRim.borderColor = NSColor.whiteColor.CGColor;
+        _pixelRim.backgroundColor = [NSColor colorWithWhite:0.08 alpha:0.48].CGColor;
+        [_pixelSlot addSublayer:_pixelRim];
+        [self layoutPixelSlot];
+        [self.contentLayer insertSublayer:_pixelSlot below:self.imageLayer];
+    }
+    float target = highlighted ? 1 : 0;
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion && self.dockFinish == DKDockFinishMinecraft) {
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @((_pixelSlot.presentationLayer ?: _pixelSlot).opacity);
+        fade.toValue = @(target);
+        fade.duration = highlighted ? 0.08 : 0.13;
+        [_pixelSlot addAnimation:fade forKey:@"select"];
+    } else {
+        [_pixelSlot removeAnimationForKey:@"select"];
+    }
+    _pixelSlot.opacity = target;
+}
+
+- (void)layoutPixelSlot {
+    // CALayer autoresizing rounds each fractional resize. Derive both frames
+    // from the tile every time so the border cannot drift on repeated sweeps.
+    _pixelSlot.frame = self.contentLayer.bounds;
+    if (MIN(_pixelSlot.bounds.size.width, _pixelSlot.bounds.size.height) > 3) {
+        _pixelRim.frame = CGRectInset(_pixelSlot.bounds, 1.5, 1.5);
+    } else {
+        _pixelRim.frame = CGRectZero;
+    }
+}
+
 - (void)setDockFinish:(DKDockFinish)dockFinish {
     if (_dockFinish == dockFinish) return;
     _dockFinish = dockFinish;
+    if (_pixelSlot && dockFinish != DKDockFinishMinecraft) {
+        [_pixelSlot removeFromSuperlayer];
+        _pixelSlot = _pixelRim = nil;
+        _pixelSlotHighlighted = NO;
+    }
     // A light color grade so every icon belongs to the scene without losing its identity.
     self.imageLayer.filters = [DKDockThemeScene iconFiltersForFinish:dockFinish];
 }
@@ -712,6 +765,7 @@ static id _Nullable DKCreatePressDarkenCAFilter(void) {
         _lastIconInset != iconInset || self.imageLayer.contentsScale != scale) {
         _lastIconInset = iconInset;
         self.contentLayer.frame = localBounds;
+        if (_pixelSlot) [self layoutPixelSlot];
         self.imageLayer.contentsScale = scale;
         // Never set frame on a scaled merge target. It would cancel its zoom.
         self.imageLayer.bounds = (CGRect){CGPointZero, iconRect.size};

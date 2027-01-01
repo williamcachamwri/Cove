@@ -45,10 +45,97 @@
 - (void)dockViewMouseMovedAtScreenPoint:(NSPoint)screenPt;
 @end
 
+// Force both accessibility modes without modifying the user's display settings.
+@interface DKTestTheme : DKDockThemeScene
+@property (nonatomic) BOOL testReduceMotion;
+@end
+@implementation DKTestTheme
+- (BOOL)reduceMotion { return self.testReduceMotion; }
+@end
+
+static NSUInteger inspectScene(CALayer *layer, NSMutableSet<NSString *> *paintings, BOOL still) {
+    if (still) assert(layer.animationKeys.count == 0 && ![layer isKindOfClass:CAEmitterLayer.class]);
+    if (layer.name && layer.contents) [paintings addObject:layer.name];
+    NSUInteger count = 1;
+    for (CALayer *child in layer.sublayers) count += inspectScene(child, paintings, still);
+    return count;
+}
+
+static void testDockThemes(void) {
+    NSArray<NSArray<NSString *> *> *art = @[
+        @[@"Alps", @"Aurora", @"Chalet"], @[@"Garden", @"Blossoms", @"Monarch"],
+        @[@"Sun", @"Rain", @"Express"], @[@"Sail", @"Swell", @"Surf", @"ReefFish"],
+        @[@"Strata", @"Grove", @"Honey", @"CrystalBlock"]
+    ];
+    for (DKDockFinish finish = DKDockFinishSnow; finish <= DKDockFinishMinecraft; ++finish) {
+        DKTestTheme *scene = [[DKTestTheme alloc] initWithFinish:finish];
+        scene.decorated = YES;
+        for (DKOrientation edge = DKOrientationBottom; edge <= DKOrientationRight; ++edge) {
+            BOOL vertical = edge != DKOrientationBottom;
+            CGRect floor = CGRectMake(0, 0, vertical ? 66 : 800, vertical ? 800 : 66);
+            [scene layoutInBounds:floor bodyHeight:floor.size.height orientation:edge scale:2];
+            assert(scene.edgeLayer.bounds.size.width == 800 && scene.edgeLayer.bounds.size.height == 66);
+            assert(CGRectEqualToRect(scene.bodyLayer.bounds, floor));
+            NSMutableSet<NSString *> *seen = [NSMutableSet set];
+            [scene pointerMovedTo:CGPointMake(400, 33) active:YES];
+            inspectScene(scene, seen, NO);
+            for (NSString *name in art[finish - 1]) assert([seen containsObject:name]);
+            [scene pointerMovedTo:CGPointZero active:NO];
+            CALayer *landmark = scene.edgeLayer.sublayers.firstObject;
+            // Magnification changes floor length continuously. Keep the original clock and scenery.
+            CGRect expanded = CGRectInset(floor, vertical ? 0 : -55, vertical ? -55 : 0);
+            [scene layoutInBounds:expanded bodyHeight:expanded.size.height orientation:edge scale:2];
+            assert(scene.edgeLayer.sublayers.firstObject == landmark);
+            scene.paused = YES;
+            NSUInteger frozen = inspectScene(scene, seen, NO);
+            [scene pointerMovedTo:CGPointMake(88, 44) active:YES];
+            assert(scene.speed == 0 && inspectScene(scene, seen, NO) == frozen);
+            scene.paused = NO;
+            assert(scene.speed == 1);
+        }
+        scene.testReduceMotion = YES;
+        [scene layoutInBounds:CGRectMake(0, 0, 400, 66) bodyHeight:83 orientation:DKOrientationBottom scale:1];
+        [scene pointerMovedTo:CGPointMake(80, 20) active:YES];
+        NSMutableSet *stillArt = [NSMutableSet set];
+        inspectScene(scene, stillArt, YES);
+        assert([stillArt containsObject:art[finish - 1].firstObject]);
+        scene.decorated = NO;
+        [scene layoutInBounds:CGRectMake(0, 0, 160, 54) bodyHeight:54 orientation:DKOrientationBottom scale:1];
+        assert(scene.edgeLayer.sublayers.count == 0);
+        inspectScene(scene, stillArt, YES);
+    }
+    DKTileLayer *tile = [DKTileLayer layer];
+    tile.dockFinish = DKDockFinishMinecraft;
+    tile.showsIndicator = YES;
+    NSUInteger initial = tile.contentLayer.sublayers.count;
+    [tile layoutForTileRect:CGRectMake(0, 0, 56, 56) tileInset:2 baseTileSize:56
+                orientation:DKOrientationBottom darkAppearance:YES scale:2];
+    tile.pixelSlotHighlighted = YES;
+    assert(tile.contentLayer.sublayers.count == initial + 1);
+    assert(tile.indicatorLayer.cornerRadius == 0);
+    CALayer *slot = nil;
+    for (CALayer *child in tile.contentLayer.sublayers) {
+        if ([child.name isEqualToString:@"Block selection"]) slot = child;
+    }
+    assert(slot && slot.sublayers.count == 1);
+    for (int frame = 0; frame < 180; ++frame) {
+        CGFloat size = 68 + 12 * sin(frame * 0.1);
+        [tile layoutForTileRect:CGRectMake(0, 0, size, size) tileInset:2 baseTileSize:56
+                    orientation:DKOrientationBottom darkAppearance:YES scale:2];
+        [slot layoutIfNeeded];
+        assert(CGRectEqualToRect(slot.frame, tile.contentLayer.bounds));
+        assert(CGRectEqualToRect(slot.sublayers.firstObject.frame, CGRectInset(slot.bounds, 1.5, 1.5)));
+    }
+    tile.dockFinish = DKDockFinishGlass;
+    assert(!tile.pixelSlotHighlighted && tile.contentLayer.sublayers.count == initial);
+    printf("  Dock theme artwork, orientation, hover, pause, Reduce Motion and tile cleanup passed\n");
+}
+
 int main(int argc, const char *argv[]) {
     (void)argc; (void)argv;
     @autoreleasepool {
         [NSApplication sharedApplication];
+        testDockThemes();
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
 
         const CGRect notchedScreen = CGRectMake(0, 0, 1512, 982);
